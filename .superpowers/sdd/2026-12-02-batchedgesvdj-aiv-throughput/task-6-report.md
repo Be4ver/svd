@@ -31,3 +31,8 @@ The full candidate edge suite passed. Timings were 0.984 ms for 8x8 batch 1281, 
 The no-Q batch-7 case completed and validated all 7 matrices in 9 sweeps, converged, and passed independent sigma/B/Vt FP64 checks with maximum error 1.33e-6. Its median was 1.20724 ms over four post-warmup values. The max-sweeps=6 batch-8 case completed all 8 matrices in six sweeps and reported `converged=false`. It was intentionally stopped at the sweep cap before FP64 validation. Raw completion counts and event samples are in `no-q-max-sweeps-results.json`.
 
 The 8-KiB host-to-device upload happens before ACL event creation and event recording, so event timings exclude host upload. Each participating order-32 resident chunk incurs one 1-KiB GM-to-UB copy, which is included in kernel event timing. The matching input, Task 4 executable, and template executable hashes are recorded in provenance. The template candidate improved all six batch comparisons and passed the required output checks, so Task 6 is retained.
+
+
+## Literal table contract follow-up
+
+Added independent byte-offset literals for resident counts 1, 7, and 8, covering first/last columns and padded lanes, plus invalid resident-count, lane, and column inputs. `python -m unittest BatchedGesvdj.tests.test_small_contract` passed (`Ran 1 test`, `OK`), and `git diff --check` passed. No NPU rerun was needed.

@@ -242,6 +242,22 @@ int main() {
         }
     }
 
+    // Literal offsets pin the table encoding independently of the helper formula.
+    assert(SmallResidentGatherLaneOffsetBytes(1, 0, 0) == 0);
+    assert(SmallResidentGatherLaneOffsetBytes(1, 0, 31) == 124);
+    assert(SmallResidentGatherLaneOffsetBytes(1, 7, 31) == 124);
+    assert(SmallResidentGatherLaneOffsetBytes(7, 6, 31) == 892);
+    assert(SmallResidentGatherLaneOffsetBytes(7, 7, 0) == 0);
+    assert(SmallResidentGatherLaneOffsetBytes(7, 7, 31) == 124);
+    assert(SmallResidentGatherLaneOffsetBytes(8, 1, 0) == 128);
+    assert(SmallResidentGatherLaneOffsetBytes(8, 7, 31) == 1020);
+    assert(SmallResidentGatherLaneOffsetBytes(0, 0, 0) == 0);
+    assert(SmallResidentGatherLaneOffsetBytes(9, 0, 0) == 0);
+    assert(SmallResidentGatherLaneOffsetBytes(1, -1, 0) == 0);
+    assert(SmallResidentGatherLaneOffsetBytes(1, 8, 0) == 0);
+    assert(SmallResidentGatherLaneOffsetBytes(1, 0, -1) == 0);
+    assert(SmallResidentGatherLaneOffsetBytes(1, 0, 32) == 0);
+
     // Descriptor words use a literal 64-byte line with mailbox followed by payload.
     const int64_t descriptorWords[8] = { 6, 0x102030405LL, 17, 23, 1, 29, 3, 31 };
     const SmallQueueDescriptor descriptor = DecodeSmallQueueDescriptor(descriptorWords);
