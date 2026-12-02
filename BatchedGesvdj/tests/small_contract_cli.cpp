@@ -225,4 +225,16 @@ int main() {
     assert(ResidentTailChunkSize(17, 16, 1) == 1);
     assert(ResidentTailChunkCount(0, 16) == 0);
 
+    // Descriptor words use a literal 64-byte line with mailbox followed by payload.
+    const int64_t descriptorWords[8] = { 6, 0x102030405LL, 17, 23, 1, 29, 3, 31 };
+    const SmallQueueDescriptor descriptor = DecodeSmallQueueDescriptor(descriptorWords);
+    assert(descriptor.mailbox == 6);
+    assert(descriptor.entry.ticket == 0x102030405LL);
+    assert(descriptor.entry.matrix == 17);
+    assert(descriptor.entry.sweep == 23);
+    assert(descriptor.entry.lane == 1);
+    assert(descriptor.entry.activeRotations == 29);
+    assert(descriptor.entry.state == 3);
+    assert(descriptor.entry.sweepsProcessed == 31);
+
 }

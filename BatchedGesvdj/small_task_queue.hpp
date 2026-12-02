@@ -35,6 +35,22 @@ struct SmallQueueEntry {
     int32_t sweepsProcessed;
 };
 
+struct SmallQueueDescriptor {
+    int32_t mailbox;
+    SmallQueueEntry entry;
+};
+
+SMALL_TASK_QUEUE_INLINE SmallQueueDescriptor DecodeSmallQueueDescriptor(const int64_t* words)
+{
+    return SmallQueueDescriptor{static_cast<int32_t>(words[0]),
+        SmallQueueEntry{words[1], static_cast<int32_t>(words[2]),
+            static_cast<int32_t>(words[3]), static_cast<int32_t>(words[4]),
+            static_cast<int32_t>(words[5]), static_cast<int32_t>(words[6]),
+            static_cast<int32_t>(words[7])}};
+}
+
+
+
 SMALL_TASK_QUEUE_INLINE constexpr bool SmallQueueIsBatchHead(int32_t slot, int32_t batchWidth)
 {
     return slot >= 0 && batchWidth > 0 && slot % (2 * batchWidth) < 2;

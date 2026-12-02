@@ -44,16 +44,40 @@ public:
         DataSyncBarrier<MemDsbT::DDR>();
     }
 
-    __aicore__ inline SmallQueueEntry ReadQueueEntry(int32_t slot)
+    __aicore__ inline SmallQueueDescriptor ReadQueueHead(int32_t slot)
     {
         const int32_t line = QueueLine(slot);
-        const int32_t state = static_cast<int32_t>(Read(line));
         auto address = data_[static_cast<int64_t>(line) * 8];
+        DataCacheCleanAndInvalid<int64_t, CacheLine::SINGLE_CACHE_LINE,
+            DcciDst::CACHELINE_OUT>(address);
+        DataSyncBarrier<MemDsbT::DDR>();
         volatile __gm__ int64_t* ptr = reinterpret_cast<volatile __gm__ int64_t*>(
             address.GetPhyAddr(0));
-        return SmallQueueEntry{ptr[1], static_cast<int32_t>(ptr[2]),
-            static_cast<int32_t>(ptr[3]), static_cast<int32_t>(ptr[4]),
-            static_cast<int32_t>(ptr[5]), state, static_cast<int32_t>(ptr[7])};
+        int64_t words[8];
+        for (int32_t i = 0; i < 8; ++i) words[i] = ptr[i];
+        return DecodeSmallQueueDescriptor(words);
+    }
+
+    __aicore__ inline void ReadQueueBatch(int32_t head, int32_t count,
+        SmallQueueEntry* entries, const SmallQueueDescriptor& cachedHead)
+    {
+        for (int32_t i = 1; i < count; ++i) {
+            auto address = data_[static_cast<int64_t>(QueueLine(
+                SmallQueueBatchSlot(head, i))) * 8];
+            DataCacheCleanAndInvalid<int64_t, CacheLine::SINGLE_CACHE_LINE,
+                DcciDst::CACHELINE_OUT>(address);
+        }
+        DataSyncBarrier<MemDsbT::DDR>();
+        entries[0] = cachedHead.entry;
+        for (int32_t i = 1; i < count; ++i) {
+            auto address = data_[static_cast<int64_t>(QueueLine(
+                SmallQueueBatchSlot(head, i))) * 8];
+            volatile __gm__ int64_t* ptr = reinterpret_cast<volatile __gm__ int64_t*>(
+                address.GetPhyAddr(0));
+            int64_t words[8];
+            for (int32_t word = 0; word < 8; ++word) words[word] = ptr[word];
+            entries[i] = DecodeSmallQueueDescriptor(words).entry;
+        }
     }
 
     __aicore__ inline void ReadQueueBatch(int32_t head, int32_t count,
@@ -71,10 +95,9 @@ public:
                 SmallQueueBatchSlot(head, i))) * 8];
             volatile __gm__ int64_t* ptr = reinterpret_cast<volatile __gm__ int64_t*>(
                 address.GetPhyAddr(0));
-            entries[i] = SmallQueueEntry{ptr[1], static_cast<int32_t>(ptr[2]),
-                static_cast<int32_t>(ptr[3]), static_cast<int32_t>(ptr[4]),
-                static_cast<int32_t>(ptr[5]), static_cast<int32_t>(ptr[6]),
-                static_cast<int32_t>(ptr[7])};
+            int64_t words[8];
+            for (int32_t word = 0; word < 8; ++word) words[word] = ptr[word];
+            entries[i] = DecodeSmallQueueDescriptor(words).entry;
         }
     }
 

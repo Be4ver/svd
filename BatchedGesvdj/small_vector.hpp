@@ -73,13 +73,17 @@ public:
             if ((++polls & 1023) == 0 && signals.Aborted(core)) return;
             int32_t selected = -1;
             int64_t oldest = 0x7fffffffffffffffLL;
+            SmallQueueDescriptor selectedDescriptor{};
             for (int32_t head = lane; head < depth; head += 2 * SmallUbBatchWidth(d_)) {
                 if (!SmallQueueIsBatchHead(head, SmallUbBatchWidth(d_))) continue;
-                const int32_t mailbox = static_cast<int32_t>(signals.Read(
-                    signals.QueueLine(core * queueDepth + head)));
-                if (mailbox != kQueueReady) continue;
-                const SmallQueueEntry e = signals.ReadQueueEntry(core * queueDepth + head);
-                if (e.ticket < oldest) { oldest = e.ticket; selected = head; }
+                const SmallQueueDescriptor descriptor = signals.ReadQueueHead(
+                    core * queueDepth + head);
+                if (descriptor.mailbox != kQueueReady) continue;
+                if (descriptor.entry.ticket < oldest) {
+                    oldest = descriptor.entry.ticket;
+                    selected = head;
+                    selectedDescriptor = descriptor;
+                }
             }
             if (selected < 0) continue;
 
@@ -87,7 +91,7 @@ public:
             const int32_t count = SmallQueueBatchCount(selected, depth,
                 SmallUbBatchWidth(d_));
             SmallQueueEntry entries[kMaxSmallUbBatchWidth]{};
-            signals.ReadQueueBatch(head, count, entries);
+            signals.ReadQueueBatch(head, count, entries, selectedDescriptor);
             int32_t gramSlots[kMaxSmallUbBatchWidth], gramIndex[kMaxSmallUbBatchWidth];
             int32_t gramCount = 0;
             int32_t tailIndex[kMaxSmallUbBatchWidth], tailCount = 0;
