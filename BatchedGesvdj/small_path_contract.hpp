@@ -179,6 +179,15 @@ BATCHED_GESVDJ_INLINE constexpr int32_t SmallResidentTailWidth(int32_t gramOrder
     return gramOrder == 8 ? 16 : gramOrder == 16 ? 16 : gramOrder == 32 ? 8 : 0;
 }
 
+BATCHED_GESVDJ_INLINE constexpr uint32_t SmallResidentGatherLaneOffsetBytes(
+    int32_t residentCount, int32_t lane, int32_t column)
+{
+    if (residentCount < 1 || residentCount > 8 || lane < 0 || lane >= 8 ||
+        column < 0 || column >= 32) return 0;
+    const int32_t sourceLane = lane < residentCount ? lane : 0;
+    return static_cast<uint32_t>((sourceLane * 32 + column) * sizeof(float));
+}
+
 BATCHED_GESVDJ_INLINE constexpr bool SmallResidentLaneParticipates(int32_t lane,
     int32_t residentCount, bool completed)
 {

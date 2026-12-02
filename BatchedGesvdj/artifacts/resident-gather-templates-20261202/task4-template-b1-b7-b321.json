@@ -1,0 +1,182 @@
+[
+  {
+    "case": "order32_batch321",
+    "shape": [
+      321,
+      32,
+      32
+    ],
+    "version": "task4",
+    "compute_q": true,
+    "batch": 321,
+    "sort_enabled": true,
+    "ub_batch_width": 8,
+    "sweeps": 11,
+    "kernel_ms": 4.766269925,
+    "samples_ms": [
+      4.7832799,
+      4.76633978,
+      4.76316023,
+      4.76620007
+    ],
+    "errors": {
+      "sigma": 3.5339704641914023e-07,
+      "b_orth": 4.7109559393582707e-07,
+      "vt_orth": 1.4077031428517063e-06,
+      "q_orth": 6.362148429534905e-06,
+      "q_a": 2.2014924021852285e-07,
+      "reconstruction": 9.987667042044649e-07
+    },
+    "input_sha256": "845de7af800c5fe8798ff716c91a3f0dffa7392fc894b79e8a8aafe478941380"
+  },
+  {
+    "case": "order32_batch321",
+    "shape": [
+      321,
+      32,
+      32
+    ],
+    "version": "template",
+    "compute_q": true,
+    "batch": 321,
+    "sort_enabled": true,
+    "ub_batch_width": 8,
+    "sweeps": 11,
+    "kernel_ms": 4.58299017,
+    "samples_ms": [
+      4.5967598,
+      4.5763998,
+      4.58440018,
+      4.58158016
+    ],
+    "errors": {
+      "sigma": 3.5339704641914023e-07,
+      "b_orth": 4.7109559393582707e-07,
+      "vt_orth": 1.4077031428517063e-06,
+      "q_orth": 6.362148429534905e-06,
+      "q_a": 2.2014924021852285e-07,
+      "reconstruction": 9.987667042044649e-07
+    },
+    "input_sha256": "845de7af800c5fe8798ff716c91a3f0dffa7392fc894b79e8a8aafe478941380"
+  },
+  {
+    "case": "order32_batch1",
+    "shape": [
+      1,
+      32,
+      32
+    ],
+    "version": "task4",
+    "compute_q": true,
+    "batch": 1,
+    "sort_enabled": true,
+    "ub_batch_width": 8,
+    "sweeps": 9,
+    "kernel_ms": 1.4732699999999999,
+    "samples_ms": [
+      1.48028004,
+      1.46682,
+      1.46342003,
+      1.47972
+    ],
+    "errors": {
+      "sigma": 1.4882289907161482e-07,
+      "b_orth": 4.162417776443389e-07,
+      "vt_orth": 1.3333685084350062e-06,
+      "q_orth": 5.506567297527526e-06,
+      "q_a": 1.7198426327702966e-07,
+      "reconstruction": 8.911858293088871e-07
+    },
+    "input_sha256": "ad443e0c68d1c09a64c3e72c98697590bba71fd634c9be5a9f022b996ec31240"
+  },
+  {
+    "case": "order32_batch1",
+    "shape": [
+      1,
+      32,
+      32
+    ],
+    "version": "template",
+    "compute_q": true,
+    "batch": 1,
+    "sort_enabled": true,
+    "ub_batch_width": 8,
+    "sweeps": 9,
+    "kernel_ms": 1.361440005,
+    "samples_ms": [
+      1.37937999,
+      1.36194003,
+      1.36073995,
+      1.36093998
+    ],
+    "errors": {
+      "sigma": 1.4882289907161482e-07,
+      "b_orth": 4.162417776443389e-07,
+      "vt_orth": 1.3333685084350062e-06,
+      "q_orth": 5.506567297527526e-06,
+      "q_a": 1.7198426327702966e-07,
+      "reconstruction": 8.911858293088871e-07
+    },
+    "input_sha256": "ad443e0c68d1c09a64c3e72c98697590bba71fd634c9be5a9f022b996ec31240"
+  },
+  {
+    "case": "order32_batch7",
+    "shape": [
+      7,
+      32,
+      32
+    ],
+    "version": "task4",
+    "compute_q": true,
+    "batch": 7,
+    "sort_enabled": true,
+    "ub_batch_width": 8,
+    "sweeps": 10,
+    "kernel_ms": 1.759829995,
+    "samples_ms": [
+      1.78574002,
+      1.75989997,
+      1.75846004,
+      1.75976002
+    ],
+    "errors": {
+      "sigma": 1.9293351455852628e-07,
+      "b_orth": 3.9441635964313823e-07,
+      "vt_orth": 1.3259806628832055e-06,
+      "q_orth": 6.257059012914882e-06,
+      "q_a": 2.190220794893603e-07,
+      "reconstruction": 9.383544793367491e-07
+    },
+    "input_sha256": "c2427863f159431ec1dbd558f07d0922379141d51fde07df8ae1d3eb1c5f3eb0"
+  },
+  {
+    "case": "order32_batch7",
+    "shape": [
+      7,
+      32,
+      32
+    ],
+    "version": "template",
+    "compute_q": true,
+    "batch": 7,
+    "sort_enabled": true,
+    "ub_batch_width": 8,
+    "sweeps": 10,
+    "kernel_ms": 1.6243200299999998,
+    "samples_ms": [
+      1.63486004,
+      1.62378001,
+      1.62170005,
+      1.62486005
+    ],
+    "errors": {
+      "sigma": 1.9293351455852628e-07,
+      "b_orth": 3.9441635964313823e-07,
+      "vt_orth": 1.3259806628832055e-06,
+      "q_orth": 6.257059012914882e-06,
+      "q_a": 2.190220794893603e-07,
+      "reconstruction": 9.383544793367491e-07
+    },
+    "input_sha256": "c2427863f159431ec1dbd558f07d0922379141d51fde07df8ae1d3eb1c5f3eb0"
+  }
+]

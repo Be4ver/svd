@@ -14,7 +14,8 @@ public:
     __aicore__ inline void Init(TPipe* pipe, GM_ADDR input, GM_ADDR matrix,
         GM_ADDR gram, GM_ADDR rotations, GM_ADDR flags, GM_ADDR scales,
         GM_ADDR sigma, GM_ADDR vt, GM_ADDR status, GM_ADDR bout, GM_ADDR q, GM_ADDR qout,
-        int32_t rows, int32_t cols, int32_t batch, int32_t d, bool computeQ)
+        int32_t rows, int32_t cols, int32_t batch, int32_t d, bool computeQ,
+        GM_ADDR residentGatherTemplates)
     {
         rows_ = rows;
         cols_ = cols;
@@ -35,7 +36,7 @@ public:
             q_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(q));
             qout_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(qout));
         }
-        rotation_.Init(pipe, d_);
+        rotation_.Init(pipe, d_, residentGatherTemplates);
         m2v_ = pipe->FetchEventID(HardEvent::MTE2_V);
         m2s_ = pipe->FetchEventID(HardEvent::MTE2_S);
         v2s_ = pipe->FetchEventID(HardEvent::V_S);

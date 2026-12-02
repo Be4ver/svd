@@ -14,9 +14,11 @@ using namespace AscendC;
 // G becomes [row][K][padded_column] B and R becomes the optional Q layout.
 class SmallRotation {
 public:
-    __aicore__ inline void Init(TPipe* pipe, int32_t d)
+    __aicore__ inline void Init(TPipe* pipe, int32_t d, GM_ADDR residentGatherTemplates)
     {
         d_ = d;
+        residentGatherTemplates_.SetGlobalBuffer(
+            reinterpret_cast<__gm__ uint32_t*>(residentGatherTemplates));
         capacity_ = SmallUbBatchWidth(d);
         pairs_ = d / 2;
         matrixFloats_ = d * d;
@@ -372,7 +374,12 @@ private:
         constexpr int32_t angleLanes = 64;
         static_assert(panelFloats == 4096 && valuesPerField == 128,
             "order-32 resident panels must fit reviewed UB ranges");
-        auto packBase = tmp_.ReinterpretCast<int32_t>();
+        auto packBase = broadcast_[256].ReinterpretCast<int32_t>();
+        M3M2();
+        V2M2();
+        DataCopy(broadcast_[256].ReinterpretCast<uint32_t>(),
+            residentGatherTemplates_[(tailCount - 1) * 256], 256);
+        M2V();
 
         while (true) {
             bool anyParticipant = false;
@@ -384,14 +391,6 @@ private:
             for (int32_t round = 0; round < d_ - 1; ++round) {
                 int32_t rowU[pairCount], rowV[pairCount];
                 auto indices = rNext_.ReinterpretCast<uint32_t>();
-                for (int32_t lane = 0; lane < 8; ++lane) {
-                    const int32_t sourceLane = lane < tailCount ? lane : 0;
-                    for (int32_t col = 0; col < colsPad; ++col) {
-                        const int32_t item = lane * colsPad + col;
-                        packBase.SetValue(item, static_cast<int32_t>(
-                            (sourceLane * colsPad + col) * sizeof(float)));
-                    }
-                }
                 for (int32_t pair = 0; pair < pairCount; ++pair) {
                     const SmallCyclicPivotPair rows = SmallCyclicPivotPairForRound(
                         d_, round, pair);
@@ -698,6 +697,7 @@ private:
 
     TBuf<TPosition::VECCALC> buf_;
     LocalTensor<float> g_, r_, trans_, rNext_, tmp_, tmp2_, cos_, sin_, broadcast_, params_;
+    GlobalTensor<uint32_t> residentGatherTemplates_;
     LocalTensor<float> residentQ_;
     LocalTensor<uint32_t> transposeIdx_, nextTransposeIdx_, nextRowIdx_, aIdx_, bIdx_, cIdx_;
     LocalTensor<uint8_t> identityMask_, activeMask_, signMask_, participantMask_;

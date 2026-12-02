@@ -232,6 +232,15 @@ int main() {
         }
     }
     assert(!SmallResidentLaneParticipates(-1, 1, false));
+    for (int32_t residentCount : {1, 7, 8}) {
+        for (int32_t lane = 0; lane < 8; ++lane) {
+            const int32_t sourceLane = lane < residentCount ? lane : 0;
+            assert(SmallResidentGatherLaneOffsetBytes(residentCount, lane, 0) ==
+                static_cast<uint32_t>(sourceLane * 32 * sizeof(float)));
+            assert(SmallResidentGatherLaneOffsetBytes(residentCount, lane, 31) ==
+                static_cast<uint32_t>((sourceLane * 32 + 31) * sizeof(float)));
+        }
+    }
 
     // Descriptor words use a literal 64-byte line with mailbox followed by payload.
     const int64_t descriptorWords[8] = { 6, 0x102030405LL, 17, 23, 1, 29, 3, 31 };

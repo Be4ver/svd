@@ -161,6 +161,18 @@ static void Run(const Config& c)
         throw std::runtime_error("BatchedGesvdj requires 910B3: 20 AIC / 40 AIV");
 
     DeviceBuffer inputDev(input.size() * sizeof(float)); inputDev.Upload(input.data());
+    std::vector<uint32_t> residentGatherTemplates(8 * 8 * 32);
+    for (int32_t residentCount = 1; residentCount <= 8; ++residentCount) {
+        const size_t templateOffset = static_cast<size_t>(residentCount - 1) * 8 * 32;
+        for (int32_t lane = 0; lane < 8; ++lane) {
+            for (int32_t column = 0; column < 32; ++column) {
+                residentGatherTemplates[templateOffset + lane * 32 + column] =
+                    SmallResidentGatherLaneOffsetBytes(residentCount, lane, column);
+            }
+        }
+    }
+    DeviceBuffer residentGatherTemplatesDev(residentGatherTemplates.size() * sizeof(uint32_t));
+    residentGatherTemplatesDev.Upload(residentGatherTemplates.data());
     DeviceBuffer matrix(matrixBytes), gram(gramBytes), rotations(rotationBytes),
         scales(static_cast<size_t>(c.batch) * 8 * sizeof(float)),
         sigma(static_cast<size_t>(c.batch) * c.rows * sizeof(float)),
@@ -181,7 +193,8 @@ static void Run(const Config& c)
         ACL_CHECK(aclrtlaunch_batched_gesvdj_small(20, runtime.stream,
             inputDev.ptr, matrix.ptr, gram.ptr, rotations.ptr, scales.ptr, sigma.ptr,
             vt.ptr, status.ptr, bout.ptr, q.ptr, qout.ptr, sync.ptr,
-            c.rows, c.cols, c.batch, d, queueDepth, c.sweeps, c.tol,
+            residentGatherTemplatesDev.ptr, c.rows, c.cols, c.batch, d, queueDepth,
+            c.sweeps, c.tol,
             c.fixed ? 1 : 0, c.q ? 1 : 0));
         ACL_CHECK(aclrtRecordEvent(end, runtime.stream));
         ACL_CHECK(aclrtSynchronizeStream(runtime.stream));
@@ -241,6 +254,9 @@ static void Run(const Config& c)
     metrics << "]"
         << ",\"sweeps\":" << maxSweeps << ",\"kernel_launches_per_run\":1"
         << ",\"max_remaining_rotations\":" << maxRemainingRotations
+        << ",\"resident_gather_template_h2d_bytes\":"
+        << residentGatherTemplatesDev.bytes
+        << ",\"resident_gather_template_layout\":\"[tailCount=1..8][lane=0..7][column=0..31] uint32 byte offsets\""
         << ",\"launch_aic\":20,\"launch_aiv\":40,\"schedule\":\"resident_order8_gram_order16_32\""
         << ",\"stream_ms\":[";
     for (size_t i = 0; i < kernelMs.size(); ++i) metrics << (i ? "," : "") << kernelMs[i];

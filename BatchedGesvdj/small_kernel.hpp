@@ -18,6 +18,7 @@ using namespace AscendC;
 __aicore__ inline void RunAiv(GM_ADDR input, GM_ADDR matrix, GM_ADDR gram,
     GM_ADDR rotations, GM_ADDR scales, GM_ADDR sigma, GM_ADDR vt, GM_ADDR status,
     GM_ADDR bout, GM_ADDR q, GM_ADDR qout, GM_ADDR sync,
+    GM_ADDR residentGatherTemplates,
     int32_t rows, int32_t cols, int32_t batch, int32_t gramOrder, int32_t queueDepth,
     int32_t activeCores, int32_t maxSweeps, float tol, bool fixed, bool computeQ)
 {
@@ -27,7 +28,8 @@ __aicore__ inline void RunAiv(GM_ADDR input, GM_ADDR matrix, GM_ADDR gram,
     signals.Init(sync, queueSlots);
     SmallVector vec;
     vec.Init(&pipe, input, matrix, gram, rotations, nullptr, scales, sigma, vt,
-        status, bout, q, qout, rows, cols, batch, gramOrder, computeQ);
+        status, bout, q, qout, rows, cols, batch, gramOrder, computeQ,
+        residentGatherTemplates);
     vec.Initialize();
     vec.DrainWrites();
     const int32_t worker = GetBlockIdx();
@@ -165,7 +167,7 @@ __aicore__ inline void RunAic(GM_ADDR matrix, GM_ADDR gram, GM_ADDR rotations,
 extern "C" __global__ __aicore__ void batched_gesvdj_small(
     GM_ADDR input, GM_ADDR matrix, GM_ADDR gram, GM_ADDR rotations,
     GM_ADDR scales, GM_ADDR sigma, GM_ADDR vt, GM_ADDR status, GM_ADDR bout,
-    GM_ADDR q, GM_ADDR qout, GM_ADDR sync,
+    GM_ADDR q, GM_ADDR qout, GM_ADDR sync, GM_ADDR residentGatherTemplates,
     int32_t rows, int32_t cols, int32_t batch, int32_t gramOrder,
     int32_t queueDepth, int32_t maxSweeps, float tol, int32_t fixed,
     int32_t computeQ)
@@ -173,7 +175,8 @@ extern "C" __global__ __aicore__ void batched_gesvdj_small(
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
 #ifdef __DAV_C220_VEC__
     batched_gesvdj::RunAiv(input, matrix, gram, rotations, scales, sigma, vt,
-        status, bout, q, qout, sync, rows, cols, batch, gramOrder, queueDepth,
+        status, bout, q, qout, sync, residentGatherTemplates, rows, cols, batch,
+        gramOrder, queueDepth,
         batch < 20 ? batch : 20, maxSweeps, tol, fixed != 0, computeQ != 0);
 #elif defined(__DAV_C220_CUBE__)
     batched_gesvdj::RunAic(matrix, gram, rotations, q, sync, rows, cols, batch,
