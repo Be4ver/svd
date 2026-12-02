@@ -36,9 +36,9 @@ Give each cosine and sine plane `K*d*d/2` FP32 slots. Reuse the existing `rNext`
 - order 16, K=16: 2048 floats per plane;
 - order 32, K=8: 4096 floats per plane.
 
-Move the per-chunk rotation temporary out of `rNext` into a 32-byte-aligned UB scratch region sized for the largest `K * min(64, d*d/2)` footprint (1024 FP32 values). Broadcast coefficients for the complete K group, then execute each vector repeat over all matrices. After a rotation consumes its coefficients, `GatherGramBatch` may reuse `rNext` for batched index construction; repopulate the coefficient planes before the next rotation. This is a temporal alias: the coefficient and gather-index ranges are never live simultaneously. Preserve the current matrix-major Gram layout and gather maps.
+For order 32, pack the per-chunk rotation temporary into `tmp_` as `[K, chunkWidth]`; its maximum live footprint is `8*64=512` FP32 values. Use different repeat strides for this compact scratch, the matrix-major source/destination, and the expanded coefficient plane. Broadcast coefficients for the complete K group, then execute each vector repeat over all eight matrices. `RotateRowsBatch` must not write into `rNext` while coefficients are live. After a rotation consumes its coefficients, `GatherGramBatch` may reuse the full `rNext` workset for batched index construction; rebroadcast the coefficient planes before the next rotation. This is a temporal alias: the coefficient and gather-index ranges are never live simultaneously. Orders 8 and 16 retain their currently measured rotation scratch path. Preserve the current matrix-major Gram layout and gather maps.
 
-The UB allocation remains 184 KiB. Add compile-time range assertions for both coefficient planes, rotation temporary, index scratch, maps, and parameter storage. Every plane starts at an eight-FP32 boundary; all AIV stores and repeat strides remain 32-byte aligned. AIV is the sole owner of these UB ranges.
+The UB allocation remains 184 KiB. Add compile-time range assertions for both coefficient planes, compact rotation temporary, index scratch, maps, and parameter storage. Every plane starts at an eight-FP32 boundary; all AIV stores and repeat strides remain 32-byte aligned. AIV is the sole owner of these UB ranges.
 
 ### 3. Batch independent resident-tail rotations
 
