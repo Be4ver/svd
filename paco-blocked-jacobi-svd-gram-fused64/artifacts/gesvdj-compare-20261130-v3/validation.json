@@ -1,0 +1,18 @@
+{
+  "passed": true,
+  "cases": 72,
+  "csv_rows": 144,
+  "npu_converged_cases": 39,
+  "npu_not_converged_cases": 16,
+  "unsupported_npu_cases": 17,
+  "valid_speedup_cases": 39,
+  "failed_npu_runs": 0,
+  "speedup_median": 2.169114209709608,
+  "speedup_min": 0.9071668034755433,
+  "speedup_max": 8.368392137697034,
+  "csv_sha256": "ce45611183d3045fad29973dd5f294e8c34b6156c937091d4ab0ead5ceafcf11",
+  "executable_sha256": "691b5ecbd3b31dedc5a9662b14bff32a34598ca071588c638c2f5e88a0c85b38",
+  "npu_incomplete_time_rule": "Observed time is retained, but speedup is blank when the device did not converge before sweep cap.",
+  "original_gpu_input_matrices_available": false,
+  "input_generator": "randomized-hadamard-geometric-f32-v3-layers2-noise0.25eps; geometric singular values; f32"
+}
