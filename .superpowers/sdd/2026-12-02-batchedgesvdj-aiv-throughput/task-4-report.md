@@ -27,7 +27,7 @@ The parent session built the candidate successfully with CANN 8.2.RC1 and valida
 
 The full edge suite also passed with these candidate measurements and maximum errors. Raw completion counts, four post-warmup samples, and FP64 metrics are in `BatchedGesvdj/artifacts/aiv-tail-batched-20261202/npu-edge-results.json`. Three repeated mixed batch-321 runs are in `BatchedGesvdj/artifacts/aiv-tail-batched-20261202/repeated-mixed-batch321.json`. 8x8 batch 1281, 0.991 ms and 3.49e-6; 5x7 batch 1281, 0.814 ms and 1.86e-6; 11x15 batch 641, 1.820 ms and 1.94e-6; 16x16 batch 81, 0.696 ms and 4.02e-6; 32x32 mixed batch 321, 4.781 ms and 6.36e-6; 19x31 unsorted batch 321, 4.751 ms and 3.32e-6.
 
-The no-Q batch-7 case passed FP64 validation with maximum error 1.33e-6 at 9 sweeps and 1.3227 ms. The max-sweeps=6 batch-8 case completed exactly 8 matrices in exactly 6 sweeps and reported `converged=false`; its raw `stream_ms` values were `[1.35039997, 0.575860023, 0.561680019]`, where the first is the warmup.
+The no-Q batch-7 case passed FP64 validation with maximum error 1.33e-6 at 9 sweeps and a 1.3237 ms median across four post-warmup samples. The max-sweeps=6 batch-8 case completed exactly 8 matrices in exactly 6 sweeps and reported `converged=false`; its raw `stream_ms` values were `[1.35039997, 0.575860023, 0.561680019]`, where the first is the warmup.
 
 The candidate improves same-input kernel time for every reported batch count while passing FP64 validation. Gather tradeoff is one 32-KiB paired-row panel per cyclic round, 31 times per resident sweep, versus no Gather in the prior resident tail.
 
