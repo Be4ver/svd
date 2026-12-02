@@ -179,6 +179,12 @@ BATCHED_GESVDJ_INLINE constexpr int32_t SmallResidentTailWidth(int32_t gramOrder
     return gramOrder == 8 ? 16 : gramOrder == 16 ? 16 : gramOrder == 32 ? 8 : 0;
 }
 
+BATCHED_GESVDJ_INLINE constexpr bool SmallResidentLaneParticipates(int32_t lane,
+    int32_t residentCount, bool completed)
+{
+    return lane >= 0 && lane < residentCount && !completed;
+}
+
 BATCHED_GESVDJ_INLINE constexpr int32_t ResidentTailChunkCount(int32_t items, int32_t chunkWidth)
 {
     return items <= 0 || chunkWidth <= 0 ? 0 : (items + chunkWidth - 1) / chunkWidth;

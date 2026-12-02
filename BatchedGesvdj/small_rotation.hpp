@@ -258,6 +258,13 @@ public:
                 anyParticipant = anyParticipant || !done[k];
             if (!anyParticipant) break;
 
+            if (d_ == 32) {
+                SolveResidentTailOrder32(tailCount, kPad, colsPad, done, rowSweeps,
+                    completed, hitZero, remainingRotations, minSweeps, maxSweeps,
+                    fixed, tol, computeQ);
+                break;
+            }
+
             for (int32_t k = 0; k < tailCount; ++k) {
                 broadcast_.SetValue(k, done[k] ? 0.0f : 1.0f);
                 params_[13 * r8 + k].SetValue(0, done[k] ? 0.0f : 1.0f);
@@ -352,6 +359,137 @@ public:
     __aicore__ inline void DrainMTE3() { SetFlag<HardEvent::MTE3_S>(m3s_); WaitFlag<HardEvent::MTE3_S>(m3s_); }
 
 private:
+    __aicore__ inline void SolveResidentTailOrder32(int32_t tailCount, int32_t kPad,
+        int32_t colsPad, bool* done, int32_t* rowSweeps, int32_t* completed,
+        bool* hitZero, int32_t* remainingRotations, int32_t minSweeps,
+        int32_t maxSweeps, bool fixed, float tol, bool computeQ)
+    {
+        constexpr int32_t pairCount = 16;
+        constexpr int32_t panelRows = pairCount * 8;
+        constexpr int32_t panelFloats = panelRows * 32;
+        constexpr int32_t valuesPerField = pairCount * 8;
+        constexpr int32_t angleRepeat = 2;
+        constexpr int32_t angleLanes = 64;
+        static_assert(panelFloats == 4096 && valuesPerField == 128,
+            "order-32 resident panels must fit reviewed UB ranges");
+        auto packBase = tmp_.ReinterpretCast<int32_t>();
+
+        while (true) {
+            bool anyParticipant = false;
+            for (int32_t k = 0; k < tailCount; ++k)
+                anyParticipant = anyParticipant || !done[k];
+            if (!anyParticipant) break;
+
+            Duplicate(params_[14 * valuesPerField], 0.0f, valuesPerField);
+            for (int32_t round = 0; round < d_ - 1; ++round) {
+                int32_t rowU[pairCount], rowV[pairCount];
+                auto indices = rNext_.ReinterpretCast<uint32_t>();
+                for (int32_t lane = 0; lane < 8; ++lane) {
+                    const int32_t sourceLane = lane < tailCount ? lane : 0;
+                    for (int32_t col = 0; col < colsPad; ++col) {
+                        const int32_t item = lane * colsPad + col;
+                        packBase.SetValue(item, static_cast<int32_t>(
+                            (sourceLane * colsPad + col) * sizeof(float)));
+                    }
+                }
+                for (int32_t pair = 0; pair < pairCount; ++pair) {
+                    const SmallCyclicPivotPair rows = SmallCyclicPivotPairForRound(
+                        d_, round, pair);
+                    rowU[pair] = rows.row0;
+                    rowV[pair] = rows.row1;
+                    const int32_t uOffset = rows.row0 * tailCount * colsPad *
+                        static_cast<int32_t>(sizeof(float));
+                    const int32_t vOffset = rows.row1 * tailCount * colsPad *
+                        static_cast<int32_t>(sizeof(float));
+                    Adds(indices.ReinterpretCast<int32_t>()[pair * kPad * colsPad],
+                        packBase, uOffset, kPad * colsPad);
+                    Adds(indices.ReinterpretCast<int32_t>()[panelFloats +
+                        pair * kPad * colsPad], packBase, vOffset, kPad * colsPad);
+                }
+                SetFlag<HardEvent::S_V>(s2v_);
+                WaitFlag<HardEvent::S_V>(s2v_);
+                Gather(trans_, g_, indices, 0, 2 * panelFloats);
+
+                Mul(rNext_, trans_, trans_, panelFloats);
+                WholeReduceSum(params_, rNext_, colsPad, valuesPerField,
+                    1, 1, colsPad / 8);
+                Mul(rNext_, trans_[panelFloats], trans_[panelFloats], panelFloats);
+                WholeReduceSum(params_[valuesPerField], rNext_, colsPad, valuesPerField,
+                    1, 1, colsPad / 8);
+                Mul(rNext_, trans_, trans_[panelFloats], panelFloats);
+                WholeReduceSum(params_[2 * valuesPerField], rNext_, colsPad, valuesPerField,
+                    1, 1, colsPad / 8);
+
+                VectorToScalar();
+                for (int32_t pair = 0; pair < pairCount; ++pair) {
+                    for (int32_t lane = 0; lane < kPad; ++lane) {
+                        const int32_t item = pair * kPad + lane;
+                        const bool completedLane = lane >= tailCount || done[lane];
+                        broadcast_[item].SetValue(0, SmallResidentLaneParticipates(
+                            lane, tailCount, completedLane) ? 1.0f : 0.0f);
+                    }
+                }
+                SetFlag<HardEvent::S_V>(s2v_);
+                WaitFlag<HardEvent::S_V>(s2v_);
+                const UnaryRepeatParams participantRepeat{1, 1, 8, 8};
+                const BinaryRepeatParams participantBinary{1, 1, 1, 8, 8, 8};
+                CompareScalar(participantMask_, broadcast_, 1.0f, CMPMODE::EQ,
+                    angleLanes, angleRepeat, participantRepeat);
+                Select(params_, participantMask_, params_, 0.0f,
+                    SELMODE::VSEL_TENSOR_SCALAR_MODE, angleLanes, angleRepeat,
+                    participantBinary);
+                Select(params_[valuesPerField], participantMask_,
+                    params_[valuesPerField], 0.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE,
+                    angleLanes, angleRepeat, participantBinary);
+                Select(params_[2 * valuesPerField], participantMask_,
+                    params_[2 * valuesPerField], 0.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE,
+                    angleLanes, angleRepeat, participantBinary);
+                RotationThresholdRepeated(params_, activeMask_, angleLanes,
+                    angleRepeat, valuesPerField, tol);
+                RotationCoefficientsRepeated(params_, activeMask_, signMask_,
+                    angleLanes, angleRepeat, valuesPerField);
+
+                // Apply each disjoint pair directly to resident B and Q rows.
+                // The paired angle reductions above are batched over all rows/matrices.
+                for (int32_t pair = 0; pair < pairCount; ++pair) {
+                    Adds(broadcast_, params_[11 * valuesPerField + pair * kPad],
+                        0.0f, kPad);
+                    Adds(broadcast_[64], params_[12 * valuesPerField + pair * kPad],
+                        0.0f, kPad);
+                    Muls(broadcast_[128], params_[12 * valuesPerField + pair * kPad],
+                        -1.0f, kPad);
+                    MakeResidentCoefficients(kPad);
+                    RotateResidentRows(g_[(rowU[pair] * tailCount) * colsPad],
+                        g_[(rowV[pair] * tailCount) * colsPad], colsPad, tailCount);
+                    if (computeQ)
+                        RotateResidentRows(residentQ_[(rowU[pair] * tailCount) * d_],
+                            residentQ_[(rowV[pair] * tailCount) * d_], d_, tailCount);
+                }
+                VectorToScalar();
+            }
+
+            VectorToScalar();
+            bool allDone = true;
+            for (int32_t lane = 0; lane < tailCount; ++lane) {
+                if (done[lane]) continue;
+                ++rowSweeps[lane];
+                completed[lane] = rowSweeps[lane];
+                int32_t active = 0;
+                for (int32_t pair = 0; pair < pairCount; ++pair)
+                    active += static_cast<int32_t>(params_[14 * valuesPerField +
+                        pair * kPad + lane].GetValue(0) + 0.5f);
+                remainingRotations[lane] = active;
+                if (active == 0) hitZero[lane] = true;
+                if (!fixed && active == 0 && rowSweeps[lane] >= minSweeps) done[lane] = true;
+                if (rowSweeps[lane] >= maxSweeps) done[lane] = true;
+                allDone = allDone && done[lane];
+            }
+            if (allDone) break;
+            SetFlag<HardEvent::S_V>(s2v_);
+            WaitFlag<HardEvent::S_V>(s2v_);
+        }
+    }
+
     __aicore__ inline void BroadcastRotationGroup(int32_t firstMatrix, int32_t count)
     {
         for (int32_t i = 0; i < count; ++i) {

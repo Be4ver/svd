@@ -224,6 +224,14 @@ int main() {
     assert(ResidentTailChunkSize(17, 16, 0) == 16);
     assert(ResidentTailChunkSize(17, 16, 1) == 1);
     assert(ResidentTailChunkCount(0, 16) == 0);
+    for (int32_t residentCount = 1; residentCount <= 8; ++residentCount) {
+        for (int32_t lane = 0; lane < 8; ++lane) {
+            assert(SmallResidentLaneParticipates(lane, residentCount, false) ==
+                (lane < residentCount));
+            assert(!SmallResidentLaneParticipates(lane, residentCount, true));
+        }
+    }
+    assert(!SmallResidentLaneParticipates(-1, 1, false));
 
     // Descriptor words use a literal 64-byte line with mailbox followed by payload.
     const int64_t descriptorWords[8] = { 6, 0x102030405LL, 17, 23, 1, 29, 3, 31 };
