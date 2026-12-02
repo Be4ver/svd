@@ -93,9 +93,28 @@
 - [ ] Record batch, UB width, sweeps, GPU/NPU time, GPU/NPU speedup, convergence, max FP64 error, and phase cycle breakdown; mark GPU `BAD_RESIDUAL` rows as non-comparable.
 - [ ] Commit as `perf: report BatchedGesvdj engine phase timings`.
 
+
+### Task 6: Precompute resident Gather lane templates before the device timer
+
+**Files:**
+- Modify: `BatchedGesvdj/small_path_contract.hpp`
+- Modify: `BatchedGesvdj/tests/small_contract_cli.cpp`
+- Modify: `BatchedGesvdj/main.cpp`
+- Modify: `BatchedGesvdj/small_kernel.hpp`
+- Modify: `BatchedGesvdj/small_vector.hpp`
+- Modify: `BatchedGesvdj/small_rotation.hpp`
+
+- [ ] Add a host/device constexpr byte-offset helper for `[lane][column]`, where lanes `>= residentCount` map safely to source lane 0. Add literal tests for resident counts 1, 7, and 8, including first/last columns and padded lanes; run host RED before production edits.
+- [ ] In `main.cpp`, construct eight fixed `[8,32]` uint32 templates (one per `tailCount=1..8`) and upload the 8-KiB table before recording any ACL timing events. Include schedule bytes and layout in `metrics.json`.
+- [ ] Pass the immutable template GM address through the existing launch argument chain. Only the AIV reads it; AIC does not access it. At the start of each order-32 resident chunk, use one aligned 1-KiB MTE2 copy into `broadcast_[256..512)` and its existing `MTE2_V` completion event. This range does not overlap the resident coefficients in `broadcast_[0..136)` or `RotateResidentRows` scratch.
+- [ ] Remove the per-round 256 scalar `SetValue` base-template loop; retain only vector `Adds` that apply each cyclic pair's row base. Do not transfer the full 8192-entry index map on every round.
+- [ ] Build with CANN 8.2.RC1 and compare same-input baseline, Task 4, and host-template candidate for batch 321 mixed convergence and batches 1/7/8/9/17. Verify event timers start after the template H2D upload, worker completion counts sum to batch, all FP64 outputs remain valid, and speed improves or stays within noise relative to Task 4. Revert this task alone if the extra MTE2 setup loses.
+- [ ] Commit as `perf: preload resident gather index templates` if it wins.
+
 ## Dependency notes
 
 - Task 1 precedes Tasks 2 and 4 because it owns their host-side scheduling and memory-range contracts.
 - Task 2 and Task 3 touch separate production files and can be implemented independently after Task 1.
 - Task 4 is an isolated order-32 branch; failure or regression must not roll back Tasks 2 or 3.
 - Task 5 depends on the final kernel schedule and records a fresh same-server comparison.
+- Task 6 depends on Task 4 and changes the kernel argument chain; it must complete before Task 5 records final phase timing.
