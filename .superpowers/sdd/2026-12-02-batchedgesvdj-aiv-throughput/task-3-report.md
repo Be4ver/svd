@@ -45,3 +45,29 @@ To address the review evidence request, the 16x16 queue-tail (`batch=81`) and 32
 | 32x32 mixed-convergence, batch=321, UB width=8 | 3 | 6.7047, 6.6983, 6.7075 | 10 | 6.47e-6 | all converged; all output validations passed |
 
 The detailed per-run measurements are in `BatchedGesvdj/artifacts/queue-single-read-20261202/repeat-results.json`. `RunQueue` verifies `completedMatrices == batch` before emitting outputs; the per-matrix validation independently checks that output rows correspond to each input matrix.
+
+## Completion metrics follow-up
+
+- Commit: `172a71ffbd6b70f58857930c00ca39b2d4af66ea` (`test: record queue completion metrics`). `metrics.json` now exports the already-checked `completed_matrices` total and all 40 `worker_completed_counts` from `status[worker*8+2]`. `npu_edge_cases.run` verifies both completion totals equal the batch and records the counts, `validated_matrices=batch`, and individual post-warmup event samples from `stream_ms[1:]` after NumPy FP64 validation succeeds.
+- Exact host test command: `python -m unittest discover -s BatchedGesvdj/tests -p 'test_*.py'`
+- Output:
+  ```text
+  .
+  ----------------------------------------------------------------------
+  Ran 1 test in 0.336s
+
+  OK
+  ```
+- Exact syntax check: `python -m py_compile BatchedGesvdj/tests/npu_edge_cases.py` completed with exit code 0 and no output.
+- `git diff --check` completed with exit code 0. No CANN build or NPU tests were run locally, per task instructions.
+
+## Auditable completion metrics rerun
+
+After the completion-metrics follow-up, the 6-case edge suite and all 6 repeated 16x16/32x32 process runs were rerun on the CANN 8.2.RC1 server. For every run the emitted metrics contain `completed_matrices`, exactly 40 `worker_completed_counts`, `validated_matrices`, and all post-warmup `stream_ms` samples. An offline audit asserted both `completed_matrices == batch` and `sum(worker_completed_counts) == batch`, and checked `validated_matrices == batch` for all 12 records.
+
+The 16x16 tail repetitions each report worker counts `[3,2,...,2]` (sum 81), and the 32x32 mixed-convergence repetitions report `[9,8,...,8]` (sum 321). All event samples and per-check FP64 metrics are stored in:
+
+- `BatchedGesvdj/artifacts/queue-single-read-20261202/metrics-npu-results.json`
+- `BatchedGesvdj/artifacts/queue-single-read-20261202/metrics-repeat-results.json`
+
+Final CANN build after exporting metrics completed with `[100%] Built target batched_gesvdj_main`; the server contract suite passed. The six-case and repeated NPU validation both converged with FP64 checks passing.
