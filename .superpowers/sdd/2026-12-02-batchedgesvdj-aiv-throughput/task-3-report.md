@@ -37,7 +37,7 @@ Raw per-metric output is stored at `BatchedGesvdj/artifacts/queue-single-read-20
 
 ## Repeated queue-tail stress runs
 
-To address the review evidence request, the 16x16 queue-tail (`batch=81`) and 32x32 mixed-convergence (`batch=321`) inputs were each run as three independent process invocations on device 1. Each invocation used five measured ACL event samples after one dropped warmup, executed the binary's full-batch completion-count check, and passed per-matrix NumPy FP64 validation including Q, B/Vt orthogonality and reconstruction.
+To address the review evidence request, the 16x16 queue-tail (`batch=81`) and 32x32 mixed-convergence (`batch=321`) inputs were each run as three independent process invocations on device 1. Each invocation used `--repeat 5`, producing five total runs and four post-warmup ACL event samples from `stream_ms[1:]` after dropping index 0. Every invocation executed the binary's full-batch completion-count check and passed per-matrix NumPy FP64 validation including Q, B/Vt orthogonality and reconstruction.
 
 | Case | Runs | Kernel ms (runs) | Sweeps | Max FP64 error | Outcome |
 |---|---:|---|---:|---:|---|
@@ -71,3 +71,8 @@ The 16x16 tail repetitions each report worker counts `[3,2,...,2]` (sum 81), and
 - `BatchedGesvdj/artifacts/queue-single-read-20261202/metrics-repeat-results.json`
 
 Final CANN build after exporting metrics completed with `[100%] Built target batched_gesvdj_main`; the server contract suite passed. The six-case and repeated NPU validation both converged with FP64 checks passing.
+
+
+## Sample-count wording correction
+
+- Corrected the repeated-run evidence to state that `--repeat 5` produces five total event runs and four post-warmup samples from `stream_ms[1:]`. No NPU rerun was needed.
