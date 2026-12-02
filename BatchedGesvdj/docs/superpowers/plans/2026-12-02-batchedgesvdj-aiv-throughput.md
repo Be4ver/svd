@@ -53,11 +53,13 @@
 - Modify: `BatchedGesvdj/queue_protocol.hpp`
 - Modify: `BatchedGesvdj/small_task_queue.hpp`
 - Modify: `BatchedGesvdj/small_vector.hpp`
+- Modify: `BatchedGesvdj/main.cpp`
+- Modify: `BatchedGesvdj/tests/npu_edge_cases.py`
 - Modify: `BatchedGesvdj/tests/small_contract_cli.cpp`
 
 - [ ] Add a host-testable descriptor decoder for words 0..7 and verify each field against literal values. Add `ReadQueueHead` to invalidate/synchronize a 64-byte descriptor line once, return its mailbox state, and decode payload words 1..7 from that same observation.
 - [ ] In AIV polling, keep the selected head payload with its ready state. Pass it to `ReadQueueBatch`, which skips re-invalidating/re-reading slot 0 and only invalidates the remaining batch descriptors. Preserve state/ticket validation, per-lane ownership, DCCI direction, DDR barriers, and queue publication format.
-- [ ] Compile and run repeated queue-tail and mixed-convergence NPU cases; confirm no lost/repeated matrix tickets and no change in output error.
+- [ ] Export the existing host-checked `completed_matrices` and per-worker completed counts in `metrics.json`; have the NPU edge runner assert their sum equals batch and record `validated_matrices=batch` plus individual event samples. Compile and run repeated queue-tail and mixed-convergence cases; confirm every matrix output passes FP64 validation.
 - [ ] Commit as `perf: remove duplicate queue descriptor invalidation`.
 
 ### Task 4: Batch order-32 resident tail pivots across rows and matrices
