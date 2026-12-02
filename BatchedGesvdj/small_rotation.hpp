@@ -36,10 +36,16 @@ public:
         const int32_t worksetEnd = 4 * worksetFloats_;
         tmp_ = memory[worksetEnd];
         tmp2_ = memory[worksetEnd + 512];
-        // One rotation coefficient plane is d*d/2 floats. Allocate each
-        // plane for the largest repeat group required by the 32x32 case.
-        cos_ = memory[worksetEnd + 1024];
-        sin_ = memory[worksetEnd + 3072];
+        // The 32x32 path keeps both full-K coefficient planes in rNext_. The
+        // gather index builder reuses that workset, so coefficients are
+        // rebroadcast before each rotation after a gather.
+        if (d_ == 32) {
+            cos_ = rNext_[SmallGramCoefficientPlaneRange(32, 0).begin];
+            sin_ = rNext_[SmallGramCoefficientPlaneRange(32, 1).begin];
+        } else {
+            cos_ = memory[worksetEnd + 1024];
+            sin_ = memory[worksetEnd + 3072];
+        }
         broadcast_ = memory[worksetEnd + 5120];
         const int32_t angleStart = worksetEnd + 5632;
         params_ = memory[angleStart];
@@ -60,6 +66,29 @@ public:
         static_assert(4 * 8 * 32 * 32 + 5632 + 16 * 8 * 16 +
             (3 * 8 * 64) / sizeof(float) + 3376 <= 184 * 1024 / sizeof(float),
             "small Jacobi UB worksets and maps exceed the 184 KiB budget");
+        static_assert(SmallGramCoefficientPlaneRange(32, 0).begin == 0 &&
+            SmallGramCoefficientPlaneRange(32, 0).end == 4096 &&
+            SmallGramCoefficientPlaneRange(32, 1).begin == 4096 &&
+            SmallGramCoefficientPlaneRange(32, 1).end == 8192 &&
+            SmallGramCoefficientPlaneRange(32, 0).end <=
+                SmallGramCoefficientPlaneRange(32, 1).begin &&
+            SmallGramCoefficientPlaneRange(32, 1).end <= 8 * 32 * 32,
+            "order-32 coefficient planes must fit within the rNext workset");
+        static_assert(SmallGramRotateScratchRange(32).begin == 0 &&
+            SmallGramRotateScratchRange(32).end == 512 &&
+            SmallGramRotateScratchRange(32).end <= 8 * 64,
+            "order-32 rotate scratch must fit within tmp_");
+        static_assert(SmallGramCoefficientPlaneRange(32, 0).begin % 8 == 0 &&
+            SmallGramCoefficientPlaneRange(32, 0).end % 8 == 0 &&
+            SmallGramCoefficientPlaneRange(32, 1).begin % 8 == 0 &&
+            SmallGramCoefficientPlaneRange(32, 1).end % 8 == 0 &&
+            SmallGramRotateScratchRange(32).begin % 8 == 0 &&
+            SmallGramRotateScratchRange(32).end % 8 == 0 &&
+            SmallGramRotateChunkCount(32) == 8 &&
+            SmallGramRotateChunkElements(32, 0) % 8 == 0 &&
+            SmallGramRotateChunkElements(32, 7) % 8 == 0 &&
+            (4 * 8 * 32 * 32) % 8 == 0,
+            "order-32 coefficient and scratch ranges must be vector aligned");
         prepared_ = false;
         m2v_ = pipe->FetchEventID(HardEvent::MTE2_V);
         v2m2_ = pipe->FetchEventID(HardEvent::V_MTE2);
@@ -113,8 +142,13 @@ public:
                 Gather(g_, trans_, transposeIdx_, 0, matrixSize);
                 RotateRowsBatchSingle(trans_, g_);
                 Gather(g_, trans_, nextTransposeIdx_, 0, matrixSize);
-                RotateRowsBatchSingle(rNext_, r_);
-                Gather(r_, rNext_, nextRowIdx_, 0, matrixSize);
+                if (d_ == 32) {
+                    RotateRowsBatchSingle(trans_, r_);
+                    Gather(r_, trans_, nextRowIdx_, 0, matrixSize);
+                } else {
+                    RotateRowsBatchSingle(rNext_, r_);
+                    Gather(r_, rNext_, nextRowIdx_, 0, matrixSize);
+                }
             } else {
                 const int32_t groupWidth = SmallGramRotateRepeatGroupWidth(d_);
                 const int32_t groups = SmallGramRepeatGroupCount(repeat, d_);
@@ -446,6 +480,30 @@ private:
         const BinaryRepeatParams coefficientRepeat{1, 1, 1, matrixRepeatStride,
             matrixRepeatStride, coefficientRepeatStride};
         const int32_t chunks = SmallGramRotateChunkCount(d_);
+        if (d_ == 32) {
+            for (int32_t chunk = 0; chunk < chunks; ++chunk) {
+                const int32_t offset = chunk * kSmallVectorRepeatChunkElements;
+                const int32_t width = SmallGramRotateChunkElements(d_, chunk);
+                const uint8_t scratchRepeatStride = static_cast<uint8_t>(width / 8);
+                const BinaryRepeatParams compactScratchRepeat{1, 1, 1,
+                    scratchRepeatStride, matrixRepeatStride, coefficientRepeatStride};
+                const BinaryRepeatParams compactScratchCombine{1, 1, 1,
+                    matrixRepeatStride, matrixRepeatStride, scratchRepeatStride};
+                Mul(dst[offset], src[offset], cos[offset], width, repeats,
+                    coefficientRepeat);
+                Mul(tmp_, src[half + offset], sin[offset], width, repeats,
+                    compactScratchRepeat);
+                Sub(dst[offset], dst[offset], tmp_, width, repeats,
+                    compactScratchCombine);
+                Mul(tmp_, src[offset], sin[offset], width, repeats,
+                    compactScratchRepeat);
+                Mul(dst[half + offset], src[half + offset], cos[offset], width,
+                    repeats, coefficientRepeat);
+                Add(dst[half + offset], dst[half + offset], tmp_, width,
+                    repeats, compactScratchCombine);
+            }
+            return;
+        }
         for (int32_t chunk = 0; chunk < chunks; ++chunk) {
             const int32_t offset = chunk * kSmallVectorRepeatChunkElements;
             const int32_t width = SmallGramRotateChunkElements(d_, chunk);

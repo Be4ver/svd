@@ -43,9 +43,14 @@ int main() {
             (width - 1) * order * order * static_cast<int32_t>(sizeof(float)));
         assert(SmallGramBatchElements(order, width - 1) == (width - 1) * order * order);
         const int32_t groupWidth = SmallGramRotateRepeatGroupWidth(order);
-        assert(groupWidth == (order == 8 ? 32 : order == 16 ? 16 : 4));
-        assert(groupWidth * (order * order / 2) <=
-            kSmallRotationCoefficientBufferFloats);
+        assert(groupWidth == (order == 8 ? 32 : order == 16 ? 16 : 8));
+        if (order == 32) {
+            assert(groupWidth * (order * order / 2) ==
+                SmallGramCoefficientPlaneFloats(order));
+        } else {
+            assert(groupWidth * (order * order / 2) <=
+                kSmallRotationCoefficientBufferFloats);
+        }
         const int32_t groups = SmallGramRepeatGroupCount(width, order);
         assert(groups == (width + groupWidth - 1) / groupWidth);
         int32_t coveredMatrices = 0;
@@ -68,6 +73,7 @@ int main() {
         for (int32_t i = 0; i < chunks; ++i) {
             const int32_t chunk = SmallGramRotateChunkElements(order, i);
             assert(chunk > 0 && chunk <= kSmallVectorRepeatChunkElements);
+            if (order == 32) assert(chunk % 8 == 0);
             covered += chunk;
         }
         assert(covered == order * order / 2);
@@ -85,6 +91,22 @@ int main() {
     assert(SmallGramCoefficientPlaneFloats(7) == 0);
     assert(SmallGramRotateChunkScratchFloats(32) == 512);
     assert(SmallGramRotateChunkScratchFloats(7) == 0);
+    const auto cosRange = SmallGramCoefficientPlaneRange(32, 0);
+    const auto sinRange = SmallGramCoefficientPlaneRange(32, 1);
+    const auto scratchRange = SmallGramRotateScratchRange(32);
+    assert(cosRange.begin == 0 && cosRange.end == 4096);
+    assert(sinRange.begin == 4096 && sinRange.end == 8192);
+    assert(scratchRange.begin == 0 && scratchRange.end == 512);
+    assert(cosRange.end <= sinRange.begin);
+    assert(sinRange.end <= SmallGramBatchElements(32, SmallUbBatchWidth(32)));
+    assert(scratchRange.end <= SmallGramRotateFullRepeatWidth(32) *
+        kSmallVectorRepeatChunkElements);
+    assert(cosRange.begin % 8 == 0 && cosRange.end % 8 == 0);
+    assert(sinRange.begin % 8 == 0 && sinRange.end % 8 == 0);
+    assert(scratchRange.begin % 8 == 0 && scratchRange.end % 8 == 0);
+    assert(SmallGramCoefficientPlaneRange(16, 0).end == 0);
+    assert(SmallGramCoefficientPlaneRange(32, 2).end == 0);
+    assert(SmallGramRotateScratchRange(16).end == 0);
 
     // A cyclic round-robin schedule covers every unordered pivot pair once.
     // Its mapping is based on Gram order, so partial matrix tails do not alter it.

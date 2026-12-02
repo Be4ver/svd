@@ -23,11 +23,7 @@ constexpr int32_t kSmallRotationCoefficientBufferFloats = 2048;
 
 BATCHED_GESVDJ_INLINE constexpr int32_t SmallGramRotateRepeatGroupWidth(int32_t gramOrder)
 {
-    if (gramOrder != 8 && gramOrder != 16 && gramOrder != 32) return 0;
-    const int32_t coefficientCapacity =
-        kSmallRotationCoefficientBufferFloats / (gramOrder * gramOrder / 2);
-    const int32_t batchWidth = gramOrder == 8 ? 32 : gramOrder == 16 ? 16 : 8;
-    return coefficientCapacity < batchWidth ? coefficientCapacity : batchWidth;
+    return gramOrder == 8 ? 32 : gramOrder == 16 ? 16 : gramOrder == 32 ? 8 : 0;
 }
 
 BATCHED_GESVDJ_INLINE constexpr int32_t SmallGramRotateFullRepeatWidth(int32_t gramOrder)
@@ -45,6 +41,26 @@ BATCHED_GESVDJ_INLINE constexpr int32_t SmallGramRotateChunkScratchFloats(int32_
 {
     const int32_t width = SmallGramRotateFullRepeatWidth(gramOrder);
     return width == 0 ? 0 : width * kSmallVectorRepeatChunkElements;
+}
+
+struct SmallFloatRange {
+    int32_t begin;
+    int32_t end;
+};
+
+BATCHED_GESVDJ_INLINE constexpr SmallFloatRange SmallGramCoefficientPlaneRange(
+    int32_t gramOrder, int32_t planeIndex)
+{
+    if (gramOrder != 32 || planeIndex < 0 || planeIndex >= 2) return {0, 0};
+    const int32_t begin = planeIndex * SmallGramCoefficientPlaneFloats(gramOrder);
+    return {begin, begin + SmallGramCoefficientPlaneFloats(gramOrder)};
+}
+
+BATCHED_GESVDJ_INLINE constexpr SmallFloatRange SmallGramRotateScratchRange(
+    int32_t gramOrder)
+{
+    return gramOrder == 32 ? SmallFloatRange{0, SmallGramRotateChunkScratchFloats(gramOrder)}
+                           : SmallFloatRange{0, 0};
 }
 
 struct SmallCyclicPivotPair {
