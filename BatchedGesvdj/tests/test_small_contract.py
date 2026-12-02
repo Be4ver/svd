@@ -20,7 +20,8 @@ class SmallPathContractTest(unittest.TestCase):
                 '-I', str(ROOT), str(ROOT / 'tests' / 'small_contract_cli.cpp'),
                 '-o', str(exe),
             ], check=True)
-            subprocess.run([str(exe)], check=True)
+            result = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == '__main__':

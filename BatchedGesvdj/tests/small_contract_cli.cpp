@@ -74,6 +74,56 @@ int main() {
         assert(SmallGramRotateChunkElements(order, chunks) == 0);
     }
 
+    // Full-K coefficient planes and compact vector scratch used by the
+    // order-32 Gram rotation.
+    assert(SmallGramRotateFullRepeatWidth(8) == 32);
+    assert(SmallGramRotateFullRepeatWidth(16) == 16);
+    assert(SmallGramRotateFullRepeatWidth(32) == 8);
+    assert(SmallGramRotateFullRepeatWidth(7) == 0);
+    assert(SmallGramCoefficientPlaneFloats(32) == 4096);
+    assert(2 * SmallGramCoefficientPlaneFloats(32) == 8192);
+    assert(SmallGramCoefficientPlaneFloats(7) == 0);
+    assert(SmallGramRotateChunkScratchFloats(32) == 512);
+    assert(SmallGramRotateChunkScratchFloats(7) == 0);
+
+    // A cyclic round-robin schedule covers every unordered pivot pair once.
+    // Its mapping is based on Gram order, so partial matrix tails do not alter it.
+    for (const int32_t order : {8, 16, 32}) {
+        const int32_t rounds = order - 1;
+        const int32_t pairsPerRound = order / 2;
+        bool seen[32][32] = {};
+        for (int32_t round = 0; round < rounds; ++round) {
+            bool rowUsed[32] = {};
+            for (int32_t pairIndex = 0; pairIndex < pairsPerRound; ++pairIndex) {
+                const auto pair = SmallCyclicPivotPairForRound(order, round, pairIndex);
+                assert(pair.row0 >= 0 && pair.row0 < order);
+                assert(pair.row1 >= 0 && pair.row1 < order);
+                assert(pair.row0 != pair.row1);
+                assert(!rowUsed[pair.row0] && !rowUsed[pair.row1]);
+                rowUsed[pair.row0] = true;
+                rowUsed[pair.row1] = true;
+                const int32_t low = pair.row0 < pair.row1 ? pair.row0 : pair.row1;
+                const int32_t high = pair.row0 < pair.row1 ? pair.row1 : pair.row0;
+                assert(!seen[low][high]);
+                seen[low][high] = true;
+            }
+            for (int32_t row = 0; row < order; ++row) assert(rowUsed[row]);
+        }
+        for (int32_t row0 = 0; row0 < order; ++row0) {
+            for (int32_t row1 = row0 + 1; row1 < order; ++row1) assert(seen[row0][row1]);
+        }
+        assert(SmallCyclicPivotPairForRound(order, -1, 0).row0 == -1);
+        assert(SmallCyclicPivotPairForRound(order, -1, 0).row1 == -1);
+        assert(SmallCyclicPivotPairForRound(order, rounds, 0).row0 == -1);
+        assert(SmallCyclicPivotPairForRound(order, 0, -1).row1 == -1);
+        assert(SmallCyclicPivotPairForRound(order, 0, pairsPerRound).row0 == -1);
+        assert(SmallCyclicPivotPairForRound(7, 0, 0).row1 == -1);
+        // The mapping API has no resident-count input, so batch tails cannot
+        // affect these row indices.
+        const auto fixedMap = SmallCyclicPivotPairForRound(order, 3, 2);
+        assert(fixedMap.row0 >= 0 && fixedMap.row1 >= 0);
+    }
+
     // Restore the prior Gram prelude counts: 3/4/5 for order 8/16/32.
     for (const int32_t order : {8, 16, 32}) {
         const int32_t target = order == 8 ? 3 : order == 16 ? 4 : 5;

@@ -30,6 +30,42 @@ BATCHED_GESVDJ_INLINE constexpr int32_t SmallGramRotateRepeatGroupWidth(int32_t 
     return coefficientCapacity < batchWidth ? coefficientCapacity : batchWidth;
 }
 
+BATCHED_GESVDJ_INLINE constexpr int32_t SmallGramRotateFullRepeatWidth(int32_t gramOrder)
+{
+    return gramOrder == 8 ? 32 : gramOrder == 16 ? 16 : gramOrder == 32 ? 8 : 0;
+}
+
+BATCHED_GESVDJ_INLINE constexpr int32_t SmallGramCoefficientPlaneFloats(int32_t gramOrder)
+{
+    const int32_t width = SmallGramRotateFullRepeatWidth(gramOrder);
+    return width == 0 ? 0 : width * gramOrder * gramOrder / 2;
+}
+
+BATCHED_GESVDJ_INLINE constexpr int32_t SmallGramRotateChunkScratchFloats(int32_t gramOrder)
+{
+    const int32_t width = SmallGramRotateFullRepeatWidth(gramOrder);
+    return width == 0 ? 0 : width * kSmallVectorRepeatChunkElements;
+}
+
+struct SmallCyclicPivotPair {
+    int32_t row0;
+    int32_t row1;
+};
+
+BATCHED_GESVDJ_INLINE constexpr SmallCyclicPivotPair SmallCyclicPivotPairForRound(
+    int32_t gramOrder, int32_t round, int32_t pairIndex)
+{
+    if ((gramOrder != 8 && gramOrder != 16 && gramOrder != 32) ||
+        round < 0 || round >= gramOrder - 1 || pairIndex < 0 || pairIndex >= gramOrder / 2) {
+        return {-1, -1};
+    }
+    const int32_t ringSize = gramOrder - 1;
+    if (pairIndex == 0) return {gramOrder - 1, round};
+    const int32_t row0 = (round + pairIndex) % ringSize;
+    const int32_t row1 = (round - pairIndex + ringSize) % ringSize;
+    return {row0, row1};
+}
+
 BATCHED_GESVDJ_INLINE constexpr int32_t SmallGramRepeatGroupCount(int32_t matrices,
     int32_t gramOrder)
 {
