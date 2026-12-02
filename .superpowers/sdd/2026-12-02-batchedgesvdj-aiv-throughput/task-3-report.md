@@ -34,3 +34,14 @@ Not run in this Windows worker environment. `ASCEND_HOME_PATH` is unset, and the
 | 19x31 rectangular | 321 | 8 | 10 | 5.675 | 3.31e-6 | unsorted / Q |
 
 Raw per-metric output is stored at `BatchedGesvdj/artifacts/queue-single-read-20261202/npu-edge-results.json`. These timings include Task 2's Gram change; they are not an isolated timing claim for the queue-only change.
+
+## Repeated queue-tail stress runs
+
+To address the review evidence request, the 16x16 queue-tail (`batch=81`) and 32x32 mixed-convergence (`batch=321`) inputs were each run as three independent process invocations on device 1. Each invocation used five measured ACL event samples after one dropped warmup, executed the binary's full-batch completion-count check, and passed per-matrix NumPy FP64 validation including Q, B/Vt orthogonality and reconstruction.
+
+| Case | Runs | Kernel ms (runs) | Sweeps | Max FP64 error | Outcome |
+|---|---:|---|---:|---:|---|
+| 16x16 queue-tail, batch=81, UB width=16 | 3 | 0.6957, 0.6967, 0.7042 | 8 | 4.02e-6 | all converged; all output validations passed |
+| 32x32 mixed-convergence, batch=321, UB width=8 | 3 | 6.7047, 6.6983, 6.7075 | 10 | 6.47e-6 | all converged; all output validations passed |
+
+The detailed per-run measurements are in `BatchedGesvdj/artifacts/queue-single-read-20261202/repeat-results.json`. `RunQueue` verifies `completedMatrices == batch` before emitting outputs; the per-matrix validation independently checks that output rows correspond to each input matrix.
