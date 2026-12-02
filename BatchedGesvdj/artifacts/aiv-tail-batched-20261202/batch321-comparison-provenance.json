@@ -1,0 +1,11 @@
+{
+  "input_sha256": "845de7af800c5fe8798ff716c91a3f0dffa7392fc894b79e8a8aafe478941380",
+  "baseline_executable_sha256": "07f5933ce343769bb424da2c6829b6e6b182769626382d5cb76915cb110f1956",
+  "candidate_executable_sha256": "1f94e6ccc73d7ab24b3ec502b6d18d54e2126158d117df96d4faf17ba4e25044",
+  "source_commit": "13fc5fffa5305eabb553225c554dd2fbca6da693",
+  "source_sha256": {
+    "small_rotation.hpp": "f347333b6d3f20b079692dfe9041b8be2464c98319f348f7937e820f66217810",
+    "small_path_contract.hpp": "a70a4e2d1d0890e56f26a55c476285a4931a6e3786aa6e62c1b39dc62cf71ae8",
+    "tests/small_contract_cli.cpp": "b0460bd45d08df20bdcb79385a519c81d028a878f818e3c3cb36c9525fb3f782"
+  }
+}

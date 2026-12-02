@@ -27,7 +27,7 @@ The parent session built the candidate successfully with CANN 8.2.RC1 and valida
 
 The full edge suite also passed with these candidate measurements and maximum errors. Raw completion counts, four post-warmup samples, and FP64 metrics are in `BatchedGesvdj/artifacts/aiv-tail-batched-20261202/npu-edge-results.json`. Three repeated mixed batch-321 runs are in `BatchedGesvdj/artifacts/aiv-tail-batched-20261202/repeated-mixed-batch321.json`. 8x8 batch 1281, 0.991 ms and 3.49e-6; 5x7 batch 1281, 0.814 ms and 1.86e-6; 11x15 batch 641, 1.820 ms and 1.94e-6; 16x16 batch 81, 0.696 ms and 4.02e-6; 32x32 mixed batch 321, 4.781 ms and 6.36e-6; 19x31 unsorted batch 321, 4.751 ms and 3.32e-6.
 
-The no-Q batch-7 case passed FP64 validation with maximum error 1.33e-6 at 9 sweeps and 1.3227 ms. The max-sweeps=6 batch-8 case completed exactly 8 matrices in exactly 6 sweeps and reported `converged=false`; its post-warmup samples were 0.5759 and 0.5617 ms.
+The no-Q batch-7 case passed FP64 validation with maximum error 1.33e-6 at 9 sweeps and 1.3227 ms. The max-sweeps=6 batch-8 case completed exactly 8 matrices in exactly 6 sweeps and reported `converged=false`; its raw `stream_ms` values were `[1.35039997, 0.575860023, 0.561680019]`, where the first is the warmup.
 
 The candidate improves same-input kernel time for every reported batch count while passing FP64 validation. Gather tradeoff is one 32-KiB paired-row panel per cyclic round, 31 times per resident sweep, versus no Gather in the prior resident tail.
 
@@ -43,4 +43,9 @@ The candidate improves same-input kernel time for every reported batch count whi
 | 17 | 2.58152 | 1.76142 | 1.47x | passed, max error 5.88e-6 |
 | 321 mixed | 6.72861 | 4.79417 | 1.40x | passed, max error 6.47e-6 |
 
-The timing comparison command used the task's identical mixed input at `/home/zhushengrui/project/BatchedGesvdj/artifacts/task3-metrics-repeat-20261202/mixed_32x32_convergence_r1/input/A_batch.bin`; its SHA-256 begins `845de7af`. The baseline executable was saved at `/tmp/batchedgesvdj-task4-queuebase-20261202` before copying the candidate.
+The source revision was `13fc5fffa5305eabb553225c554dd2fbca6da693`; its local and server file hashes match: `small_rotation.hpp` `f347333b6d3f20b079692dfe9041b8be2464c98319f348f7937e820f66217810`, `small_path_contract.hpp` `a70a4e2d1d0890e56f26a55c476285a4931a6e3786aa6e62c1b39dc62cf71ae8`, and `small_contract_cli.cpp` `b0460bd45d08df20bdcb79385a519c81d028a878f818e3c3cb36c9525fb3f782`. The executable hashes and exact batch-321 input hash are recorded in `BatchedGesvdj/artifacts/aiv-tail-batched-20261202/batch321-comparison-provenance.json`. The timing comparison command used the task's identical mixed input at `/home/zhushengrui/project/BatchedGesvdj/artifacts/task3-metrics-repeat-20261202/mixed_32x32_convergence_r1/input/A_batch.bin`; its SHA-256 begins `845de7af`. The baseline executable was saved at `/tmp/batchedgesvdj-task4-queuebase-20261202` before copying the candidate.
+
+
+## Provenance and boundary-mode evidence
+
+The server/local source hashes and baseline/candidate executable hashes are recorded in `BatchedGesvdj/artifacts/aiv-tail-batched-20261202/batch321-comparison-provenance.json`. The complete batch-321 baseline/candidate samples and errors are in `batch321-baseline-candidate-comparison.json`. No-Q and max-sweeps completion records are in `no-q-and-max-sweeps-validation.json`. The no-Q case has `completed_matrices=7`, `validated_matrices=7`, nine sweeps, and four post-warmup values after dropping the first of five total runs. The `max_sweeps=6` case has `completed_matrices=8`, six sweeps, `converged=false`, and `validated_matrices=0`, because the run intentionally stopped at the sweep cap. Its raw `stream_ms` has a first-run value and two post-warmup samples.
