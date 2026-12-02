@@ -51,10 +51,12 @@
 
 **Files:**
 - Modify: `BatchedGesvdj/queue_protocol.hpp`
+- Modify: `BatchedGesvdj/small_task_queue.hpp`
 - Modify: `BatchedGesvdj/small_vector.hpp`
+- Modify: `BatchedGesvdj/tests/small_contract_cli.cpp`
 
-- [ ] Add a `ReadQueueHead` operation that invalidates and synchronizes the ready 64-byte descriptor line once, then returns both state and all payload fields from that same observed line.
-- [ ] Replace the `Read` followed by `ReadQueueEntry` sequence in AIV polling with the combined operation. Preserve the existing state/ticket validation, per-lane ownership, DCCI direction, DDR barriers, and queue publication format.
+- [ ] Add a host-testable descriptor decoder for words 0..7 and verify each field against literal values. Add `ReadQueueHead` to invalidate/synchronize a 64-byte descriptor line once, return its mailbox state, and decode payload words 1..7 from that same observation.
+- [ ] In AIV polling, keep the selected head payload with its ready state. Pass it to `ReadQueueBatch`, which skips re-invalidating/re-reading slot 0 and only invalidates the remaining batch descriptors. Preserve state/ticket validation, per-lane ownership, DCCI direction, DDR barriers, and queue publication format.
 - [ ] Compile and run repeated queue-tail and mixed-convergence NPU cases; confirm no lost/repeated matrix tickets and no change in output error.
 - [ ] Commit as `perf: remove duplicate queue descriptor invalidation`.
 
