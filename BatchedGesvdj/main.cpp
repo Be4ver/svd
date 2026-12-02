@@ -234,6 +234,11 @@ static void Run(const Config& c)
         << ",\"batch\":" << c.batch << ",\"compute_q\":" << (c.q ? "true" : "false")
         << ",\"sort_enabled\":" << (c.sort ? "true" : "false")
         << ",\"converged\":" << (converged ? "true" : "false")
+        << ",\"completed_matrices\":" << completed
+        << ",\"worker_completed_counts\":[";
+    for (int worker = 0; worker < 40; ++worker)
+        metrics << (worker ? "," : "") << states[worker * 8 + 2];
+    metrics << "]"
         << ",\"sweeps\":" << maxSweeps << ",\"kernel_launches_per_run\":1"
         << ",\"max_remaining_rotations\":" << maxRemainingRotations
         << ",\"launch_aic\":20,\"launch_aiv\":40,\"schedule\":\"resident_order8_gram_order16_32\""

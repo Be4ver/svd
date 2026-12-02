@@ -29,16 +29,29 @@ def run(exe, root, name, data, compute_q, no_sort, device):
     if completed.returncode:
         raise RuntimeError(log)
     metrics = json.loads((output / "metrics.json").read_text())
+    worker_counts = [int(count) for count in metrics["worker_completed_counts"]]
+    completed_matrices = int(metrics["completed_matrices"])
+    if len(worker_counts) != 40 or any(count < 0 for count in worker_counts):
+        raise RuntimeError(f"invalid AIV worker completion counts: {worker_counts}")
+    if completed_matrices != batch or sum(worker_counts) != batch:
+        raise RuntimeError(
+            f"queue completion count mismatch: completed={completed_matrices}, "
+            f"workers={sum(worker_counts)}, batch={batch}")
     errors = validate(data, output, compute_q, sorted_output=not no_sort)
     plan = metrics["l2_plan"]
+    stream_samples = [float(sample) for sample in metrics["stream_ms"][1:]]
     result = {
         "case": name,
         "shape": [batch, rows, cols],
         "batch": batch,
+        "completed_matrices": completed_matrices,
+        "worker_completed_counts": worker_counts,
+        "validated_matrices": batch,
+        "stream_ms": stream_samples,
         "ub_batch_width": plan["small_ub_batch_matrices"],
         "aiv_prelude_sweeps": plan["aiv_prelude_sweeps"],
         "sweeps": max(metrics["group_sweeps"]),
-        "kernel_ms": float(np.median(metrics["stream_ms"][1:])),
+        "kernel_ms": float(np.median(stream_samples)),
         "errors": errors,
         "converged": metrics["converged"],
         "sort_enabled": not no_sort,
