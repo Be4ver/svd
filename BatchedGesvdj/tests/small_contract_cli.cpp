@@ -1,0 +1,156 @@
+#include "small_task_queue.hpp"
+
+#include <cassert>
+#include <cstdint>
+#include <initializer_list>
+
+int main() {
+    using namespace batched_gesvdj;
+
+    assert(SmallGramOrderForRows(1) == 8);
+    assert(SmallGramOrderForRows(8) == 8);
+    assert(SmallGramOrderForRows(9) == 16);
+    assert(SmallGramOrderForRows(16) == 16);
+    assert(SmallGramOrderForRows(17) == 32);
+    assert(SmallGramOrderForRows(32) == 32);
+    assert(SmallGramOrderForRows(0) == 0);
+    assert(SmallGramOrderForRows(33) == 0);
+
+    assert(SmallUbBatchWidth(8) == 32);
+    assert(SmallUbBatchWidth(16) == 16);
+    assert(SmallUbBatchWidth(32) == 8);
+    assert(SmallResidentTailWidth(8) == 16);
+    assert(SmallResidentTailWidth(16) == 16);
+    assert(SmallResidentTailWidth(32) == 8);
+    assert(SmallUbBatchWidth(7) == 0);
+    assert(SmallUbBatchWidth(64) == 0);
+    assert(SmallQueueInitialState(8) == kQueueTailReady);
+    assert(SmallQueueInitialState(16) == kQueueGramReady);
+    assert(SmallQueueInitialState(32) == kQueueGramReady);
+
+    // Matrix-major Gram batches use the full UB batch as a single repeat
+    // group. Batch-tail counts retain the same per-matrix source stride.
+    for (const int32_t order : {8, 16, 32}) {
+        const int32_t width = SmallUbBatchWidth(order);
+        assert(SmallGramBatchElements(order, 1) == order * order);
+        assert(SmallGramBatchElements(order, width) == width * order * order);
+        assert(SmallGramRepeatStrideBlocks(order) == order * order / 8);
+        assert(SmallGramCoefficientRepeatStrideBlocks(order) == order * order / 16);
+        assert(SmallBatchedGatherSourceOffsetBytes(0, order * order) == 0);
+        assert(SmallBatchedGatherSourceOffsetBytes(1, order * order) ==
+            order * order * static_cast<int32_t>(sizeof(float)));
+        assert(SmallBatchedGatherSourceOffsetBytes(width - 1, order * order) ==
+            (width - 1) * order * order * static_cast<int32_t>(sizeof(float)));
+        assert(SmallGramBatchElements(order, width - 1) == (width - 1) * order * order);
+        const int32_t groupWidth = SmallGramRotateRepeatGroupWidth(order);
+        assert(groupWidth == (order == 8 ? 32 : order == 16 ? 16 : 4));
+        assert(groupWidth * (order * order / 2) <=
+            kSmallRotationCoefficientBufferFloats);
+        const int32_t groups = SmallGramRepeatGroupCount(width, order);
+        assert(groups == (width + groupWidth - 1) / groupWidth);
+        int32_t coveredMatrices = 0;
+        for (int32_t group = 0; group < groups; ++group) {
+            const int32_t groupSize = SmallGramRepeatGroupSize(width, group, order);
+            assert(groupSize > 0 && groupSize <= groupWidth);
+            coveredMatrices += groupSize;
+        }
+        assert(coveredMatrices == width);
+        assert(SmallGramRepeatGroupSize(width, groups, order) == 0);
+        for (int32_t count = 1; count <= width; ++count) {
+            assert(SmallGramRepeatGroupCount(count, order) ==
+                (count + groupWidth - 1) / groupWidth);
+            assert(SmallGramRepeatGroupSize(count, 0, order) ==
+                (count < groupWidth ? count : groupWidth));
+        }
+        const int32_t chunks = SmallGramRotateChunkCount(order);
+        assert(chunks == ((order * order / 2 + 63) / 64));
+        int32_t covered = 0;
+        for (int32_t i = 0; i < chunks; ++i) {
+            const int32_t chunk = SmallGramRotateChunkElements(order, i);
+            assert(chunk > 0 && chunk <= kSmallVectorRepeatChunkElements);
+            covered += chunk;
+        }
+        assert(covered == order * order / 2);
+        assert(SmallGramRotateChunkElements(order, chunks) == 0);
+    }
+
+    // Restore the prior Gram prelude counts: 3/4/5 for order 8/16/32.
+    for (const int32_t order : {8, 16, 32}) {
+        const int32_t target = order == 8 ? 3 : order == 16 ? 4 : 5;
+        assert(SmallGramPreludeSweepTarget(order) == target);
+        assert(SmallQueueGramSweepCount(0, order, 0, 100, false) == target);
+        assert(SmallQueueGramSweepCount(999, order, 0, 10, false) == target);
+        assert(SmallQueueGramSweepCount(0, order, target - 1, 10, false) == 1);
+        assert(SmallQueueGramSweepCount(999, order, 2, 10, true) ==
+            (target > 2 ? target - 2 : 0));
+        assert(SmallQueueGramSweepCount(0, order, 0, target - 1, false) == target - 1);
+        assert(SmallQueueGramSweepCount(0, order, 10, 10, false) == 0);
+        assert(!ShouldEnterResidentTail(0, order, target - 2, 100));
+        assert(ShouldEnterResidentTail(0, order, target - 1, 100));
+        assert(ShouldEnterResidentTail(999, order, target - 1, 100));
+        assert(!ShouldEnterResidentTail(999, order, target - 1, target));
+        assert(SmallQueueActionForResult(0, order, false, target - 2, 100) ==
+            SmallQueueAction::ApplyAndRequeue);
+        assert(SmallQueueActionForResult(0, order, false, target - 1, 100) ==
+            SmallQueueAction::ApplyAndResidentTail);
+        assert(SmallQueueActionForResult(999, order, false, target - 1, 100) ==
+            SmallQueueAction::ApplyAndResidentTail);
+        assert(SmallQueueActionForResult(0, order, false, target - 2, target - 1) ==
+            SmallQueueAction::ApplyAndFinalize);
+        const int32_t sharedBatchCount = SmallQueueGramSweepCount(0, order,
+            target - 2, 100, false);
+        assert(sharedBatchCount == 2);
+        // Queue members with different sweep progress receive the same AIV
+        // batch work, then the AIC routes each member by its own fixed count.
+        assert(SmallQueueActionForResult(0, order, false,
+            (target - 2) + sharedBatchCount - 1, 100) ==
+            SmallQueueAction::ApplyAndResidentTail);
+        assert(SmallQueueActionForResult(0, order, false,
+            sharedBatchCount - 1, 100) == SmallQueueAction::ApplyAndRequeue);
+    }
+
+    // Each final output row uses one aligned UB source and an explicit byte
+    // count; compact GM rows may have any width from 1 through 32.
+    for (int32_t rows = 1; rows <= 32; ++rows) {
+        const int32_t order = SmallGramOrderForRows(rows);
+        assert(SmallFinalizeScratchFloats(order) <= SmallUbBatchWidth(order) * order * order);
+        for (int32_t cols = 1; cols <= 32; ++cols) {
+            const auto b = SmallFinalizeRowCopyLayout(cols);
+            assert(b.blockCount == 1);
+            assert(b.blockBytes == static_cast<uint32_t>(cols * sizeof(float)));
+            assert(b.sourceStrideBytes == 0);
+            assert(b.destinationStrideBytes == 0);
+        }
+        const auto q = SmallFinalizeRowCopyLayout(rows);
+        assert(q.blockCount == 1);
+        assert(q.blockBytes == static_cast<uint32_t>(rows * sizeof(float)));
+        assert(q.sourceStrideBytes == 0);
+        assert(q.destinationStrideBytes == 0);
+    }
+
+    assert(SmallResidentTailWidth(8) * 8 * (32 + 8) <= 4 * 32 * 8 * 8);
+    assert(SmallResidentTailWidth(16) * 16 * (32 + 16) <= 4 * 16 * 16 * 16);
+    assert(SmallResidentTailWidth(32) * 32 * (32 + 32) <= 4 * 8 * 32 * 32);
+
+    // A lane has one full UB batch and a one-item tail at the next head.
+    for (const int32_t width : {32, 16, 8}) {
+        const int32_t depth = 2 * width + 1;
+        assert(SmallQueueIsBatchHead(0, width));
+        assert(SmallQueueBatchCount(0, depth, width) == width);
+        const int32_t tailHead = 2 * width;
+        assert(SmallQueueIsBatchHead(tailHead, width));
+        assert(SmallQueueBatchCount(tailHead, depth, width) == 1);
+        assert(!SmallQueueIsBatchHead(2, width));
+        assert(SmallQueueBatchSlot(0, width - 1) == 2 * (width - 1));
+        assert(SmallQueueBatchSlot(tailHead, 0) == tailHead);
+    }
+
+    // Resident-tail chunks can be smaller than K after a mixed convergence batch.
+    assert(ResidentTailChunkCount(1, 16) == 1);
+    assert(ResidentTailChunkCount(16, 16) == 1);
+    assert(ResidentTailChunkCount(17, 16) == 2);
+    assert(ResidentTailChunkSize(17, 16, 0) == 16);
+    assert(ResidentTailChunkSize(17, 16, 1) == 1);
+    assert(ResidentTailChunkCount(0, 16) == 0);
+
+}

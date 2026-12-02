@@ -1,0 +1,78 @@
+[
+  {
+    "case_id": "t1-f32-16x16-b4096-k1000000-s20261127-gesvdjBatched-econ-sort1-toldefault-sw100",
+    "batch": 4096,
+    "shape": "16x16",
+    "ub_batch_width": 16,
+    "aiv_prelude_sweeps": 10,
+    "sweeps": 18,
+    "kernel_ms": 19.2288799,
+    "errors": {
+      "sigma": 1.7337926373480167e-07,
+      "b_orth": 1.0372117159242665e-07,
+      "vt_orth": 7.043694866290498e-07,
+      "q_orth": 5.050949586525982e-06,
+      "q_a": 2.756729401531931e-07,
+      "reconstruction": 1.3025781952540597e-06
+    },
+    "converged": true,
+    "input_sha256": "bb3e07c81e3ff3b09233afdc6e3a29acddf04bb2cc27bd04a0eb5d0b9e5de571"
+  },
+  {
+    "case_id": "t1-f32-32x32-b4096-k1000000-s20261127-gesvdjBatched-econ-sort1-toldefault-sw100",
+    "batch": 4096,
+    "shape": "32x32",
+    "ub_batch_width": 8,
+    "aiv_prelude_sweeps": 10,
+    "sweeps": 22,
+    "kernel_ms": 119.560638,
+    "errors": {
+      "sigma": 1.999222077481908e-07,
+      "b_orth": 1.396930179968783e-07,
+      "vt_orth": 1.1802124127742896e-06,
+      "q_orth": 1.3624352229042669e-05,
+      "q_a": 3.28724388535586e-07,
+      "reconstruction": 1.3363483233936182e-06
+    },
+    "converged": true,
+    "input_sha256": "22f15959e79c340dbd132df496169e4b07d9810cbb98e7c76f97b846a5b67318"
+  },
+  {
+    "case_id": "t5-f32-16x16-b4096-k100000000-s20261127-gesvdjBatched-econ-sort1-toldefault-sw100",
+    "batch": 4096,
+    "shape": "16x16",
+    "ub_batch_width": 16,
+    "aiv_prelude_sweeps": 10,
+    "sweeps": 20,
+    "kernel_ms": 20.7901192,
+    "errors": {
+      "sigma": 2.2778116276775596e-07,
+      "b_orth": 5.8573411021281365e-08,
+      "vt_orth": 6.007480224017327e-07,
+      "q_orth": 6.646028056603771e-06,
+      "q_a": 3.2461523721024865e-07,
+      "reconstruction": 1.0565771484714408e-06
+    },
+    "converged": true,
+    "input_sha256": "dc970e58f7843bbb3de72977ad6d2a09d3ba9120dc53bab27f2e09434a6cd932"
+  },
+  {
+    "case_id": "t5-f32-32x32-b4096-k100000000-s20261127-gesvdjBatched-econ-sort1-toldefault-sw100",
+    "batch": 4096,
+    "shape": "32x32",
+    "ub_batch_width": 8,
+    "aiv_prelude_sweeps": 10,
+    "sweeps": 24,
+    "kernel_ms": 136.439606,
+    "errors": {
+      "sigma": 1.8665563771523137e-07,
+      "b_orth": 1.2095322372062516e-07,
+      "vt_orth": 9.708329567837066e-07,
+      "q_orth": 1.8718203659317918e-05,
+      "q_a": 4.2048070732182137e-07,
+      "reconstruction": 1.4511356413410707e-06
+    },
+    "converged": true,
+    "input_sha256": "09f203f5056800f57aabc6e0db9c1e1474027b4463e03f2d005c750d631525d9"
+  }
+]
