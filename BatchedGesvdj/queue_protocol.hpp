@@ -53,21 +53,25 @@ public:
         DataSyncBarrier<MemDsbT::DDR>();
         volatile __gm__ int64_t* ptr = reinterpret_cast<volatile __gm__ int64_t*>(
             address.GetPhyAddr(0));
+        const int32_t mailbox = static_cast<int32_t>(ptr[0]);
+        if (mailbox != kQueueReady) return SmallQueueDescriptor{mailbox, {}};
         int64_t words[8];
-        for (int32_t i = 0; i < 8; ++i) words[i] = ptr[i];
+        words[0] = mailbox;
+        for (int32_t i = 1; i < 8; ++i) words[i] = ptr[i];
         return DecodeSmallQueueDescriptor(words);
     }
 
     __aicore__ inline void ReadQueueBatch(int32_t head, int32_t count,
         SmallQueueEntry* entries, const SmallQueueDescriptor& cachedHead)
     {
+        if (count == 0) return;
         for (int32_t i = 1; i < count; ++i) {
             auto address = data_[static_cast<int64_t>(QueueLine(
                 SmallQueueBatchSlot(head, i))) * 8];
             DataCacheCleanAndInvalid<int64_t, CacheLine::SINGLE_CACHE_LINE,
                 DcciDst::CACHELINE_OUT>(address);
         }
-        DataSyncBarrier<MemDsbT::DDR>();
+        if (count > 1) DataSyncBarrier<MemDsbT::DDR>();
         entries[0] = cachedHead.entry;
         for (int32_t i = 1; i < count; ++i) {
             auto address = data_[static_cast<int64_t>(QueueLine(
