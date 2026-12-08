@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdint>
 #include <initializer_list>
+#include <vector>
 
 int main() {
     using namespace batched_gesvdj;
@@ -11,22 +12,169 @@ int main() {
     assert(SmallGramOrderForRows(8) == 8);
     assert(SmallGramOrderForRows(9) == 16);
     assert(SmallGramOrderForRows(16) == 16);
-    assert(SmallGramOrderForRows(17) == 32);
+    assert(SmallGramOrderForRows(17) == 24);
+    assert(SmallGramOrderForRows(24) == 24);
+    assert(SmallGramOrderForRows(25) == 32);
     assert(SmallGramOrderForRows(32) == 32);
     assert(SmallGramOrderForRows(0) == 0);
     assert(SmallGramOrderForRows(33) == 0);
 
     assert(SmallUbBatchWidth(8) == 32);
     assert(SmallUbBatchWidth(16) == 16);
+    assert(SmallUbBatchWidth(24) == 8);
     assert(SmallUbBatchWidth(32) == 8);
     assert(SmallResidentTailWidth(8) == 16);
     assert(SmallResidentTailWidth(16) == 16);
+    assert(SmallResidentTailWidth(24) == 8);
     assert(SmallResidentTailWidth(32) == 8);
+    assert(SmallResidentRowReorderSweepSupported(24, 1));
+    assert(SmallResidentRowReorderSweepSupported(24, 2));
+    assert(SmallResidentRowReorderSweepSupported(32, 1));
+    assert(SmallResidentRowReorderSweepSupported(32, 2));
+    assert(!SmallResidentRowReorderSweepSupported(16, 1));
+    assert(!SmallResidentRowReorderSweepSupported(32, 0));
+    assert(!SmallResidentRowReorderSweepSupported(24, 3));
     assert(SmallUbBatchWidth(7) == 0);
     assert(SmallUbBatchWidth(64) == 0);
     assert(SmallQueueInitialState(8) == kQueueTailReady);
-    assert(SmallQueueInitialState(16) == kQueueGramReady);
+    assert(SmallQueueInitialState(16) == kQueueTailReady);
     assert(SmallQueueInitialState(32) == kQueueGramReady);
+    assert(SmallQueueInitialState(8, 0) == kQueueTailReady);
+    assert(SmallQueueInitialState(16, 0) == kQueueTailReady);
+    assert(SmallQueueInitialState(16, 1) == kQueueGramReady);
+    assert(SmallQueueInitialState(32, 0) == kQueueTailReady);
+    assert(SmallQueueInitialState(32, 5) == kQueueGramReady);
+    assert(SmallQueueInitialState(24) == kQueueTailReady);
+    assert(SmallGramPreludeSweepTarget(24) == 0);
+    assert(SmallGramPreludeSweepTarget(32) == 4);
+
+    assert(SmallPaddedCols(1) == 8);
+    assert(SmallPaddedCols(8) == 8);
+    assert(SmallPaddedCols(9) == 16);
+    assert(SmallPaddedCols(16) == 16);
+    assert(SmallPaddedCols(17) == 24);
+    assert(SmallPaddedCols(24) == 24);
+    assert(SmallPaddedCols(25) == 32);
+    assert(SmallPaddedCols(32) == 32);
+    assert(SmallPaddedCols(0) == 0);
+    assert(SmallPaddedCols(33) == 0);
+    for (const int32_t width : {8, 16, 24, 32}) {
+        assert(SmallBrcbDestinationBlockStride(width) == width / 8);
+        assert(SmallBrcbDestinationRepeatStrideBlocks(width) == width);
+    }
+    assert(SmallBrcbDestinationBlockStride(7) == 0);
+    assert(SmallBrcbDestinationRepeatStrideBlocks(40) == 0);
+    assert(SmallResidentPanelFloats(24, 8, 32) == 3072);
+    assert(SmallResidentPanelFloats(24, 8, 24) == 2304);
+    assert(SmallResidentQPanelFloats(24, 8) == 2304);
+    assert(SmallResidentPanelFloats(32, 8, 24) == 3072);
+    assert(SmallResidentQPanelFloats(32, 8) == 4096);
+    assert(2 * SmallResidentQPanelFloats(24, 8) == 4608);
+    assert(2 * SmallResidentQPanelFloats(24, 8) ==
+        24 * SmallResidentTailWidth(24) * 24);
+    assert(SmallResidentOrder24RequiredFloats() == 46544);
+    assert(SmallResidentOrder24RequiredFloats() <=
+        184 * 1024 / static_cast<int32_t>(sizeof(float)));
+    assert(SmallResidentOrder32QPanelBufferStartFloats() == 33792);
+    assert(SmallResidentOrder32QPanelBufferFloats() == 8192);
+    for (const int32_t order : {8, 16, 24, 32}) {
+        const int32_t scaleStart = SmallResidentDirectScaleStartFloats(order);
+        const int32_t scaleCount = SmallResidentTailWidth(order);
+        assert(scaleStart >= 0 && scaleStart % 8 == 0);
+        assert(scaleStart + scaleCount <= 184 * 1024 / static_cast<int32_t>(sizeof(float)));
+        if (order == 32) {
+            assert(scaleStart >= SmallSort32ScratchStartFloats(32) +
+                SmallSort32Workspace(SmallResidentTailWidth(32)).totalFloats);
+        }
+    }
+    // Order16's B coefficients expand across [8 pivot pairs x 16 lanes x
+    // colsPad]. Rectangular colsPad=32 needs 4,096 floats before the retained
+    // direct scales can begin.
+    assert(SmallResidentDirectScaleStartFloats(16) >= 40496 + 128 * 32);
+    assert(SmallResidentOrder16CoefficientPanelStartFloats() == 40496);
+    assert(SmallResidentOrder16CoefficientPanelFloats(16) == 2048);
+    assert(SmallResidentOrder16CoefficientPanelFloats(32) == 4096);
+    for (const int32_t colsPad : {8, 16, 24, 32})
+        assert(SmallResidentDirectScaleStartFloats(16) >=
+            SmallResidentOrder16CoefficientPanelStartFloats() +
+                SmallResidentOrder16CoefficientPanelFloats(colsPad));
+    for (const int32_t batch : {1, 16, 256, 1024, 4096, 65536}) {
+        std::vector<uint8_t> seen(static_cast<size_t>(batch), 0);
+        int32_t completed = 0;
+        for (int32_t worker = 0; worker < 40; ++worker) {
+            for (int32_t base = SmallDirectResidentWorkerFirst(worker);
+                base < batch; base += 40 * SmallResidentTailWidth(32)) {
+                for (int32_t lane = 0; lane < SmallResidentTailWidth(32); ++lane) {
+                    const int32_t matrix = SmallDirectResidentMatrix(base, lane, batch);
+                    if (matrix < 0) continue;
+                    assert(!seen[static_cast<size_t>(matrix)]);
+                    seen[static_cast<size_t>(matrix)] = 1;
+                    ++completed;
+                }
+            }
+        }
+        assert(completed == batch);
+        for (uint8_t value : seen) assert(value == 1);
+    }
+    assert(SmallResidentOrder32ParamsStartFloats() == 41984);
+    assert(SmallResidentOrder32LiveEndFloats() == 44928);
+    assert(SmallResidentOrder32QPanelBufferStartFloats() +
+        SmallResidentOrder32QPanelBufferFloats() ==
+        SmallResidentOrder32ParamsStartFloats());
+    assert(SmallResidentOrder32LiveEndFloats() <=
+        184 * 1024 / static_cast<int32_t>(sizeof(float)));
+
+    // Each Sort32 repeat consumes 32 keys and indices, emits 32 8-byte
+    // records, then Extract writes 32 keys and 32 indices.
+    assert(kSmallSort32Width == 32);
+    assert(kSmallSort32OutputWords == 64);
+    assert(kSmallRowSortPaddingKey == -1.0f);
+    assert(kSmallSort32FillKey == -2.0f);
+    for (const int32_t order : {8, 16, 32}) {
+        const int32_t width = SmallResidentTailWidth(order);
+        assert(SmallSort32ScratchStartFloats(order) % 8 == 0);
+        assert(SmallSort32UbRequiredFloats(order, width) <= 184 * 1024 / 4);
+        for (int32_t count = 1; count <= width; ++count) {
+            const SmallSort32WorkspaceLayout layout = SmallSort32Workspace(count);
+            assert(layout.keyOffsetFloats == 0);
+            assert(layout.inputIndexOffsetFloats == count * 32);
+            assert(layout.sortedOffsetFloats == count * 64);
+            assert(layout.valueOffsetFloats == count * 128);
+            assert(layout.sortedIndexOffsetFloats == count * 160);
+            assert(layout.totalFloats == count * 192);
+            assert(layout.keyOffsetFloats % 8 == 0);
+            assert(layout.inputIndexOffsetFloats % 8 == 0);
+            assert(layout.sortedOffsetFloats % 8 == 0);
+            assert(layout.valueOffsetFloats % 8 == 0);
+            assert(layout.sortedIndexOffsetFloats % 8 == 0);
+            assert(SmallRowSortSlotClass(0, 3, order) == 0);
+            assert(SmallRowSortSlotClass(2, 3, order) == 0);
+            assert(SmallRowSortSlotClass(3, 3, order) == 1);
+            if (order < 32) assert(SmallRowSortSlotClass(order, 3, order) == 2);
+        }
+    }
+    assert(SmallSort32ScratchStartFloats(8) == 22608);
+    assert(SmallSort32ScratchStartFloats(16) == 27984);
+    assert(SmallSort32ScratchStartFloats(24) == 35792);
+    assert(SmallSort32ScratchStartFloats(32) == 43984);
+    assert(SmallSort32UbRequiredFloats(8, 16) == 25680);
+    assert(SmallSort32UbRequiredFloats(16, 16) == 31056);
+    assert(SmallSort32UbRequiredFloats(24, 8) == 37328);
+    assert(SmallSort32UbRequiredFloats(32, 8) == 45520);
+    assert(SmallSort32Workspace(0).totalFloats == 0);
+    assert(SmallSort32Workspace(17).totalFloats == 0);
+    assert(SmallRowSortSlotClass(-1, 3, 8) == 3);
+    assert(SmallRowSortSlotClass(32, 3, 8) == 3);
+    assert(SmallResidentOrder24RequiredFloats() == 46544);
+    assert(SmallResidentPanelFloats(24, 8, 32) == 3072);
+    assert(SmallResidentPanelFloats(24, 8, 24) == 2304);
+    assert(SmallResidentQPanelFloats(24, 8) == 2304);
+    assert(2 * SmallResidentQPanelFloats(24, 8) == 4608);
+    assert(SmallResidentOrder24RequiredFloats() ==
+        SmallSort32ScratchStartFloats(24) + 24 * SmallResidentTailWidth(24) * 32 +
+            24 * 24 * SmallResidentTailWidth(24));
+    assert(SmallResidentPanelFloats(24, 16, 32) == 6144);
+    assert(SmallResidentPanelFloats(24, 8, 31) == 0);
 
     // Matrix-major Gram batches use the full UB batch as a single repeat
     // group. Batch-tail counts retain the same per-matrix source stride.
@@ -36,6 +184,7 @@ int main() {
         assert(SmallGramBatchElements(order, width) == width * order * order);
         assert(SmallGramRepeatStrideBlocks(order) == order * order / 8);
         assert(SmallGramCoefficientRepeatStrideBlocks(order) == order * order / 16);
+        assert(SmallGramGatherUsesPerMatrix(order) == (order == 32));
         assert(SmallBatchedGatherSourceOffsetBytes(0, order * order) == 0);
         assert(SmallBatchedGatherSourceOffsetBytes(1, order * order) ==
             order * order * static_cast<int32_t>(sizeof(float)));
@@ -80,6 +229,10 @@ int main() {
         assert(SmallGramRotateChunkElements(order, chunks) == 0);
     }
 
+    assert(!SmallGramGatherUsesPerMatrix(0));
+    assert(!SmallGramGatherUsesPerMatrix(7));
+    assert(!SmallGramGatherUsesPerMatrix(64));
+
     // Full-K coefficient planes and compact vector scratch used by the
     // order-32 Gram rotation.
     assert(SmallGramRotateFullRepeatWidth(8) == 32);
@@ -110,7 +263,7 @@ int main() {
 
     // A cyclic round-robin schedule covers every unordered pivot pair once.
     // Its mapping is based on Gram order, so partial matrix tails do not alter it.
-    for (const int32_t order : {8, 16, 32}) {
+    for (const int32_t order : {8, 16, 24, 32}) {
         const int32_t rounds = order - 1;
         const int32_t pairsPerRound = order / 2;
         bool seen[32][32] = {};
@@ -146,10 +299,19 @@ int main() {
         assert(fixedMap.row0 >= 0 && fixedMap.row1 >= 0);
     }
 
-    // Restore the prior Gram prelude counts: 3/4/5 for order 8/16/32.
-    for (const int32_t order : {8, 16, 32}) {
-        const int32_t target = order == 8 ? 3 : order == 16 ? 4 : 5;
+    // Order 8 keeps its current path; orders 16/24/32 enter Resident Tail directly.
+    for (const int32_t order : {8, 16, 24, 32}) {
+        const int32_t target = order == 8 ? 3 : order == 32 ? 4 : 0;
         assert(SmallGramPreludeSweepTarget(order) == target);
+        if (target == 0) {
+            assert(SmallQueueInitialState(order) == kQueueTailReady);
+            assert(SmallQueueInitialState(order, 0) == kQueueTailReady);
+            assert(SmallQueueInitialState(order, 1) == kQueueGramReady);
+            assert(SmallQueueGramSweepCount(0, order, 0, 100, false) == 0);
+            assert(SmallQueueGramSweepCount(999, order, 0, 10, false) == 0);
+            assert(!ShouldEnterResidentTail(0, order, 0, 100));
+            continue;
+        }
         assert(SmallQueueGramSweepCount(0, order, 0, 100, false) == target);
         assert(SmallQueueGramSweepCount(999, order, 0, 10, false) == target);
         assert(SmallQueueGramSweepCount(0, order, target - 1, 10, false) == 1);
@@ -179,6 +341,21 @@ int main() {
             SmallQueueAction::ApplyAndResidentTail);
         assert(SmallQueueActionForResult(0, order, false,
             sharedBatchCount - 1, 100) == SmallQueueAction::ApplyAndRequeue);
+    }
+
+    // Initialization loads all logical input rows in one padded copy while
+    // placing each row at the fixed 32-float UB stride.
+    for (int32_t rows = 1; rows <= 32; ++rows) {
+        for (int32_t cols = 1; cols <= 32; ++cols) {
+            const int32_t colsPad = SmallPaddedCols(cols);
+            const auto layout = SmallInitializeRowCopyLayout(rows, cols, colsPad);
+            const int32_t alignedCols = ((cols + 7) / 8) * 8;
+            assert(layout.blockCount == rows);
+            assert(layout.blockBytes == static_cast<uint32_t>(cols * sizeof(float)));
+            assert(layout.sourceStrideBlocks == 0);
+            assert(layout.destinationStrideBlocks == static_cast<uint32_t>((colsPad - alignedCols) / 8));
+            assert(layout.rightPadding == static_cast<uint8_t>((8 - cols % 8) % 8));
+        }
     }
 
     // Each final output row uses one aligned UB source and an explicit byte
@@ -257,6 +434,24 @@ int main() {
     assert(SmallResidentGatherLaneOffsetBytes(1, 8, 0) == 0);
     assert(SmallResidentGatherLaneOffsetBytes(1, 0, -1) == 0);
     assert(SmallResidentGatherLaneOffsetBytes(1, 0, 32) == 0);
+
+    const uint64_t profileWords[8] = { 11, 22, 33, 44, 55, 66, 77, 0 };
+    const SmallEndpointCycles endpointCycles = DecodeSmallEndpointCycles(profileWords);
+    assert(endpointCycles.aicGram == 11);
+    assert(endpointCycles.aicApply == 22);
+    assert(endpointCycles.aivGram == 33);
+    assert(endpointCycles.aivResident == 44);
+    assert(endpointCycles.aivEmptyQueue == 55);
+    assert(endpointCycles.aivPreparation == 66);
+    assert(endpointCycles.aivFinalization == 77);
+    assert(SmallAivProfileLine(0) == 0);
+    assert(SmallAivProfileLine(39) == 39);
+    assert(SmallAicProfileLine(0) == 40);
+    assert(SmallAicProfileLine(19) == 59);
+    assert(SmallAivProfileLine(-1) == -1);
+    assert(SmallAivProfileLine(40) == -1);
+    assert(SmallAicProfileLine(-1) == -1);
+    assert(SmallAicProfileLine(20) == -1);
 
     // Descriptor words use a literal 64-byte line with mailbox followed by payload.
     const int64_t descriptorWords[8] = { 6, 0x102030405LL, 17, 23, 1, 29, 3, 31 };

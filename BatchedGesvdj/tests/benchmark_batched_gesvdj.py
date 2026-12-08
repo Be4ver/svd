@@ -30,9 +30,10 @@ BASE_COUNT = 16
 CHUNK = 512
 OUTPUT_FIELDS = [
     'case_id', 'api', 'tol', 'kappa', 'batch', 'shape', 'dtype', 'mode', 'sort',
+    'row_prepermutation',
     'max_sweeps', 'gpu_min_ms', 'npu_min_ms', 'speedup_gpu_over_npu',
     'gpu_status', 'npu_converged', 'comparison_valid', 'npu_sweeps',
-    'input_sha256', 'npu_device',
+    'npu_average_sweeps', 'input_sha256', 'npu_device',
 ]
 
 
@@ -168,6 +169,8 @@ def run_case(case, args, base_cache, root):
                '--block', '16', '--max-sweeps', str(int(case.get('max_sweeps') or 100)),
                '--tol', format(tol, '.17g'), '--repeat', str(warmup + repeat),
                '--compute-q', '--input-dir', str(input_dir), '--output-dir', str(output_dir)]
+    if args.no_row_permutation:
+        command.append('--no-row-permutation')
     if case.get('sort', '1').strip() == '0':
         command.append('--no-sort')
     started = time.time()
@@ -196,6 +199,9 @@ def run_case(case, args, base_cache, root):
             else:
                 result.update(status='measured', npu_min_ms=min(timed), post_warmup_ms=timed,
                               converged=metrics.get('converged'), sweeps=metrics.get('sweeps'),
+                              average_sweeps=metrics.get('average_sweeps'),
+                              phase_cycles=metrics.get('phase_cycles'),
+                              row_permutation_enabled=metrics.get('row_permutation_enabled'),
                               l2_plan=metrics.get('l2_plan'), compute_q=metrics.get('compute_q'),
                               schedule=metrics.get('schedule'))
             (root / 'metrics').mkdir(parents=True, exist_ok=True)
@@ -221,6 +227,8 @@ def main():
     parser.add_argument('--case-id', action='append', default=[])
     parser.add_argument('--include-non-ok', action='store_true',
                         help='allow explicitly selected GPU cases whose source status is not OK')
+    parser.add_argument('--no-row-permutation', action='store_true',
+                        help='disable the algorithmic row-norm pre-permutation')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     source = args.source_csv.resolve()
@@ -257,10 +265,12 @@ def main():
             'kappa': case.get('kappa_eff') or case.get('kappa_target'),
             'batch': batch, 'shape': f'{m}x{n}', 'dtype': case.get('dtype', ''),
             'mode': case.get('mode', ''), 'sort': case.get('sort', ''),
+            'row_prepermutation': bool(detail.get('row_permutation_enabled')),
             'max_sweeps': case.get('max_sweeps', ''), 'gpu_min_ms': gpu_ms,
             'npu_min_ms': npu_ms, 'speedup_gpu_over_npu': ratio,
             'gpu_status': gpu_status, 'npu_converged': npu_ok,
             'comparison_valid': comparison_valid, 'npu_sweeps': detail.get('sweeps'),
+            'npu_average_sweeps': detail.get('average_sweeps'),
             'input_sha256': detail.get('input_sha256', ''), 'npu_device': args.device,
         }
         measurement_rows.append(row)

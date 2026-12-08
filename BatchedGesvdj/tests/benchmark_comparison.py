@@ -15,6 +15,9 @@ CASES = (
     ("rect_1_8", 5, 7, 1281),
     ("square_9_16", 16, 16, 641),
     ("rect_9_16", 11, 15, 641),
+    ("square_17_24", 24, 24, 321),
+    ("rect_24_15", 24, 15, 321),
+    ("rect_32_17", 32, 17, 321),
     ("square_17_32", 32, 32, 321),
     ("rect_17_32", 19, 31, 321),
 )
@@ -89,7 +92,7 @@ def run_one(exe, label, case, data, q, args):
     input_dir = case_dir / "input"
     output = case_dir / f"{label}_{'q' if q else 'no_q'}"
     command = [str(exe), str(rows), str(cols), str(batch),
-        "--device", str(args.device), "--block", "16", "--max-sweeps", "200",
+        "--device", str(args.device), "--block", "16", "--max-sweeps", str(args.max_sweeps),
         "--tol", "1.1920929e-7", "--repeat", str(args.repeat),
         "--input-dir", str(input_dir), "--output-dir", str(output)]
     if q:
@@ -117,41 +120,6 @@ def run_one(exe, label, case, data, q, args):
     }
 
 
-def write_report(results, labels, artifacts):
-    by_key = {(r["case"], r["compute_q"], r["version"]): r for r in results}
-    lines = [
-        "# BatchedGesvdj small-batch comparison",
-        "",
-        "910B3, CANN 8.2.RC1, device 0. Baseline and candidate use the same deterministic inputs, "
-        "FP32 tolerance 1.1920929e-7, up to 200 sweeps, and five event samples (first dropped). "
-        "Errors are maxima against independent NumPy FP64 SVD and orthogonality/Q consistency checks.",
-        "",
-        "| Shape / mode | Batch | UB width | Sweeps baseline/candidate | Kernel ms baseline/candidate | Max error |",
-        "|---|---:|---:|---:|---:|---:|",
-    ]
-    for case_name, rows, cols, batch in CASES:
-        d = 8 if rows <= 8 else 16 if rows <= 16 else 32
-        width = 32 if d == 8 else 16 if d == 16 else 8
-        for q in (False, True):
-            b = by_key[(case_name, q, labels[0])]
-            c = by_key[(case_name, q, labels[-1])]
-            err = max(c["errors"].values())
-            mode = "with Q" if q else "no Q"
-            lines.append(
-                f"| {rows}x{cols}, {mode} | {batch} | {width} | "
-                f"{b['sweeps']} / {c['sweeps']} | {b['kernel_ms']:.3f} / {c['kernel_ms']:.3f} | {err:.2e} |"
-            )
-    lines += [
-        "",
-        "Candidate timings include the resident UB tail (widths 16/16/8 for Gram orders 8/16/32). "
-        "Performance changes are workload-dependent; use the table as a direct same-input comparison.",
-        "",
-        "Detailed samples, input hashes, and per-check errors: [`results.json`](results.json).",
-        "",
-    ]
-    (artifacts / "report.md").write_text("\n".join(lines))
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
@@ -159,6 +127,7 @@ def main():
     parser.add_argument("--artifacts", type=Path, default=Path("artifacts/compare"))
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--repeat", type=int, default=5)
+    parser.add_argument("--max-sweeps", type=int, default=100)
     parser.add_argument("--no-sort", action="store_true")
     args = parser.parse_args()
     args.artifacts.mkdir(parents=True, exist_ok=True)
@@ -177,7 +146,39 @@ def main():
                 print(json.dumps(result), flush=True)
     output = args.artifacts / "results.json"
     output.write_text(json.dumps(results, indent=2))
-    write_report(results, list(exes), args.artifacts)
+    labels = list(exes)
+    by_key = {(r["case"], r["compute_q"], r["version"]): r for r in results}
+    lines = [
+        "# BatchedGesvdj small-batch comparison",
+        "",
+        "910B3, CANN 8.2.RC1, device 0. Baseline and candidate use the same deterministic inputs, "
+        "FP32 tolerance 1.1920929e-7, up to 200 sweeps, and five event samples (first dropped). "
+        "Errors are maxima against independent NumPy FP64 SVD and orthogonality/Q consistency checks.",
+        "",
+        "| Shape / mode | Batch | UB width baseline/candidate | Sweeps baseline/candidate | Kernel ms baseline/candidate | Max error |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for case_name, rows, cols, batch in CASES:
+        for q in (False, True):
+            b = by_key[(case_name, q, labels[0])]
+            c = by_key[(case_name, q, labels[-1])]
+            err = max(c["errors"].values())
+            mode = "with Q" if q else "no Q"
+            lines.append(
+                f"| {rows}x{cols}, {mode} | {batch} | "
+                f"{b['ub_batch_width']} / {c['ub_batch_width']} | "
+                f"{b['sweeps']} / {c['sweeps']} | {b['kernel_ms']:.3f} / {c['kernel_ms']:.3f} | {err:.2e} |"
+            )
+    lines += [
+        "",
+        "Candidate timings include the resident UB tail (widths 16/16/8/8 for Gram orders 8/16/24/32). "
+        "Performance changes are workload-dependent; use the table as a direct same-input comparison.",
+        "",
+        f"Detailed samples, input hashes, and per-check errors: [`results.json`]({output.name}).",
+        "",
+    ]
+    report = args.artifacts / "report.md"
+    report.write_text("\n".join(lines))
     print(f"report={output}")
 
 

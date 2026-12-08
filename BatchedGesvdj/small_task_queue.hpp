@@ -22,8 +22,18 @@ enum SmallQueueState : int32_t {
     kQueueReady = 6,
 };
 
+SMALL_TASK_QUEUE_INLINE constexpr SmallQueueState SmallQueueInitialState(int32_t gramOrder,
+    int32_t preludeSweeps)
+{
+    return gramOrder == 8 ||
+        ((gramOrder == 16 || gramOrder == 24 || gramOrder == 32) && preludeSweeps <= 0)
+        ? kQueueTailReady : kQueueGramReady;
+}
+
 SMALL_TASK_QUEUE_INLINE constexpr SmallQueueState SmallQueueInitialState(int32_t gramOrder)
-{ return gramOrder == 8 ? kQueueTailReady : kQueueGramReady; }
+{
+    return SmallQueueInitialState(gramOrder, SmallGramPreludeSweepTarget(gramOrder));
+}
 
 struct SmallQueueEntry {
     int64_t ticket;

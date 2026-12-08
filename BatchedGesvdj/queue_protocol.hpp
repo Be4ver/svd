@@ -11,9 +11,11 @@ using namespace AscendC;
 // All mailbox lines are 64B and have a monotonically increasing group token.
 class SmallSignals {
 public:
-    __aicore__ inline void Init(GM_ADDR workspace, int32_t queueSlots)
+    __aicore__ inline void Init(GM_ADDR workspace, int32_t queueSlots,
+        GM_ADDR profileWorkspace)
     {
         data_.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t*>(workspace));
+        profile_.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t*>(profileWorkspace));
         queueBase_ = kQueueBase;
         queueSlots_ = queueSlots;
     }
@@ -134,6 +136,19 @@ public:
     __aicore__ inline void PublishQueueHead(int32_t slot, SmallQueueState state)
     { Publish(QueueLine(slot), state); }
 
+    __aicore__ inline void PublishProfile(int32_t profileLine,
+        const uint64_t* counters)
+    {
+        auto address = profile_[static_cast<int64_t>(profileLine) * 8];
+        for (int32_t word = 0; word < 7; ++word)
+            address.SetValue(word, static_cast<int64_t>(counters[word]));
+        address.SetValue(7, 0);
+        DataSyncBarrier<MemDsbT::DDR>();
+        DataCacheCleanAndInvalid<int64_t, CacheLine::SINGLE_CACHE_LINE,
+            DcciDst::CACHELINE_OUT>(address);
+        DataSyncBarrier<MemDsbT::DDR>();
+    }
+
     __aicore__ inline bool Wait(int32_t line, int64_t token)
     {
         int polls = 0;
@@ -155,6 +170,7 @@ private:
     static constexpr int32_t kAckBase = 100;
     static constexpr int32_t kQueueBase = 140;
     GlobalTensor<int64_t> data_;
+    GlobalTensor<int64_t> profile_;
     int32_t queueBase_ = kQueueBase;
     int32_t queueSlots_ = 0;
 };

@@ -65,7 +65,7 @@ __aicore__ inline void RotationCoefficients(AscendC::LocalTensor<float> params,
 // to report the remaining active directions after each Gram sweep.
 __aicore__ inline void RotationThresholdRepeated(AscendC::LocalTensor<float> params,
     AscendC::LocalTensor<uint8_t> activeMask, int32_t n, int32_t repeatTimes,
-    int32_t fieldPitch, float tol)
+    int32_t fieldPitch, float tol, bool initializeOne = true)
 {
     using namespace AscendC;
     const uint64_t mask = n;
@@ -80,7 +80,7 @@ __aicore__ inline void RotationThresholdRepeated(AscendC::LocalTensor<float> par
     Sqrt(u, u, mask, repeatTimes, unary); Muls(u, u, tol, mask, repeatTimes, unary);
     Adds(u, u, 1e-30f, mask, repeatTimes, unary); Abs(ac, c, mask, repeatTimes, unary);
     Compare(activeMask, ac, u, CMPMODE::GT, mask, repeatTimes, binary);
-    Duplicate(one, 1.0f, mask, repeatTimes, 1, rep);
+    if (initializeOne) Duplicate(one, 1.0f, mask, repeatTimes, 1, rep);
     Select(active, activeMask, one, 0.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE,
         mask, repeatTimes, binary);
     Add(accum, accum, active, mask, repeatTimes, binary);

@@ -1,0 +1,170 @@
+[
+  {
+    "shape": [
+      16,
+      8,
+      8
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": false,
+    "converged": true,
+    "sweeps": 7,
+    "average_sweeps": 6.1875,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 5.252659481258147e-07,
+      "b_orth": 1.2478309287071649e-08,
+      "vt_orth": 3.6946097064038857e-07,
+      "q_orth": 2.433619095857278e-06,
+      "q_a": 2.928042104193831e-07,
+      "reconstruction": 1.0832116575680937e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      8,
+      8
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": false,
+    "converged": true,
+    "sweeps": 8,
+    "average_sweeps": 7.0625,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 4.2747708801661046e-07,
+      "b_orth": 8.301802096772744e-09,
+      "vt_orth": 3.523385557864623e-07,
+      "q_orth": 2.659172970427004e-06,
+      "q_a": 2.763403636577191e-07,
+      "reconstruction": 7.367558434143091e-07
+    }
+  },
+  {
+    "shape": [
+      16,
+      16,
+      16
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 11,
+    "average_sweeps": 10.4375,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 1.0843959942482074e-06,
+      "b_orth": 3.18924211976161e-08,
+      "vt_orth": 6.932271817075336e-07,
+      "q_orth": 8.850853015011653e-06,
+      "q_a": 5.325668386824324e-07,
+      "reconstruction": 2.1904774514101055e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      16,
+      16
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 12,
+    "average_sweeps": 10.75,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 9.738237237531706e-07,
+      "b_orth": 2.0127115323070058e-08,
+      "vt_orth": 5.114552724415747e-07,
+      "q_orth": 1.0212113562524164e-05,
+      "q_a": 4.888641124418617e-07,
+      "reconstruction": 2.0958216369202992e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      24,
+      24
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 13,
+    "average_sweeps": 12.125,
+    "resident_row_reorder_sweep": 2,
+    "errors": {
+      "sigma": 1.6658468840721293e-06,
+      "b_orth": 4.3725987200198444e-08,
+      "vt_orth": 9.365609002239061e-07,
+      "q_orth": 2.0461305070146597e-05,
+      "q_a": 5.477977253141516e-07,
+      "reconstruction": 3.2158230521943987e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      24,
+      24
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 14,
+    "average_sweeps": 13.0625,
+    "resident_row_reorder_sweep": 2,
+    "errors": {
+      "sigma": 1.332045506736314e-06,
+      "b_orth": 4.3236005160096416e-08,
+      "vt_orth": 7.291123323384079e-07,
+      "q_orth": 1.9483624453183904e-05,
+      "q_a": 5.664295728911759e-07,
+      "reconstruction": 2.833457109531725e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      32,
+      32
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 16,
+    "average_sweeps": 13.875,
+    "resident_row_reorder_sweep": 1,
+    "errors": {
+      "sigma": 2.3180923901423253e-06,
+      "b_orth": 6.898190990756191e-08,
+      "vt_orth": 1.2318128927993397e-06,
+      "q_orth": 3.531195823099081e-05,
+      "q_a": 6.632017996121305e-07,
+      "reconstruction": 4.29707308719676e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      32,
+      32
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 17,
+    "average_sweeps": 15,
+    "resident_row_reorder_sweep": 1,
+    "errors": {
+      "sigma": 1.7336884286905743e-06,
+      "b_orth": 5.483025684073433e-08,
+      "vt_orth": 9.4222874198107e-07,
+      "q_orth": 3.36428917793249e-05,
+      "q_a": 6.569385156315289e-07,
+      "reconstruction": 3.6315773417122018e-06
+    }
+  }
+]
