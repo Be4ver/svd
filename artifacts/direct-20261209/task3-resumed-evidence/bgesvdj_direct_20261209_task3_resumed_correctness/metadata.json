@@ -1,0 +1,33 @@
+{
+  "exe": "/tmp/bgesvdj_direct_20261209_task3_resumed_main",
+  "root": "/tmp/bgesvdj_direct_20261209_task3_resumed_correctness",
+  "orders": [
+    8,
+    16,
+    24,
+    32
+  ],
+  "batches": [
+    1,
+    256
+  ],
+  "exponents": [
+    2,
+    8
+  ],
+  "policies": [
+    0,
+    1,
+    2,
+    4,
+    8,
+    16,
+    32,
+    64
+  ],
+  "flag": "--micro-policy",
+  "timing": false,
+  "rounds": 3,
+  "correctness_root": null,
+  "exe_sha256": "630bb539d643c6e0c213a627b9bb2394710daf24d69061733e92af049c055b5d"
+}

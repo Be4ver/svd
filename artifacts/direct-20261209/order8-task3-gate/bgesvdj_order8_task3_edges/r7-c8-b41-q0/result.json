@@ -1,0 +1,21 @@
+{
+  "case": "r7-c8-b41-q0",
+  "shape": [
+    41,
+    7,
+    8
+  ],
+  "compute_q": false,
+  "errors": {
+    "sigma": 4.950009756695601e-07,
+    "b_orth": 1.2797778928655907e-07,
+    "vt_orth": 4.157700755870529e-07
+  },
+  "converged": true,
+  "average_sweeps": 5.36585366,
+  "max_sweeps": 6,
+  "total_sweeps": 220,
+  "resident_tail_width": 16,
+  "input_sha256": "74923f48bf8191451d49fc421ad827da1ccb5aa12bea9f23ab60824670ea48c1",
+  "matrix_sweeps_sha256": "6d950d32a0c0c77e72c88a1e6f93d72c76b66e6756680aa96417ef0d09eb6f9a"
+}

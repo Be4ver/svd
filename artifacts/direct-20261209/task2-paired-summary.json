@@ -1,0 +1,51 @@
+{
+  "rijk2": {
+    "configurations": 48,
+    "geomean_paired_ratio": 0.8696122719989429,
+    "wins": 0,
+    "minimum": 0.814847223613702,
+    "maximum": 0.9113856837228145
+  },
+  "rijk3": {
+    "configurations": 48,
+    "geomean_paired_ratio": 0.8125053602452144,
+    "wins": 0,
+    "minimum": 0.7684838045015366,
+    "maximum": 0.8858782997111682
+  },
+  "rijk4": {
+    "configurations": 48,
+    "geomean_paired_ratio": 0.7641901521239515,
+    "wins": 0,
+    "minimum": 0.7363553640330615,
+    "maximum": 0.8275998469444222
+  },
+  "threshold1": {
+    "configurations": 48,
+    "geomean_paired_ratio": 1.0014601893181239,
+    "wins": 26,
+    "minimum": 0.9792690324902664,
+    "maximum": 1.0470774836655745
+  },
+  "threshold2": {
+    "configurations": 48,
+    "geomean_paired_ratio": 1.0045390715672105,
+    "wins": 25,
+    "minimum": 0.9687421834826737,
+    "maximum": 1.0705849785430397
+  },
+  "threshold3": {
+    "configurations": 48,
+    "geomean_paired_ratio": 1.001979024039361,
+    "wins": 25,
+    "minimum": 0.9788527598133946,
+    "maximum": 1.050429813201388
+  },
+  "threshold4": {
+    "configurations": 48,
+    "geomean_paired_ratio": 1.004146735004884,
+    "wins": 29,
+    "minimum": 0.9677828328038056,
+    "maximum": 1.0678819331420517
+  }
+}

@@ -1,0 +1,93 @@
+{
+  "experiment_sha256": "3d0f7f024b3d1cd076272a6e61010e9617adf822c299ba503d07de5e987b109a",
+  "edge_cases": 134,
+  "accuracy_configs": 80,
+  "accuracy_policy_runs": 160,
+  "max_errors": {
+    "sigma": 1.3115182976777785e-06,
+    "b_orth": 1.5074662737363828e-06,
+    "vt_orth": 2.909786900475562e-06,
+    "q_orth": 4.7128182494571145e-06,
+    "q_a": 6.743599675673574e-07,
+    "reconstruction": 2.1287590349189377e-06
+  },
+  "identical_matrix_sweeps": 62,
+  "identical_outputs": 48,
+  "timing_configs": 80,
+  "timing_rounds": 3,
+  "samples_per_policy_round": 10,
+  "by_batch": [
+    {
+      "batch": 1,
+      "cases": 8,
+      "geomean_paired_ratio": 1.3155629707971601,
+      "geomean_sample_median_ratio": 1.2870963664543296,
+      "all_rounds_faster": 8
+    },
+    {
+      "batch": 16,
+      "cases": 8,
+      "geomean_paired_ratio": 1.292483236714943,
+      "geomean_sample_median_ratio": 1.288714485674129,
+      "all_rounds_faster": 8
+    },
+    {
+      "batch": 32,
+      "cases": 8,
+      "geomean_paired_ratio": 1.2415267694107648,
+      "geomean_sample_median_ratio": 1.253363588692659,
+      "all_rounds_faster": 8
+    },
+    {
+      "batch": 64,
+      "cases": 8,
+      "geomean_paired_ratio": 1.0819008314014733,
+      "geomean_sample_median_ratio": 1.077806001786574,
+      "all_rounds_faster": 8
+    },
+    {
+      "batch": 128,
+      "cases": 8,
+      "geomean_paired_ratio": 1.0729370043076303,
+      "geomean_sample_median_ratio": 1.06907118263254,
+      "all_rounds_faster": 8
+    },
+    {
+      "batch": 256,
+      "cases": 8,
+      "geomean_paired_ratio": 0.9996099059496961,
+      "geomean_sample_median_ratio": 0.998957525943794,
+      "all_rounds_faster": 1
+    },
+    {
+      "batch": 1024,
+      "cases": 8,
+      "geomean_paired_ratio": 0.9992259620645481,
+      "geomean_sample_median_ratio": 0.9997553237359303,
+      "all_rounds_faster": 1
+    },
+    {
+      "batch": 2048,
+      "cases": 8,
+      "geomean_paired_ratio": 1.0084859680196376,
+      "geomean_sample_median_ratio": 1.0082759910060957,
+      "all_rounds_faster": 3
+    },
+    {
+      "batch": 4096,
+      "cases": 8,
+      "geomean_paired_ratio": 0.9993671560675785,
+      "geomean_sample_median_ratio": 1.000868703980576,
+      "all_rounds_faster": 2
+    },
+    {
+      "batch": 16384,
+      "cases": 8,
+      "geomean_paired_ratio": 1.0000044658510592,
+      "geomean_sample_median_ratio": 0.9996620809642595,
+      "all_rounds_faster": 0
+    }
+  ],
+  "selected_policy": 3,
+  "rejected_tail32_policy": 7
+}

@@ -1,0 +1,94 @@
+{
+  "ready": true,
+  "sources": {
+    "candidate": {
+      "benchmark_batchedgesvdj_csv.py": "4a9eadb7b6fe1ea459e2c378f9a8b50715292580051cdba2e897cb380a48d59a",
+      "benchmark_comparison.py": "b5cecb42cec7079657d79fc942043e9c832da4436f6ef5586bb94d31d8502aee",
+      "CMakeLists.txt": "c2356605a6a5ff97af832b113839eca49e4294c60dfd18f9091416735daebe61",
+      "docs/superpowers/plans/2026-12-06-b-e-resident-optimizations.md": "5108977a1c9e15b0f05a43fe56adfcf8ab17f26d7a3731e033fb5607beda3e2c",
+      "docs/superpowers/plans/2026-12-09-compact-resident.md": "03e58ccb22255117bc354f5002b52b7456b981a65e5e07324429e29d32797646",
+      "docs/superpowers/plans/2026-12-09-order32-gram.md": "bd19ba7a17acd39e539fa8161ec0850c8a2facedf4060b6a548c7cf1f19c6892",
+      "docs/taskD-taskE-status-20261207.md": "3a87aa5ecaea784570225c48926c02ed8fbcb788c544df77661209e2dae4d480",
+      "host_postprocess.hpp": "4b7eca1468abaabd76e2af36cec103890d574d6b173cb5f2646e378b45cb1b2a",
+      "main.cpp": "4ab35cc3932f2d7b18f745ecae1c0ba326b898fb6c1e479a7282dbd7ba0e27aa",
+      "order32_transpose.hpp": "f9d75ac64ee36812e6e56fdcd8881b022c2914f688427a4c395c491fcbbb0c1d",
+      "paco_gemm.hpp": "8265c1475d302abb8f42a03f8ee758947b719332c8a13b773def49607de69fdd",
+      "queue_protocol.hpp": "20bbdd678a3b4330053437bd256b414f41e02a33584e6d1f601b90f5b4bdd48e",
+      "README.md": "1d7187f3f0be10c39dbc2ebb67b564a8202b90cf724c1e08a429c26b8301ce2f",
+      "rotation_angles.hpp": "86378d88c21b65505657071e797d9ebf2dc332b576af012c858f78b88536a94e",
+      "rotation_copy.hpp": "5a24f985804caa8cef65884ad11afe8229abf74c85406cd5d4429dc4c7d5bb02",
+      "rotation_prepare.hpp": "942ec59e332d59ed62a5284ae9ebf7ce0ca59777c47fe2dcec2382753ff19c89",
+      "small_common.hpp": "6d03005b3461dde22afb5276222dd4b5f7439bbdbb069d2323ade56b584956a5",
+      "small_cube.hpp": "e2db97230a7ea0cb05e73323dbe469b56fd3ed60f1415fa830f9f58ba9436f96",
+      "small_kernel.cpp": "379d39a592c0024619c68ee63c7e618f59330422e3c7021c7923026bb2e5b08f",
+      "small_kernel.hpp": "94d65ec42fdc1a8cd1677a794bc005c20b39eba2856204a912fda537a4c8d3a6",
+      "small_path_contract.hpp": "d7c5ff8dc845f2057b3ecf0b265268ba067117d79c1edc950a2a1723ce570268",
+      "small_rotation.hpp": "10c8ad58cd9f5e6d2491446a886cba3f679fa8684afd355206e7ea0147afd39d",
+      "small_task_queue.hpp": "c2014acf07f6e0f51aa190392f3c9dbdb0bcab51d7e10897463dc7ae6e96a5ef",
+      "small_vector.hpp": "9f3626ecfa6310486f05388b9bd1377c39ad4ebeb7aec6c6efea9313363609e4",
+      "tests/benchmark_batched_gesvdj.py": "73400e9936084873ac35cfe1d87c5d3f491145726efb264b21fdd25f589d6cad",
+      "tests/benchmark_comparison.py": "480890e2239691d35eaf05c1a8afcc697f6c2f8df1b4a00bdc762a2d74321b8e",
+      "tests/compact_resident_tuning.py": "f06d5d5eefc1c74c3b19d6c627d6f578f61af53a99391d56f056d08700dac2fb",
+      "tests/compact_small_validation.py": "4d4c297e9352a8bde91697e20edfc02d893bb8dd3c86ee744ab02abe671cb379",
+      "tests/npu_edge_cases.py": "a696f8a44ede72b974b12c438f4fc52e855be0bac67bff35b0355614074c3270",
+      "tests/npu_phase1_compat.py": "98064afa8052dbee41b93fe534d4a1f4632abdf6c5aa64dbd84057ee74901111",
+      "tests/order32_gram_validation.py": "9f44e9959b517c140d9dabbccc462b860ff307ae112a45c6a0c5154ba003d368",
+      "tests/order32_profile.py": "8edfcf22301b35018db58838f1cb1a829747ce5da9e9ff4e22c8dae6990225ed",
+      "tests/order32_tuning.py": "d3ceb7806b7b4367104b6007d147543f4256eec53a9a9ab3e6edf51e62fcf804",
+      "tests/reduction_microbench/CMakeLists.txt": "d819a8a2844b91057b6b35848cb4c452bb791958b2c894adc63d1c82f81397d7",
+      "tests/reduction_microbench/main.cpp": "700c9d3dc43ba9a3df52678b704d74344bf0d02f610a4e00d213765c87d88012",
+      "tests/reduction_microbench/reduction_microbench_kernel.cpp": "549f77877461fcf014184c7dcf53e55b8190b3e77e6fb180d73f9b01755583d8",
+      "tests/small_contract_cli.cpp": "be08e13c10d0b39d8e0576e2ec1879d5a55dfe2361f858e868406a40c276a99b",
+      "tests/test_batchedgesvdj_csv_benchmark.py": "49f5f40a69d51fd06b1594ba4a2ad36a571ca2fb4aee1ae3782f547e5f632ab5",
+      "tests/test_order8_production_layout.py": "85b2c85168b9d9986d5ea086d02bf5d523fb3d34c89d62733270ceec0ca46486",
+      "tests/test_small_contract.py": "060e632a7270d7a16e3337bb38225b14cbae135936560142732e210f9b8a9c3e",
+      "tests/transpose_microbench/CMakeLists.txt": "3c11f806490d6df5c1859cf649e12759275583a33fbb249cbb6b96b033a35949",
+      "tests/transpose_microbench/kernel.cpp": "6f3802d93219ac7b8d7947f36c0b6533ebee06503932100840ec66a88b1c1f78",
+      "tests/transpose_microbench/main.cpp": "774f3ac4ba4a9d37917661601026cf3c7f4f087659212b5a6d83962ae1940ec1",
+      "tests/validate_high_kappa.py": "9d280c6d9f84dc15af76154c67c10d6656ba0e4182553c561910f88fada79df8",
+      "tests/validate_result_csv_cases.py": "ecdc6d5be12855c30dded8026c8a661b2a333171186ea625fb303b95d48209a3"
+    }
+  },
+  "binaries": {
+    "candidate": "294684aac55f4a751af1159c7d5c88e2e2f428cd0b37cfefb7ab5e7b6558fd5f",
+    "previous_production": "c2b54b5362537f39e7698f24e16ccce8ca5d764880861e0a2c5b3a5e42af9936",
+    "baseline": "3d128b6e9d42a0c819ffd9790d9b25b487ddf9e8b84ca147f92fbdd67185e01e",
+    "measured_experiment": "3d0f7f024b3d1cd076272a6e61010e9617adf822c299ba503d07de5e987b109a",
+    "device_library": "9e46d3dbc69054d54247f9a6099bd144a1de016e30f04b12f43925e96198d8eb"
+  },
+  "validation_summary": {
+    "edges": {
+      "cases": 29,
+      "max_errors": {
+        "sigma": 3.436610748600993e-06,
+        "b_orth": 4.199171193980787e-07,
+        "vt_orth": 1.3287832520190768e-06,
+        "q_orth": 2.7847974067339777e-05,
+        "q_a": 7.101757564658664e-07,
+        "reconstruction": 4.733492998792594e-06
+      }
+    },
+    "compact": {
+      "cases": 90,
+      "max_errors": {
+        "sigma": 2.9044960632199407e-06,
+        "b_orth": 2.228282665403589e-06,
+        "vt_orth": 6.3467012664571275e-06,
+        "q_orth": 1.9504388509497097e-05,
+        "q_a": 6.394782995387783e-07,
+        "reconstruction": 3.885093114564326e-06
+      }
+    },
+    "highk": {
+      "cases": 8,
+      "max_errors": {
+        "sigma": 2.484023721433441e-06,
+        "b_orth": 1.0488132614098036e-07,
+        "vt_orth": 1.241067129386686e-06,
+        "q_orth": 3.450542167744876e-05,
+        "q_a": 6.809139180354738e-07,
+        "reconstruction": 4.658986586343992e-06
+      }
+    }
+  }
+}

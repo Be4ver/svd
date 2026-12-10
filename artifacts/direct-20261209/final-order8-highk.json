@@ -1,0 +1,170 @@
+[
+  {
+    "shape": [
+      16,
+      8,
+      8
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": false,
+    "converged": true,
+    "sweeps": 7,
+    "average_sweeps": 6.1875,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 5.252659481258147e-07,
+      "b_orth": 1.2478309287071649e-08,
+      "vt_orth": 3.6946097064038857e-07,
+      "q_orth": 2.433619095857278e-06,
+      "q_a": 2.928042104193831e-07,
+      "reconstruction": 1.0832116575680937e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      8,
+      8
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": false,
+    "converged": true,
+    "sweeps": 8,
+    "average_sweeps": 7.0625,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 4.2747708801661046e-07,
+      "b_orth": 8.301802096772744e-09,
+      "vt_orth": 3.523385557864623e-07,
+      "q_orth": 2.659172970427004e-06,
+      "q_a": 2.763403636577191e-07,
+      "reconstruction": 7.367558434143091e-07
+    }
+  },
+  {
+    "shape": [
+      16,
+      16,
+      16
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 11,
+    "average_sweeps": 10.4375,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 1.0843959942482074e-06,
+      "b_orth": 3.18924211976161e-08,
+      "vt_orth": 6.932271817075336e-07,
+      "q_orth": 8.850853015011653e-06,
+      "q_a": 5.325668386824324e-07,
+      "reconstruction": 2.1904774514101055e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      16,
+      16
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 12,
+    "average_sweeps": 10.75,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 9.738237237531706e-07,
+      "b_orth": 2.0127115323070058e-08,
+      "vt_orth": 5.114552724415747e-07,
+      "q_orth": 1.0212113562524164e-05,
+      "q_a": 4.888641124418617e-07,
+      "reconstruction": 2.0958216369202992e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      24,
+      24
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 14,
+    "average_sweeps": 12.25,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 1.6658468840721293e-06,
+      "b_orth": 7.073328206760693e-08,
+      "vt_orth": 9.590396102881212e-07,
+      "q_orth": 1.91810841396955e-05,
+      "q_a": 6.471356907979686e-07,
+      "reconstruction": 2.9672446101109312e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      24,
+      24
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 14,
+    "average_sweeps": 13.375,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 1.222200485762042e-06,
+      "b_orth": 3.8149589741638635e-08,
+      "vt_orth": 7.892436604899532e-07,
+      "q_orth": 1.904892116682664e-05,
+      "q_a": 6.251968133314552e-07,
+      "reconstruction": 2.6323857706036506e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      32,
+      32
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 15,
+    "average_sweeps": 14.0625,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 2.484023721433441e-06,
+      "b_orth": 7.372941459526466e-08,
+      "vt_orth": 1.241067129386686e-06,
+      "q_orth": 3.3270782186980366e-05,
+      "q_a": 6.762520224659065e-07,
+      "reconstruction": 4.658986586343992e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      32,
+      32
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 17,
+    "average_sweeps": 15.25,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 1.6433110747547038e-06,
+      "b_orth": 1.0488132614098036e-07,
+      "vt_orth": 9.55027688737851e-07,
+      "q_orth": 3.450542167744876e-05,
+      "q_a": 6.809139180354738e-07,
+      "reconstruction": 3.98687367039441e-06
+    }
+  }
+]

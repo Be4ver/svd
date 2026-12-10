@@ -1,0 +1,380 @@
+{
+  "order": 8,
+  "batch": 1024,
+  "exponent": 2,
+  "mode": "noU",
+  "input_sha256": "a08f63842b4419e18d62ee7ef78e69e6933a382a75dcaa3b2a0c1a9ea4212a41",
+  "exe_sha256": "3d0f7f024b3d1cd076272a6e61010e9617adf822c299ba503d07de5e987b109a",
+  "results": {
+    "0": [
+      {
+        "converged": true,
+        "completed_matrices": 1024,
+        "average_sweeps": 6.36816406,
+        "total_sweeps": 6521,
+        "phase_cycles": {
+          "aic_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aic_apply": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_resident": {
+            "median": 8483,
+            "max": 9540
+          },
+          "aiv_empty_queue": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_preparation": {
+            "median": 1450,
+            "max": 1516
+          },
+          "aiv_finalization": {
+            "median": 744.5,
+            "max": 799
+          }
+        },
+        "max_sweeps": 8,
+        "outputs": {
+          "B_rot.bin": "c525cf997ff3e1b7c683eedbd4f4cc8e4be128eac30ce7a52b3b977c557df3b2",
+          "sigma.bin": "b7b0d8c6aec533c53d036a0840d8f5d6a296d0a47a6d80b0c494c051f1399798",
+          "Vt.bin": "35f48eabb299e66f83a48d9f71b028e30625441c62bb92296058b7102b33332c"
+        },
+        "cycle": 0,
+        "sequence": [
+          0,
+          3
+        ],
+        "samples_ms": [
+          0.272859991,
+          0.270240009,
+          0.270559996,
+          0.271039993,
+          0.270099998,
+          0.270480007,
+          0.271239996,
+          0.269540012,
+          0.27098,
+          0.271400005
+        ],
+        "min_ms": 0.269540012,
+        "median_ms": 0.270769998
+      },
+      {
+        "converged": true,
+        "completed_matrices": 1024,
+        "average_sweeps": 6.36816406,
+        "total_sweeps": 6521,
+        "phase_cycles": {
+          "aic_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aic_apply": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_resident": {
+            "median": 8453.5,
+            "max": 9548
+          },
+          "aiv_empty_queue": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_preparation": {
+            "median": 1449.5,
+            "max": 1550
+          },
+          "aiv_finalization": {
+            "median": 749,
+            "max": 790
+          }
+        },
+        "max_sweeps": 8,
+        "outputs": {
+          "B_rot.bin": "c525cf997ff3e1b7c683eedbd4f4cc8e4be128eac30ce7a52b3b977c557df3b2",
+          "sigma.bin": "b7b0d8c6aec533c53d036a0840d8f5d6a296d0a47a6d80b0c494c051f1399798",
+          "Vt.bin": "35f48eabb299e66f83a48d9f71b028e30625441c62bb92296058b7102b33332c"
+        },
+        "cycle": 1,
+        "sequence": [
+          3,
+          0
+        ],
+        "samples_ms": [
+          0.261759996,
+          0.263480008,
+          0.261700004,
+          0.261139989,
+          0.273860008,
+          0.26166001,
+          0.273339987,
+          0.259799987,
+          0.262600005,
+          0.261759996
+        ],
+        "min_ms": 0.259799987,
+        "median_ms": 0.261759996
+      },
+      {
+        "converged": true,
+        "completed_matrices": 1024,
+        "average_sweeps": 6.36816406,
+        "total_sweeps": 6521,
+        "phase_cycles": {
+          "aic_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aic_apply": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_resident": {
+            "median": 8474.5,
+            "max": 9568
+          },
+          "aiv_empty_queue": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_preparation": {
+            "median": 1449.5,
+            "max": 1548
+          },
+          "aiv_finalization": {
+            "median": 733,
+            "max": 779
+          }
+        },
+        "max_sweeps": 8,
+        "outputs": {
+          "B_rot.bin": "c525cf997ff3e1b7c683eedbd4f4cc8e4be128eac30ce7a52b3b977c557df3b2",
+          "sigma.bin": "b7b0d8c6aec533c53d036a0840d8f5d6a296d0a47a6d80b0c494c051f1399798",
+          "Vt.bin": "35f48eabb299e66f83a48d9f71b028e30625441c62bb92296058b7102b33332c"
+        },
+        "cycle": 2,
+        "sequence": [
+          0,
+          3
+        ],
+        "samples_ms": [
+          0.273000002,
+          0.261779994,
+          0.261759996,
+          0.262100011,
+          0.260899991,
+          0.261379987,
+          0.261539996,
+          0.279000014,
+          0.261619985,
+          0.261999995
+        ],
+        "min_ms": 0.260899991,
+        "median_ms": 0.261769995
+      }
+    ],
+    "3": [
+      {
+        "converged": true,
+        "completed_matrices": 1024,
+        "average_sweeps": 6.36816406,
+        "total_sweeps": 6521,
+        "phase_cycles": {
+          "aic_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aic_apply": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_resident": {
+            "median": 8464,
+            "max": 9535
+          },
+          "aiv_empty_queue": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_preparation": {
+            "median": 1446,
+            "max": 1544
+          },
+          "aiv_finalization": {
+            "median": 751.5,
+            "max": 798
+          }
+        },
+        "max_sweeps": 8,
+        "outputs": {
+          "B_rot.bin": "c525cf997ff3e1b7c683eedbd4f4cc8e4be128eac30ce7a52b3b977c557df3b2",
+          "sigma.bin": "b7b0d8c6aec533c53d036a0840d8f5d6a296d0a47a6d80b0c494c051f1399798",
+          "Vt.bin": "35f48eabb299e66f83a48d9f71b028e30625441c62bb92296058b7102b33332c"
+        },
+        "cycle": 0,
+        "sequence": [
+          0,
+          3
+        ],
+        "samples_ms": [
+          0.270900011,
+          0.269899994,
+          0.272659987,
+          0.271259993,
+          0.268119991,
+          0.271120012,
+          0.270280004,
+          0.271400005,
+          0.271340013,
+          0.272760004
+        ],
+        "min_ms": 0.268119991,
+        "median_ms": 0.2711900025
+      },
+      {
+        "converged": true,
+        "completed_matrices": 1024,
+        "average_sweeps": 6.36816406,
+        "total_sweeps": 6521,
+        "phase_cycles": {
+          "aic_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aic_apply": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_resident": {
+            "median": 8464.5,
+            "max": 9552
+          },
+          "aiv_empty_queue": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_preparation": {
+            "median": 1455,
+            "max": 1561
+          },
+          "aiv_finalization": {
+            "median": 739.5,
+            "max": 808
+          }
+        },
+        "max_sweeps": 8,
+        "outputs": {
+          "B_rot.bin": "c525cf997ff3e1b7c683eedbd4f4cc8e4be128eac30ce7a52b3b977c557df3b2",
+          "sigma.bin": "b7b0d8c6aec533c53d036a0840d8f5d6a296d0a47a6d80b0c494c051f1399798",
+          "Vt.bin": "35f48eabb299e66f83a48d9f71b028e30625441c62bb92296058b7102b33332c"
+        },
+        "cycle": 1,
+        "sequence": [
+          3,
+          0
+        ],
+        "samples_ms": [
+          0.276899993,
+          0.272619992,
+          0.271580011,
+          0.270260006,
+          0.271180004,
+          0.270639986,
+          0.271939993,
+          0.271439999,
+          0.270520002,
+          0.270779997
+        ],
+        "min_ms": 0.270260006,
+        "median_ms": 0.27131000149999995
+      },
+      {
+        "converged": true,
+        "completed_matrices": 1024,
+        "average_sweeps": 6.36816406,
+        "total_sweeps": 6521,
+        "phase_cycles": {
+          "aic_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aic_apply": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_gram": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_resident": {
+            "median": 8447,
+            "max": 9538
+          },
+          "aiv_empty_queue": {
+            "median": 0,
+            "max": 0
+          },
+          "aiv_preparation": {
+            "median": 1446.5,
+            "max": 1505
+          },
+          "aiv_finalization": {
+            "median": 741,
+            "max": 796
+          }
+        },
+        "max_sweeps": 8,
+        "outputs": {
+          "B_rot.bin": "c525cf997ff3e1b7c683eedbd4f4cc8e4be128eac30ce7a52b3b977c557df3b2",
+          "sigma.bin": "b7b0d8c6aec533c53d036a0840d8f5d6a296d0a47a6d80b0c494c051f1399798",
+          "Vt.bin": "35f48eabb299e66f83a48d9f71b028e30625441c62bb92296058b7102b33332c"
+        },
+        "cycle": 2,
+        "sequence": [
+          0,
+          3
+        ],
+        "samples_ms": [
+          0.26067999,
+          0.269279987,
+          0.261040002,
+          0.261680007,
+          0.262320012,
+          0.26256001,
+          0.260939986,
+          0.261860013,
+          0.261079997,
+          0.260239989
+        ],
+        "min_ms": 0.260239989,
+        "median_ms": 0.261380002
+      }
+    ]
+  }
+}
