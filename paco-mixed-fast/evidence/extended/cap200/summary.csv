@@ -1,0 +1,2 @@
+case,n,kappa,mode,status,low_sweeps,sweeps,cold_ms,warm_ms,median_ms,min_ms,max_ms,refresh_ms,rel_s,recon,orth_u,orth_v,qa_b_rot,max_relative_s,sigma_min_relative,tail_1pct_max_relative,sigma_min_ref,sigma_min
+clustered_8192,8192,171537414.68670794,mixed,not_converged,1,200,17449.0996,,,,,,1.361589443133698e-06,2.2486083022206133e-06,4.767828569677425e-06,3.1212343094323537e-06,9.5565782467865e-07,2.6916195461447013e-05,5.114831054898194e-07,5.284497044223717e-06,5.829632015198369e-09,5.829634996956656e-09

@@ -1,0 +1,68 @@
+Device = Ascend 910B3, physical 7 / ACL 1, 20 AIC + 40 AIV
+Kernel = Ascend C MIX_AIC_1_2 + AIV_ONLY, one ACL stream
+| npu-smi 25.5.1                   Version: 25.5.1                                               |
+package_name=Ascend-cann-toolkit
+version=8.2.RC1
+innerversion=V100R001C22SPC001B231
+[CANN compiler]
+Version=8.2.0.0.201
+version_dir=8.2.RC1
+timestamp=20250724_194044950
+[CANN runtime]
+Version=8.2.0.0.201
+version_dir=8.2.RC1
+timestamp=20250724_194044950
+[CANN acllib]
+Version=8.2.0.0.201
+version_dir=8.2.RC1
+timestamp=20250724_194044950
+2025-07-23T11:24:13+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+Thread model: posix
+c++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0
+cmake version 3.28.1
+python 3.9.2 numpy 1.26.4 scipy 1.13.1
+	libascendcl.so => /usr/local/Ascend/ascend-toolkit/latest/lib64/libascendcl.so 
+	libnnopbase.so => /usr/local/Ascend/ascend-toolkit/latest/lib64/libnnopbase.so 
+	libopapi.so => /usr/local/Ascend/ascend-toolkit/latest/lib64/libopapi.so 
+	libruntime.so => /usr/local/Ascend/ascend-toolkit/latest/lib64/libruntime.so 
+[production]
+CMAKE_BUILD_TYPE:STRING=Release
+SVD_BUILD_HOST_TESTS:BOOL=ON
+SVD_BUILD_PROJECTION_PROBE:BOOL=ON
+SVD_ENABLE_GRAM_REFINEMENT:BOOL=ON
+SVD_FUSE_GRAM_REFINEMENT:BOOL=ON
+SVD_PROFILE_STAGE3:BOOL=OFF
+[diagnostic]
+CMAKE_BUILD_TYPE:STRING=Release
+SVD_PROFILE_STAGE3:BOOL=ON
+[SHA256]
+4756294efb544dc8ad9650936bf3ae4fa5ba4b15d14c636bb95abb4230dd7b61  /dev/shm/codex-mixed-split-20261212/build-vlow/jacobi_svd_main
+b1ae56e912ab9890fdef2ab043022ce78c4b54a84296b4a3b5a9666498fc04d1  /dev/shm/codex-mixed-split-20261212/build-qns/jacobi_svd_main
+bfbef2dc66c96d96c7778188877a80cd62a66c330cbdd6f735dab4a1b74d71e0  build-fast/jacobi_svd_main
+c6a1ed7f74ec74e2130a36f5d4307cb788c0967c634d146087e5df3c9aa27347  build-fast/refresh_probe
+f7c85c51b333cb9d32efeff648cba6d9df43021a1bbedd2cbea47da3992b54ae  build-fast-diag/jacobi_svd_main
+51c3b5835a7ae94a081e1a45c1b71f94676ef14b3d9191c82e02deeb02d04f75  diagbase/jacobi_svd_main
+406e83869e458f3036044442e6fb23f1774b5373caa7ec73c18cc28c43138101  dmain
+[initial 12-plane measurement, archived]
+CMAKE_BUILD_TYPE:STRING=Release
+SVD_BUILD_PROJECTION_PROBE:BOOL=ON
+SVD_FLOAT_PROJECTION:BOOL=ON
+9e571188dbc8dc2b4a6d0458a47c005f9e35510ceb1ad810d740a733fcb691cd  floattrial-build/refresh_probe
+be2ec6534fbae33f5c5425f3c87975d18d6874a091b592d6e052d7e549b6928e  floattrial-build/jacobi_svd_main
+
+[delivered 10-plane floating projection]
+CMAKE_BUILD_TYPE:STRING=Release
+SVD_FLOAT_PROJECTION:BOOL=ON
+SVD_BUILD_HOST_TESTS:BOOL=ON
+SVD_BUILD_PROJECTION_PROBE:BOOL=ON
+bcd9b092d370097a6922a73de89cf59b4e1d378ccd8bbd3774fd321d2b720df4  float10-build/jacobi_svd_main
+2e811ac994b8000da204003e8a4eee0a1fe4659f4eccdf1968b7872971f14ad0  float10-build/refresh_probe
+
+[extended Gram rechecks]
+CMAKE_BUILD_TYPE:STRING=Release
+SVD_BUILD_HOST_TESTS:BOOL=ON
+SVD_ENABLE_GRAM_REFINEMENT:BOOL=ON
+SVD_EXTENDED_GRAM_REFINEMENT:BOOL=ON
+SVD_FUSE_GRAM_REFINEMENT:BOOL=ON
+444a64973999d6b954ada77fb981c54cb9186e230f880359a2a86816105d7228  build-strict/jacobi_svd_main

@@ -1,0 +1,11 @@
+{
+  "header": "src/gram_refinement_options.hpp",
+  "baseline_header": "4b182c7696e1b684027d38de9a98041c1171e27c8204a365eed5e4c368286fe0",
+  "trial_header": "2c05343400e769e22071374a5434f63d9ea844580ac986fb7b9cb240df123519",
+  "replacement": [
+    "kGramCandidateLimit = 32;",
+    "kGramCandidateLimit = 128;"
+  ],
+  "only_difference": true,
+  "trial_binary": "cd1390b4034fc9435e20f4d9ff466ce71c4e424d4036ecacd097b23ba48fe927"
+}

@@ -1,0 +1,2 @@
+Op Name,Op Type,Task Duration(us),Block Dim,Mix Block Dim,Device Id,Pid,Current Freq,Rated Freq,
+blocked_jacobi_fused_0_mix_aic,mix,9377.200195,20,40,1,NA,1800,1800,

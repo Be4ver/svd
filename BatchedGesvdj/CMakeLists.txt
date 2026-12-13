@@ -12,8 +12,13 @@ ascendc_compile_options(batched_gesvdj_kernel PRIVATE "-Wno-deprecated-declarati
 ascendc_include_directories(batched_gesvdj_kernel PRIVATE
     ${ASCEND_CANN_PACKAGE_PATH}/include ${CMAKE_CURRENT_SOURCE_DIR})
 
+ascendc_library(batched_gesvdj_square_kernel STATIC square_kernel.cpp)
+ascendc_compile_options(batched_gesvdj_square_kernel PRIVATE "-Wno-deprecated-declarations")
+ascendc_include_directories(batched_gesvdj_square_kernel PRIVATE
+    ${ASCEND_CANN_PACKAGE_PATH}/include ${CMAKE_CURRENT_SOURCE_DIR})
+
 add_executable(batched_gesvdj_main main.cpp)
 target_include_directories(batched_gesvdj_main PRIVATE
     ${ASCEND_CANN_PACKAGE_PATH}/include ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_directories(batched_gesvdj_main PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/lib64)
-target_link_libraries(batched_gesvdj_main PRIVATE batched_gesvdj_kernel ascendcl)
+target_link_libraries(batched_gesvdj_main PRIVATE batched_gesvdj_kernel batched_gesvdj_square_kernel ascendcl)

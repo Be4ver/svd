@@ -1,0 +1,24 @@
+{
+  "cmd": [
+    "/dev/shm/svd-fast.iHQBYf/build-fast-diag/jacobi_svd_main",
+    "1",
+    "4096",
+    "4096",
+    "1",
+    "40",
+    "8",
+    "--compute-u",
+    "--precision",
+    "fp16",
+    "--input-dir",
+    "/home/zhushengrui/project/paco-blocked-jacobi-svd-gram-fused64-mp-toms25/artifacts/vlow-campaign-final/kappa1e4_4096/input",
+    "--output-dir",
+    "/dev/shm/svd-fast.iHQBYf/proof-4096/internal/fp16_fixed/tmplx2c0i3z",
+    "--fixed-sweeps",
+    "--fp16-tol",
+    "0.001",
+    "--profile-stage3"
+  ],
+  "binary_sha256": "f7c85c51b333cb9d32efeff648cba6d9df43021a1bbedd2cbea47da3992b54ae",
+  "input_sha256": "300152bf581addb706c2f65e177d429d0ec1445f5f87e3bd16db07b57a7ca96c"
+}

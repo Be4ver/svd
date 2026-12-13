@@ -1,0 +1,59 @@
+CANN 8.2.RC1, Ascend 910B3, aarch64, Release, host tests enabled
+Clean builds from the final CMakeLists.txt and src/ tree
+Each line below records the result of a successful byte-for-byte comparison
+
+[prod]
+CMAKE_BUILD_TYPE:STRING=Release
+SVD_BUILD_HOST_TESTS:BOOL=ON
+SVD_BUILD_PROJECTION_PROBE:BOOL=ON
+SVD_ENABLE_GRAM_REFINEMENT:BOOL=ON
+SVD_EXTENDED_GRAM_REFINEMENT:BOOL=OFF
+SVD_FLOAT_PROJECTION:BOOL=OFF
+SVD_FUSE_GRAM_REFINEMENT:BOOL=ON
+SVD_PROFILE_STAGE3:BOOL=OFF
+100% tests passed, 0 tests failed out of 9
+cmp passed  build-fast/jacobi_svd_main  confirm-prod/jacobi_svd_main
+bfbef2dc66c96d96c7778188877a80cd62a66c330cbdd6f735dab4a1b74d71e0  confirm-prod/jacobi_svd_main
+cmp passed  build-fast/refresh_probe  confirm-prod/refresh_probe
+c6a1ed7f74ec74e2130a36f5d4307cb788c0967c634d146087e5df3c9aa27347  confirm-prod/refresh_probe
+
+[diag]
+CMAKE_BUILD_TYPE:STRING=Release
+SVD_BUILD_HOST_TESTS:BOOL=ON
+SVD_BUILD_PROJECTION_PROBE:BOOL=OFF
+SVD_ENABLE_GRAM_REFINEMENT:BOOL=ON
+SVD_EXTENDED_GRAM_REFINEMENT:BOOL=OFF
+SVD_FLOAT_PROJECTION:BOOL=OFF
+SVD_FUSE_GRAM_REFINEMENT:BOOL=ON
+SVD_PROFILE_STAGE3:BOOL=ON
+100% tests passed, 0 tests failed out of 9
+cmp passed  build-fast-diag/jacobi_svd_main  confirm-diag/jacobi_svd_main
+f7c85c51b333cb9d32efeff648cba6d9df43021a1bbedd2cbea47da3992b54ae  confirm-diag/jacobi_svd_main
+
+[float]
+CMAKE_BUILD_TYPE:STRING=Release
+SVD_BUILD_HOST_TESTS:BOOL=ON
+SVD_BUILD_PROJECTION_PROBE:BOOL=ON
+SVD_ENABLE_GRAM_REFINEMENT:BOOL=ON
+SVD_EXTENDED_GRAM_REFINEMENT:BOOL=OFF
+SVD_FLOAT_PROJECTION:BOOL=ON
+SVD_FUSE_GRAM_REFINEMENT:BOOL=ON
+SVD_PROFILE_STAGE3:BOOL=OFF
+100% tests passed, 0 tests failed out of 9
+cmp passed  float10-build/jacobi_svd_main  confirm-float/jacobi_svd_main
+bcd9b092d370097a6922a73de89cf59b4e1d378ccd8bbd3774fd321d2b720df4  confirm-float/jacobi_svd_main
+cmp passed  float10-build/refresh_probe  confirm-float/refresh_probe
+2e811ac994b8000da204003e8a4eee0a1fe4659f4eccdf1968b7872971f14ad0  confirm-float/refresh_probe
+
+[strict]
+CMAKE_BUILD_TYPE:STRING=Release
+SVD_BUILD_HOST_TESTS:BOOL=ON
+SVD_BUILD_PROJECTION_PROBE:BOOL=OFF
+SVD_ENABLE_GRAM_REFINEMENT:BOOL=ON
+SVD_EXTENDED_GRAM_REFINEMENT:BOOL=ON
+SVD_FLOAT_PROJECTION:BOOL=OFF
+SVD_FUSE_GRAM_REFINEMENT:BOOL=ON
+SVD_PROFILE_STAGE3:BOOL=OFF
+100% tests passed, 0 tests failed out of 9
+cmp passed  exact-build/jacobi_svd_main  build-strict/jacobi_svd_main
+444a64973999d6b954ada77fb981c54cb9186e230f880359a2a86816105d7228  build-strict/jacobi_svd_main

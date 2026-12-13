@@ -70,6 +70,7 @@ public:
         }
     }
 
+    template<int32_t SquareOrder = 0>
     __aicore__ inline void RunResidentDirect(SmallSignals& signals,
         int32_t maxSweeps, float tol, bool fixed, int32_t rowReorderSweep)
     {
@@ -108,9 +109,14 @@ public:
             preparationCycles += static_cast<uint64_t>(GetSystemCycle()) - started;
             if (rowReorderSweep == 0) {
                 started = static_cast<uint64_t>(GetSystemCycle());
-                rotation_.SolveResidentTail(matrix_, q_, computeQ_, colsPad_, ids,
-                    firstSweep, count, 0, maxSweeps, fixed, tol, sweeps, converged,
-                    remaining, true);
+                if constexpr (SquareOrder != 0) {
+                    rotation_.SolveSquare<SquareOrder>(count, maxSweeps, tol,
+                        computeQ_, sweeps, remaining);
+                } else {
+                    rotation_.SolveResidentTail(matrix_, q_, computeQ_, colsPad_, ids,
+                        firstSweep, count, 0, maxSweeps, fixed, tol, sweeps, converged,
+                        remaining, true);
+                }
                 residentCycles += static_cast<uint64_t>(GetSystemCycle()) - started;
                 started = static_cast<uint64_t>(GetSystemCycle());
                 FinalizeResidentTail(ids, count, true);
@@ -457,8 +463,11 @@ private:
         auto matrixPanel = rotation_.G();
         auto sortedPanel = rotation_.InitializeSortedB();
         auto tmp = rotation_.Tmp();
-        auto rowMax = rotation_.Tmp2();
         auto scalePanel = rotation_.Params();
+        // Tmp2 begins only 512 floats after tmp. A 24x24 or 32x32
+        // reduction must not overwrite its own unread input rows.
+        // Scales occupy [0,256) at most and batchMax starts at 512.
+        auto rowMax = scalePanel[256];
         auto workspace = rotation_.SortScratch();
         const auto layout = SmallSort32Workspace(tailCount);
         auto sortKeys = workspace[layout.keyOffsetFloats];
@@ -594,6 +603,7 @@ private:
             }
             if (computeQ_) {
                 Duplicate(directQ, 0.0f, d_ * d_ * tailCount);
+                V2S();  // Finish the vector clear before scalar identity writes.
                 for (int32_t row = 0; row < d_; ++row) {
                     for (int32_t k = 0; k < tailCount; ++k) {
                         const uint32_t sourceRow = rowPermutation_
@@ -603,6 +613,7 @@ private:
                             .SetValue(0, 1.0f);
                     }
                 }
+                S2V();  // Publish the permuted diagonal before packing Q.
             }
             return;
         }

@@ -268,6 +268,11 @@ public:
     // Direct one-sided Jacobi tail. Matrix rows are packed into cyclic
     // disjoint pivot panels so all pairs and resident matrices share vector
     // reductions, angle math, Brcb broadcasts, and full-panel Givens updates.
+    // Only the direct square kernel instantiates this specialization.
+    template<int32_t N>
+    __aicore__ inline void SolveSquare(int32_t count, int32_t maxSweeps, float tol,
+        bool computeQ, int32_t* sweeps, int32_t* remaining);
+
     __aicore__ inline void SolveResidentTail(GlobalTensor<float> matrix,
         GlobalTensor<float> q, bool computeQ, int32_t colsPad,
         const int32_t* matrixIds, const int32_t* firstSweep, int32_t count,

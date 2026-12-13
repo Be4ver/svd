@@ -1,0 +1,2 @@
+Op Name,Op Type,Task Duration(us),Block Dim,Mix Block Dim,Device Id,Pid,Current Freq,Rated Freq,
+MatMulV3_ND_ND_ND_ND_FP32_FP32_FP32_FP32_all_10000000000000000021_mix_aic,mix,11476.219727,20,40,1,NA,1800,1800,

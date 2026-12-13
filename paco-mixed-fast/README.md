@@ -1,0 +1,104 @@
+# Ascend 910B3 单边 Jacobi SVD
+
+本独立工程从 `paco-mixed-vlow` 分支开发，保留独立 FP32、FP16 和原来的 `mixed-toms25` 接口。新增 `--precision mixed` 面向中高条件数的实矩阵。输入为 FP32，输出降序奇异值、Vᵀ 和可选的薄 U。原 `paco-mixed-q-ns` 及 V_low 工程可独立构建，作为对照。
+
+- [实机测量、精度和瓶颈](docs/REPORT.md)
+- [算法与数值边界](docs/ALGORITHM.md)
+- [AIC/AIV 分工、缓冲区和同步](docs/CONTRACT.md)
+- [复现基准和 msprof op](docs/REPRODUCE.md)
+- [每个输入一行的对照表](evidence/comparisons.csv) · [逐项数据](evidence/campaign/summary.csv) · [配对加速比](evidence/campaign/speedups.csv) · [阶段时间](evidence/campaign/stages.csv)
+- [高矩阵与非 2 次幂](evidence/shapes/summary.csv) · [核级测量](evidence/profiles/observed.csv) · [分阶段耗时与等待](evidence/profiles/breakdown.svg)
+- [全浮点矩阵乘法版](evidence/float/summary.csv) · [单次进程结果](evidence/process.json) · [严格阈值原对照](evidence/strict/summary.csv) · [扩大点积复核范围](evidence/extended/summary.csv)
+
+同一台 910B3、计算 U、σ、Vᵀ，12 个 1024 到 8192 阶中高条件数方阵上，默认混合版相对原 FP32 的**热态设备加速比为 1.50–3.40 倍，中位数 2.14 倍**，最大单值相对误差 5.35×10⁻⁶。比较统一使用 2.5ε₃₂。单次进程有额外开销，1024 阶时可能更慢。
+
+要求保留原 FP32 的 1ε 判停时，建议使用下文的扩大复核范围构建。在同一组 12 个输入上，原独立 FP32 通过 4 项，开启扩展复核的独立 FP32 和混合版各通过 11 项。8192 阶聚簇谱在 100 轮内没有收敛。不要用未收敛的因子替代正式输出。
+
+## 选用哪个入口
+
+| 参数 | 适用场景 | 计算路径 |
+|---|---|---|
+| `--precision mixed` | 推荐用于中高条件数，尤其要保留小奇异值时 | FP32 QR、1 轮无 Q 的 FP16 Jacobi、正交迭代、一次分片重投影、FP32 Jacobi 精化 |
+| `--precision mixed`，编译时 `-DSVD_FLOAT_PROJECTION=ON` | 只用 FP16、FP32 做矩阵乘法且重视小奇异值时 | 仍做重投影，数位矩阵乘积与累加都用 FP32，耗时与显存更高 |
+| `--precision mixed --no-refresh` | 侧重整体重构、允许丢失小奇异值精度时 | 省去重投影，极小奇异值的相对误差可能很大 |
+| `--precision fp32` | 直接 FP32 单边 Jacobi，兼容批量和宽矩阵 | 自动判断 QR 预处理，默认保留非零小奇异值方向 |
+| `--precision fp32-iter` | 需要全 FP32 的三角预处理与精化 | FP32 种子和正交迭代，`--omit-seed` 可移除种子 |
+| `--precision fp16` | 允许较大误差，需降低工作矩阵存储量 | 核内按块缩放 B，FP16 保存 B、Q 和旋转，Gram 累加和局部参数用 FP32 |
+| `--precision mixed-toms25` | 检查原 V_low 接口 | 共享本工程优化内核。复现原始基线时请使用原工程二进制 |
+
+`mixed` 的重投影在设备上将两个 FP32 操作数展开成七层有符号 INT8 数位，经 INT32 累加恢复 FP32 结果。此处的整数乘法用于减小抵消误差，最终奇异值仍由 FP32 单边 Jacobi 得到。全浮点矩阵乘法版的数位提取仍用整数作临时舍入，投影矩阵乘法采用 FP32。`--no-refresh` 在两种构建中均可关闭重投影。
+
+## 可选输出
+
+本次 batch=1 GPU 对照增加了两个选项，适用于 `mixed` 和 `fp32-iter`。默认保留 Vᵀ 和 B_rot，旧命令仍可使用。
+
+| 目标 | 追加参数 |
+|---|---|
+| U、σ、Vᵀ | `--compute-u --compute-vt on --no-b-rot` |
+| 仅 σ | `--compute-vt off` |
+| U、σ | `--compute-u --compute-vt off` |
+| σ、Vᵀ | `--compute-vt on --no-b-rot` |
+
+关闭最终 Vᵀ 会同时关闭 B_rot，跳过右向量归一化、写回及相关结果重构。内部 FP16 初始右基仍用于迭代。仅求 σ 时不写 Q_order。输出目录应由单次任务独占，程序会移除上次调用留下的已禁用输出。用 `metrics.json` 的 `compute_vt` 和 `b_rows` 检查实际输出。
+
+本工程 evidence 下的历史测试对应新增开关之前的版本，原始清单与代码保存在原交付 ZIP 中。新开关请重新编译或使用`server` 上的 `/home/zhushengrui/project/svd-cond-910b3.TARDfm/bin/jacobi_svd_main`。新实测程序与旧二进制的哈希分开记录。
+
+## 在 server 编译
+
+测试环境为 CANN 8.2.RC1、Ascend 910B3、20 AIC / 40 AIV。以下命令从工程根目录执行。依赖见 [requirements.txt](requirements.txt)。
+
+```bash
+source /usr/local/Ascend/ascend-toolkit/set_env.sh
+export LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64/driver:/usr/local/dcmi:$LD_LIBRARY_PATH
+export OPENBLAS_NUM_THREADS=12 OMP_NUM_THREADS=12
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DSVD_BUILD_HOST_TESTS=ON -DSVD_BUILD_PROJECTION_PROBE=ON
+cmake --build build -j8
+ctest --test-dir build --output-on-failure
+python3 -m unittest discover -s tests
+```
+
+`server` 上的工程保存在 `/home/zhushengrui/project/svd-fast.Nxfp0w`。直接使用已有程序时，将下文的 `build/jacobi_svd_main` 替换成 `bin/jacobi_svd_main`，或者选择 `bin/jacobi_svd_main_float` 使用全浮点矩阵乘法。需要使用原 FP32 停止阈值时，可选 `bin/jacobi_svd_main_strict` 并显式传入 `--tol 1.1920928955078125e-7`。各构建及探针的[二进制哈希](SOURCE_MANIFEST.json)随源代码一同保存，本地源码包不含服务器的可执行文件。
+
+## 从一个样本开始
+
+`server` 上的 ACL 逻辑 1 对应物理卡 7。脚本在每个设备进程启动前检查空闲状态。同一块卡上串行执行测量，更换机器时先核对映射。
+
+```bash
+work=$(mktemp -d /dev/shm/jacobi-run.XXXXXX)
+python3 tests/benchmark_fast.py --binary build/jacobi_svd_main \
+  --input-root "$work/inputs" --generated "$work/inputs" --out "$work/comparison" \
+  --cases kappa1e8_1024 --modes fp32 fp16 mixed --repeat 4 --sweeps 100
+cat "$work/comparison/summary.csv"
+
+# 对同一个样本保留所有分解因子
+python3 scripts/check_npu7_idle.py && \
+  build/jacobi_svd_main 1 1024 1024 1 40 100 --precision mixed --compute-u \
+  --input-dir "$work/inputs/kappa1e8_1024/input" --output-dir "$work/factors"
+```
+
+位置参数按顺序为设备、行数 m、列数 n、批量、AIV 数、最大 sweep 数。新的迭代路径要求 `1 ≤ n ≤ m ≤ 8192`、批量 1、逻辑设备 1、40 个 AIV（或 0 自动），输入为有限 FP32。主机在启动前按最大绝对元素做归一化。默认重投影使用二的整数次幂，避免一般除法引入额外的输入扰动。全零输入走设备端单位因子分支，不参与迭代计时。
+
+### 输入和结果
+
+文件均按行主序存放，无文件头。`A_batch.bin` 为连续 `[batch,m,n]` 的 FP32。令 `k=min(m,n)`，下表省略独立路径的批次维。
+
+| 文件 | 类型及形状 | 含义 |
+|---|---|---|
+| `sigma.bin` | FP32，k | 降序非负奇异值 |
+| `Vt.bin` | FP32，k×n | 右奇异向量的转置 |
+| `Q.bin` | FP32，m×k 或 m×m | 仅 `--compute-u` 时提供。当 `q_layout=thin_u` 时直接为 U。独立 FP32/FP16 路径需用 `U=Q[order,:].T` |
+| `Q_order.bin` | INT32，k | 排序索引。薄 U 接口为恒等顺序。独立路径仅计算 U 时写出 |
+| `B_rot.bin` | FP32，m×n 或 n×n | 独立路径为 Q A。迭代路径计算 U 时为 U diag(σ) Vᵀ，否则为未按奇异值重排的 n×n 旋转结果。查看 `b_rows` |
+| `metrics.json` | JSON | 收敛状态、实际轮数、块大小、阶段耗时和每轮运行记录 |
+
+可用 [verify](tests/validate_mixed.py) 读取结果并按正确的 Q 布局验证。迭代路径正常收敛返回 0，达到轮数上限仍未收敛返回 2。输入或设备错误返回 1。固定轮数用于微基准，退出码为 0 仍要查看 `converged`。全零特例输出零奇异值和单位方向，`stream_ms` 为空。
+
+### 常用调节项
+
+- `--tol` 控制最终旋转判定。直接 FP32 和新迭代路径默认 `2.5 × ε₃₂ = 2.98023223876953125e-7`，与原程序默认值有差异。性能对照显式传入相同阈值。独立 FP16 默认 `--fp16-tol 0.001`，显式的 `--tol` 优先。
+- `-DSVD_EXTENDED_GRAM_REFINEMENT=ON` 在编译时扩大近阈值点积的复核范围。这会增加部分块的求解成本，`--tol` 的默认值不变。[严格阈值试验](docs/REPORT.md)单独报告，未合入主表。
+- `--projection-steps 1..8` 设置正交迭代次数。默认 n<512 时为 1，512≤n<2048 或 n=8192 时为 3，其余为 4。`--refresh-after N` 指定第 N 步后重投影，默认第 1 步。此参数和 `--no-refresh` 互斥。
+- `--mp-fp16-max-sweeps` 设置种子轮数上限，新迭代路径默认为 1。种子无需达到最终收敛阈值。`--mp-fp16-block` 与 `--mp-fp32-block` 单独控制种子与精化的块大小。
+- `--block auto|16|32|64` 设置块大小。独立 FP16 默认 core-local 调度下启用块缩放，`--fp16-plain` 对照原半精度格式。`--repeat` 在同一进程重复计算。`--fixed-sweeps` 只适合评估固定工作量。
+- 新迭代路径默认启用精化阶段的未变块对跳过，`--mp-skip-unchanged-pairs off` 可关闭。独立 FP32 可用 `--skip-unchanged-pairs` 开启。启用时最多支持 256 个行块。最终参数、实际轮数和收敛信息以各次 `metrics.json` 为准。

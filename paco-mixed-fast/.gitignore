@@ -1,0 +1,9 @@
+build*/
+__pycache__/
+*.py[cod]
+*.obj
+*.exe
+artifacts/cleanup-smoke/
+
+bin/
+run-*/

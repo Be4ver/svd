@@ -15,6 +15,7 @@
 
 #include "acl/acl.h"
 #include "aclrtlaunch_batched_gesvdj_small.h"
+#include "aclrtlaunch_batched_gesvdj_square.h"
 #include "host_postprocess.hpp"
 #include "small_path_contract.hpp"
 #include "small_common.hpp"
@@ -75,6 +76,7 @@ struct Config {
     int deRijkSweeps = 0, earlyThreshold = 0;
     int microPolicy = 0;
     bool sweepDiagnostics = false;
+    bool legacySquare = false;
     float tol = std::numeric_limits<float>::epsilon();
     bool q = false, sort = true, fixed = false, planOnly = false;
     bool rowPermutation = true;
@@ -97,7 +99,7 @@ static Config Parse(int argc, char** argv)
         "[--resident-row-reorder 0|1|2] "
         "[--order32-route direct|queue|auto (default direct)] "
         "[--order32-tail pad2|pad4|single (default pad2)] [--order8-policy 0..3] "
-        "[--order24-reduce whole|block] "
+        "[--order24-reduce whole|block] [--legacy-square] "
         "[--max-sweeps N] [--tol X] [--fixed-sweeps] "
         "[--repeat N] [--input-dir DIR] [--output-dir DIR] [--plan-only]");
     Config c;
@@ -116,6 +118,7 @@ static Config Parse(int argc, char** argv)
         if (option == "--fixed-sweeps") { c.fixed = true; continue; }
         if (option == "--plan-only") { c.planOnly = true; continue; }
         if (option == "--sweep-diagnostics") { c.sweepDiagnostics = true; continue; }
+        if (option == "--legacy-square") { c.legacySquare = true; continue; }
         if (i == argc) throw std::runtime_error("missing value for " + option);
         const char* value = argv[i++];
         if (option == "--device") c.device = Integer(value);
@@ -210,16 +213,23 @@ static void Run(const Config& c)
     const bool rowPermutation = c.rowPermutation && c.rows > 8;
     const int residentRowReorderSweep = c.residentRowReorderSweep < 0
         ? 0 : c.residentRowReorderSweep;
+    // The specialized solver starts at sweep zero with B and Q already in UB.
+    // Keep fixed sweeps, alternate pivot rules and queue diagnostics on the
+    // original path, which supports all shapes and policies.
+    const bool square = !c.legacySquare && residentDirect && c.rows == c.cols &&
+        (c.rows == 24 || c.rows == 32) && !c.fixed && residentRowReorderSweep == 0 &&
+        c.deRijkSweeps == 0 && c.earlyThreshold == 0 && c.order24ReduceMode == 1 &&
+        c.order32TailPolicy == 1 && c.microPolicy == (c.rows == 24 ? 6 : 2);
     if (residentRowReorderSweep != 0 &&
         !SmallResidentRowReorderSweepSupported(d, residentRowReorderSweep))
         throw std::runtime_error("resident row reorder supports only sweep 1 or 2 for order 24/32");
-    const int queueDepth = 2 * width;
+    const int queueDepth = square ? 0 : 2 * width;
     const int queueSlots = 20 * queueDepth;
-    const int syncLines = 140 + queueSlots;
-    const size_t matrixBytes = static_cast<size_t>(c.batch) * d * colsPad * sizeof(float);
+    const int syncLines = square ? 0 : 140 + queueSlots;
+    const size_t matrixBytes = square ? 0 : static_cast<size_t>(c.batch) * d * colsPad * sizeof(float);
     const size_t gramBytes = static_cast<size_t>(queueSlots) * d * d * sizeof(float);
     const size_t rotationBytes = gramBytes;
-    const size_t qBytes = c.q ? static_cast<size_t>(c.batch) * d * d * sizeof(float) : 0;
+    const size_t qBytes = c.q && !square ? static_cast<size_t>(c.batch) * d * d * sizeof(float) : 0;
     auto input = ReadInput(c);
     if (c.planOnly) {
         std::cout << "{\"small_batch\":true,\"rows_pad\":" << d
@@ -239,7 +249,7 @@ static void Run(const Config& c)
 
     DeviceBuffer inputDev(input.size() * sizeof(float)); inputDev.Upload(input.data());
     DeviceBuffer matrix(matrixBytes), gram(gramBytes), rotations(rotationBytes),
-        scales(static_cast<size_t>(c.batch) * 8 * sizeof(float)),
+        scales(square ? 0 : static_cast<size_t>(c.batch) * 8 * sizeof(float)),
         sigma(static_cast<size_t>(c.batch) * c.rows * sizeof(float)),
         vt(input.size() * sizeof(float)), bout(input.size() * sizeof(float)),
         q(qBytes), qout(c.q ? static_cast<size_t>(c.batch) * c.rows * c.rows * sizeof(float) : 0),
@@ -254,18 +264,25 @@ static void Run(const Config& c)
         << residentWidth << " queue_depth=" << queueDepth << std::endl;
     for (int rep = 0; rep < c.repeat; ++rep) {
         ACL_CHECK(aclrtMemset(status.ptr, status.bytes, 0xff, status.bytes));
-        ACL_CHECK(aclrtMemset(sync.ptr, sync.bytes, 0, sync.bytes));
+        if (sync.bytes) ACL_CHECK(aclrtMemset(sync.ptr, sync.bytes, 0, sync.bytes));
         ACL_CHECK(aclrtMemset(profile.ptr, profile.bytes, 0, profile.bytes));
         ACL_CHECK(aclrtRecordEvent(begin, runtime.stream));
-        ACL_CHECK(aclrtlaunch_batched_gesvdj_small(20, runtime.stream,
-            inputDev.ptr, matrix.ptr, gram.ptr, rotations.ptr, scales.ptr, sigma.ptr,
-            vt.ptr, status.ptr, bout.ptr, q.ptr, qout.ptr, sync.ptr,
-            profile.ptr, c.rows, c.cols, c.batch,
-            d, queueDepth,
-            c.sweeps, c.tol,
-            c.fixed ? 1 : 0, c.q ? 1 : 0, rowPermutation ? 1 : 0,
-            residentRowReorderSweep, c.order32Route,
-            c.order32TailPolicy | (c.dynamicNarrow << 2) | (c.sweepDiagnostics ? 16 : 0) | (c.deRijkSweeps << 5) | (c.earlyThreshold << 8) | (c.microPolicy << 11) | (c.order8Policy << 18), c.order24ReduceMode));
+        if (square) {
+            ACL_CHECK(aclrtlaunch_batched_gesvdj_square(kWorkerCount, runtime.stream,
+                inputDev.ptr, sigma.ptr, vt.ptr, status.ptr, bout.ptr, qout.ptr,
+                profile.ptr, d, c.batch, c.sweeps, c.tol, c.q, rowPermutation,
+                c.dynamicNarrow, c.sweepDiagnostics));
+        } else {
+            const int policy = c.order32TailPolicy | (c.dynamicNarrow << 2) |
+                (c.sweepDiagnostics ? 16 : 0) | (c.deRijkSweeps << 5) |
+                (c.earlyThreshold << 8) | (c.microPolicy << 11) | (c.order8Policy << 18);
+            ACL_CHECK(aclrtlaunch_batched_gesvdj_small(kAicCount, runtime.stream,
+                inputDev.ptr, matrix.ptr, gram.ptr, rotations.ptr, scales.ptr, sigma.ptr,
+                vt.ptr, status.ptr, bout.ptr, q.ptr, qout.ptr, sync.ptr,
+                profile.ptr, c.rows, c.cols, c.batch, d, queueDepth, c.sweeps, c.tol,
+                c.fixed ? 1 : 0, c.q ? 1 : 0, rowPermutation ? 1 : 0,
+                residentRowReorderSweep, c.order32Route, policy, c.order24ReduceMode));
+        }
         ACL_CHECK(aclrtRecordEvent(end, runtime.stream));
         ACL_CHECK(aclrtSynchronizeStream(runtime.stream));
         float elapsed = 0.0f;
@@ -402,7 +419,8 @@ static void Run(const Config& c)
             << phaseSummaries[phase].second << "}";
     }
     metrics << "}"
-        << ",\"launch_aic\":20,\"launch_aiv\":40,\"schedule\":\"resident_order8_16_24_32\""
+        << ",\"launch_aic\":" << (square ? 0 : 20) << ",\"launch_aiv\":40,\"schedule\":\""
+        << (square ? "square_aiv" : "resident_order8_16_24_32") << "\""
         << ",\"stream_ms\":[";
     for (size_t i = 0; i < kernelMs.size(); ++i) metrics << (i ? "," : "") << kernelMs[i];
     metrics << "],\"group_sweeps\":[" << maxSweeps << "],\"l2_plan\":{\"small_batch\":true"

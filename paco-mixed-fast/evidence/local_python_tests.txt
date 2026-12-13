@@ -1,0 +1,21 @@
+Independent offline cross-check on Windows
+python -B -m unittest discover -s tests
+33 tests passed. See python_tests.txt for the independent server run.
+python -B tests/check_baselines.py
+Q/NS 78 of 78 and V_low 76 of 76 files matched the experimental source hashes.
+python -B tests/replay_inputs.py --cases kappa1e8_1024
+Regenerated matrix matched the original device input hash.
+
+Local MSVC C++17 host policy tests, assertions enabled
+Default build                        9 of 9 passed
+SVD_FLOAT_PROJECTION=1               9 of 9 passed
+SVD_EXTENDED_GRAM_REFINEMENT=1       9 of 9 passed
+
+python -B tests/reference_projection.py
+python -B tests/reference_projection.py --digits 10
+All 8 device measurements per build matched the offline projection model within tolerance.
+Maximum absolute error, 8192 by 64 cancellation case
+                                            Default     Floating
+Offline model vs. local FP64 BLAS           4.22987e-13 7.79950e-14
+Device vs. serial C++ FP64 reference        4.22985e-13 7.79897e-14
+BLAS reduction order can change the last digits of this comparison.

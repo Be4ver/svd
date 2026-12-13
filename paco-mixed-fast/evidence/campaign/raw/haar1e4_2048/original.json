@@ -1,0 +1,257 @@
+{
+  "record": {
+    "case": "haar1e4_2048",
+    "n": 2048,
+    "kappa": 9999.974073155014,
+    "input_sha256": "58d0da5c4e3ecb29c5460f67b187d896ce659810211e0240d154675688ff00dc",
+    "ref_sha256": "58042c5da3850ecc49f4cc922f9713f386408460cfab5f29a5ae6b133b5af963",
+    "mode": "original",
+    "binary_sha256": "4756294efb544dc8ad9650936bf3ae4fa5ba4b15d14c636bb95abb4230dd7b61",
+    "cmd": [
+      "/dev/shm/codex-mixed-split-20261212/build-vlow/jacobi_svd_main",
+      "1",
+      "2048",
+      "2048",
+      "1",
+      "40",
+      "100",
+      "--compute-u",
+      "--repeat",
+      "4",
+      "--input-dir",
+      "/dev/shm/svd-fast.iHQBYf/extra/haar1e4_2048/input",
+      "--output-dir",
+      "/dev/shm/svd-fast.iHQBYf/g-base/haar1e4_2048/original",
+      "--precision",
+      "fp32",
+      "--qr",
+      "auto",
+      "--preserve-small-vt",
+      "--tol",
+      "2.98023223876953125e-7"
+    ],
+    "driver_sha256": "9dca81f7b4109a0fe43b2a8b12e39c2807694a38b02f24d057baba410074e7de",
+    "validator_sha256": "ac395d3149dd76d3685cd08c8cfd9ccefea55fa2ab26d03eb615bd0d0681d984",
+    "returncode": 0,
+    "sweeps": 16,
+    "low_sweeps": 0,
+    "converged": true,
+    "stream_ms": [
+      93.7537613,
+      92.301918,
+      92.5649796,
+      92.5959778
+    ],
+    "warm_ms": 92.48762513333334,
+    "median_ms": 92.5649796,
+    "rel_s": 7.300135937847693e-07,
+    "max_relative_s": 2.0616140723934354e-05,
+    "orth_v": 3.5281575897913293e-06,
+    "recon": 2.987450121916896e-06,
+    "orth_u": 3.905613753611149e-06,
+    "qa_residual": 1.9790146562192424e-06,
+    "qa_b_rot": 1.978665689736767e-06,
+    "sigma_min": 0.00010000095062423497,
+    "sigma_min_ref": 0.00010000025926942714,
+    "sigma_min_relative": 6.913530153674071e-06,
+    "tail_1pct_max_relative": 1.6156410702870946e-05,
+    "status": "passed",
+    "cold_ms": 93.7537613,
+    "min_ms": 92.301918,
+    "max_ms": 92.5959778
+  },
+  "metrics": {
+    "rows": 2048,
+    "cols": 2048,
+    "batch": 1,
+    "qr_preprocess": true,
+    "qr_row_norm_order": true,
+    "qr_mode": "auto",
+    "precision": "fp32",
+    "preserve_small_vt": true,
+    "jacobi_rows": 2048,
+    "jacobi_cols": 2048,
+    "qr_workspace_bytes": 103835608,
+    "qr_aic": 20,
+    "qr_aiv": 40,
+    "launch_aic": 20,
+    "launch_aiv": 40,
+    "aiv": 40,
+    "aic": 20,
+    "block": 32,
+    "block_selection": "auto_input_m",
+    "local_sweeps": 1,
+    "diag_local_sweeps": 1,
+    "skip_unchanged_pairs": false,
+    "skip_pairs_per_sweep_total": 2016,
+    "skip_pair_counts_per_run": [],
+    "skip_pair_fractions_per_run": [],
+    "sweep_schedule": "each_pair_once",
+    "sweeps": 16,
+    "converged": true,
+    "kernel_launches_per_run": 1,
+    "device_preprocess": true,
+    "device_postprocess": true,
+    "device_convergence": true,
+    "rows_pad": 2048,
+    "cols_pad": 2048,
+    "rounds_per_sweep": 63,
+    "phase_overlap": false,
+    "core_local_pipeline": true,
+    "identity_apply_elision": true,
+    "synchronization": "block_versions_two_slots",
+    "global_barriers_per_sweep": 1,
+    "pipeline_groups": [
+      32,
+      0
+    ],
+    "fixed_sweeps": false,
+    "compute_u": true,
+    "jacobi_accumulates_q": true,
+    "q_execution": "deferred_cube_paired_rows",
+    "q_convention": "B_rot=Q*A; U=Q[Q_order,:]^T",
+    "q_layout": "batch,rows,rows; row-major; unsorted",
+    "b_execution": "direct_cube_paired_rows",
+    "panel_workspace_bytes": 0,
+    "gram_operand_l1_buffers": 1,
+    "gram_accumulation": "l0c_full_k",
+    "gram_threshold_refinement": "sparse_double_single",
+    "gram_refinement_placement": "before_single_r_solve",
+    "gram_fixpipe_calls_per_job": 1,
+    "gram_atomic_add": false,
+    "pack_rows_per_task": 4,
+    "q_pack_rows_per_task": 4,
+    "tasks_per_round": {
+      "pack": 0,
+      "gram": 32,
+      "parameters": 32,
+      "apply": 1024
+    },
+    "useful_core_upper_bound": {
+      "pack_aiv": 0,
+      "parameters_aiv": 32,
+      "gram_aic": 20,
+      "apply_aic": 20
+    },
+    "padded_cube_flops": 1623497637888,
+    "work_estimates_are_upper_bounds": true,
+    "r_accumulate": false,
+    "r_accumulation_workspace_bytes": 0,
+    "q_accumulation_stages_per_sweep": 0,
+    "stream_ms": [
+      93.7537613,
+      92.301918,
+      92.5649796,
+      92.5959778
+    ],
+    "operator_wall_ms": [
+      94.224822,
+      92.53832,
+      92.785292,
+      92.811952
+    ],
+    "qr_row_norm_ms": [
+      0.0703598209,
+      0.0780599307,
+      0.0787799826,
+      0.0779599813
+    ],
+    "qr_sort_ms": [
+      0.0741798111,
+      0.0745799338,
+      0.0748199835,
+      0.074939982
+    ],
+    "qr_permutation_ms": [
+      0.0843597852,
+      0.0704599374,
+      0.0697799846,
+      0.0689599835
+    ],
+    "qr_prepare_ms": [
+      3.66013068,
+      3.65001676,
+      3.66417919,
+      3.65985912
+    ],
+    "jacobi_ms": [
+      88.6185544,
+      88.2495216,
+      88.4953605,
+      88.5277188
+    ],
+    "recovery_ms": [
+      0.33367915,
+      0.330859706,
+      0.330319927,
+      0.330879921
+    ],
+    "qr_core_ms": [
+      3.40659133,
+      3.40363698,
+      3.41739925,
+      3.41409918
+    ],
+    "qr_compute_ms": [
+      3.40659133,
+      3.40363698,
+      3.41739925,
+      3.41409918
+    ],
+    "qr_extract_ms": [
+      0.0246399373,
+      0.0232799793,
+      0.0233999948,
+      0.0238999943
+    ],
+    "device_counter_ticks_per_ms": [
+      50000.1273,
+      50000.0444,
+      50000.011,
+      50000.012
+    ],
+    "phase_system_counter": [
+      [
+        405018685554119,
+        405018685557637,
+        405018685561346,
+        405018685565564,
+        405018685735894,
+        405018685737126,
+        405018690168065,
+        405018690184749
+      ],
+      [
+        405018690215668,
+        405018690219571,
+        405018690223300,
+        405018690226823,
+        405018690397005,
+        405018690398169,
+        405018694810649,
+        405018694827192
+      ],
+      [
+        405018694858583,
+        405018694862522,
+        405018694866263,
+        405018694869752,
+        405018695040622,
+        405018695041792,
+        405018699466561,
+        405018699483077
+      ],
+      [
+        405018699511837,
+        405018699515735,
+        405018699519482,
+        405018699522930,
+        405018699693635,
+        405018699694830,
+        405018704121217,
+        405018704137761
+      ]
+    ],
+    "phase_timing_method": "GetSystemCycle calibrated by ACL event syscnt/elapsed"
+  }
+}

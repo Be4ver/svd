@@ -1,0 +1,19 @@
+{
+  "binaries": {
+    "binary": "bfbef2dc66c96d96c7778188877a80cd62a66c330cbdd6f735dab4a1b74d71e0"
+  },
+  "inputs": {
+    "kappa1e4_8192": {
+      "input_sha256": "1e50d6f405e79206a7b8097bb5064905af3a6398db5bede1c9a551938ecae60e",
+      "kappa": 9999.998655062927,
+      "n": 8192,
+      "ref_sha256": "e190ec3fd3eb3d930a9dd1cc65d4f1deb8fe4bbe96411db29638624a37f802f7"
+    },
+    "kappa1e8_8192": {
+      "input_sha256": "aebe3537b0c0fbd9e344e357496d240b8eccd89528e2ddd9ad553724ea66459d",
+      "kappa": 102554959.17708565,
+      "n": 8192,
+      "ref_sha256": "12db09e37407811ad272ff47256f3fead41bccce52deff304b31f22b9da43a98"
+    }
+  }
+}

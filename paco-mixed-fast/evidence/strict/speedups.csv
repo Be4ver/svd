@@ -1,0 +1,13 @@
+case,baseline,mode,baseline_status,status,baseline_ms,warm_ms,speedup
+kappa1e4_1024,original,fp32,passed,passed,81.0938797,36.82322693333333,2.202248049765344
+kappa1e4_1024,original,mixed,passed,passed,81.0938797,29.158520366666668,2.7811383664276947
+kappa1e4_1024,fp32,mixed,passed,passed,36.82322693333333,29.158520366666668,1.2628633576149761
+kappa1e8_1024,original,fp32,passed,passed,86.82057443333333,42.073640166666664,2.063538455180257
+kappa1e8_1024,original,mixed,passed,passed,86.82057443333333,25.4392395,3.412860452582843
+kappa1e8_1024,fp32,mixed,passed,passed,42.073640166666664,25.4392395,1.653887497960254
+kappa1e4_4096,original,fp32,not_converged,not_converged,1359.1454633333333,1211.46635,
+kappa1e4_4096,original,mixed,not_converged,not_converged,1359.1454633333333,,
+kappa1e4_4096,fp32,mixed,not_converged,not_converged,1211.46635,,
+kappa1e8_4096,original,fp32,not_converged,not_converged,1487.10799,1337.9633766666666,
+kappa1e8_4096,original,mixed,not_converged,not_converged,1487.10799,,
+kappa1e8_4096,fp32,mixed,not_converged,not_converged,1337.9633766666666,,

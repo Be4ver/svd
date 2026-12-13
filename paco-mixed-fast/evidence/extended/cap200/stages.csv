@@ -1,0 +1,2 @@
+case,mode,warm_ms,stage1_sort_ms,stage1_sort_qr_ms,stage1_qr1_ms,stage1_seed_ms,stage1_fp16_ms,stage2_ms,refresh_ms,stage2_ns_ms,stage2_b0_ms,stage2_w_ms,stage2_qr2_ms,stage2_b_ms,stage3_fp32_ms,stage3_finalize_ms,qr_prepare_ms,jacobi_ms,recovery_ms,operator_wall_ms
+clustered_8192,mixed,,,,,,,,,,,,,,,,,,,

@@ -1,0 +1,29 @@
+{
+  "cmd": [
+    "msprof",
+    "op",
+    "--aic-metrics=PipeUtilization",
+    "--warm-up=0",
+    "--launch-count=1",
+    "--kernel-name=blocked_jacobi_fused",
+    "--output=/dev/shm/svd-fast.iHQBYf/proof-4096/msprof/fp16/op",
+    "/dev/shm/svd-fast.iHQBYf/build-fast/jacobi_svd_main",
+    "1",
+    "4096",
+    "4096",
+    "1",
+    "40",
+    "100",
+    "--compute-u",
+    "--precision",
+    "fp16",
+    "--input-dir",
+    "/home/zhushengrui/project/paco-blocked-jacobi-svd-gram-fused64-mp-toms25/artifacts/vlow-campaign-final/kappa1e4_4096/input",
+    "--output-dir",
+    "/dev/shm/svd-fast.iHQBYf/proof-4096/msprof/fp16/tmp39qhup2v",
+    "--fp16-tol",
+    "0.001"
+  ],
+  "binary_sha256": "bfbef2dc66c96d96c7778188877a80cd62a66c330cbdd6f735dab4a1b74d71e0",
+  "input_sha256": "300152bf581addb706c2f65e177d429d0ec1445f5f87e3bd16db07b57a7ca96c"
+}

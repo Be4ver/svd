@@ -1,0 +1,38 @@
+test_exclude_failed_solver (test_fast_tools.TestComparison) ... ok
+test_recognizes_only_explicit_legacy_nonconvergence (test_fast_tools.TestComparison) ... ok
+test_reject_different_tolerances (test_fast_tools.TestComparison) ... ok
+test_reject_unmatched_input_or_binary (test_fast_tools.TestComparison) ... ok
+test_speedup_uses_warm_only (test_fast_tools.TestComparison) ... ok
+test_tiny_singular_value_loss_is_visible (test_fast_tools.TestComparison) ... ok
+test_detects_b_rot_that_disagrees_with_q_times_a (test_mixed_validation_metrics.MixedValidationMetricsTest) ... ok
+test_reports_q_times_a_residual_against_b_rot (test_mixed_validation_metrics.MixedValidationMetricsTest) ... ok
+test_busy_or_ambiguous_npu7_is_rejected (test_npu_guard.NpuGuardTests) ... ok
+test_idle_npu7_with_existing_hbm_allocation_is_allowed (test_npu_guard.NpuGuardTests) ... ok
+test_long_task_excludes_ratios_and_preserves_duration (test_profile_tools.TestProfiles) ... ok
+test_missing_vector_endpoint_is_an_error (test_profile_tools.TestProfiles) ... ok
+test_pipeline_export_preserves_the_original_csv (test_profile_tools.TestProfiles) ... ok
+test_rejects_repeated_counter_rows (test_profile_tools.TestProfiles) ... ok
+test_short_task_aggregates_only_applicable_lanes (test_profile_tools.TestProfiles) ... ok
+test_bad_dimension_and_range (test_projection_reference.TestSignedProjection) ... ok
+test_cancellation (test_projection_reference.TestSignedProjection) ... ok
+test_compact_and_tall_right_operand (test_projection_reference.TestSignedProjection) ... ok
+test_float_dot_bound_across_exponents (test_projection_reference.TestSignedProjection) ... ok
+test_float_planes (test_projection_reference.TestSignedProjection) ... ok
+test_radix_ties_and_reconstruction (test_projection_reference.TestSignedProjection) ... ok
+test_all_generator_families_replay (test_reproduction.ReproductionTest) ... ok
+test_final_block_selects_only_final_fp32_and_restores_options (test_reproduction.ReproductionTest) ... ok
+test_b_rot_uses_physical_q_rows (test_validate_mixed_order.OutputOrderTest) ... ok
+test_square_legacy_q_is_not_mistaken_for_thin_u (test_validate_vlow.VlowValidationTest) ... ok
+test_tall_thin_u_and_inverse_row_map_pass_strict_gate (test_validate_vlow.VlowValidationTest) ... ok
+test_clustered_spectrum_contains_repeated_levels (test_vlow_campaign.VlowCampaignTest) ... ok
+test_completed_campaign_returns_failure_for_failed_gates (test_vlow_campaign.VlowCampaignTest) ... ok
+test_condition_spectra_are_descending_and_cover_requested_range (test_vlow_campaign.VlowCampaignTest) ... ok
+test_dct_basis_columns_are_orthonormal (test_vlow_campaign.VlowCampaignTest) ... ok
+test_fp32_report_separates_qr_from_jacobi_time (test_vlow_campaign.VlowCampaignTest) ... ok
+test_resume_rejects_changed_binary (test_vlow_campaign.VlowCampaignTest) ... ok
+test_synthetic_spectrum_matrix_shape_and_repeatability (test_vlow_campaign.VlowCampaignTest) ... ok
+
+----------------------------------------------------------------------
+Ran 33 tests in 0.213s
+
+OK

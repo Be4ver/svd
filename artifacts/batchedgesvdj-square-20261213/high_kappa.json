@@ -1,0 +1,170 @@
+[
+  {
+    "shape": [
+      16,
+      8,
+      8
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": false,
+    "converged": true,
+    "sweeps": 7,
+    "average_sweeps": 6.1875,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 5.252659481258147e-07,
+      "b_orth": 1.2478309287071649e-08,
+      "vt_orth": 3.6946097064038857e-07,
+      "q_orth": 2.433619095857278e-06,
+      "q_a": 2.928042104193831e-07,
+      "reconstruction": 1.0832116575680937e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      8,
+      8
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": false,
+    "converged": true,
+    "sweeps": 8,
+    "average_sweeps": 7.0625,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 4.2747708801661046e-07,
+      "b_orth": 8.301802096772744e-09,
+      "vt_orth": 3.523385557864623e-07,
+      "q_orth": 2.659172970427004e-06,
+      "q_a": 2.763403636577191e-07,
+      "reconstruction": 7.367558434143091e-07
+    }
+  },
+  {
+    "shape": [
+      16,
+      16,
+      16
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 11,
+    "average_sweeps": 10.4375,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 1.0843959942482074e-06,
+      "b_orth": 3.18924211976161e-08,
+      "vt_orth": 6.932271817075336e-07,
+      "q_orth": 8.850853015011653e-06,
+      "q_a": 5.325668386824324e-07,
+      "reconstruction": 2.1904774514101055e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      16,
+      16
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 12,
+    "average_sweeps": 10.75,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 9.738237237531706e-07,
+      "b_orth": 2.0127115323070058e-08,
+      "vt_orth": 5.114552724415747e-07,
+      "q_orth": 1.0212113562524164e-05,
+      "q_a": 4.888641124418617e-07,
+      "reconstruction": 2.0958216369202992e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      24,
+      24
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 13,
+    "average_sweeps": 12.375,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 1.5446032867665268e-06,
+      "b_orth": 7.789237692486722e-08,
+      "vt_orth": 9.472846105575541e-07,
+      "q_orth": 1.8036010353608804e-05,
+      "q_a": 6.221340136420395e-07,
+      "reconstruction": 3.0914160010984465e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      24,
+      24
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 15,
+    "average_sweeps": 13.75,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 1.4897424626024672e-06,
+      "b_orth": 3.181359618023844e-08,
+      "vt_orth": 7.503443202619954e-07,
+      "q_orth": 1.8455092709028763e-05,
+      "q_a": 5.184531787438789e-07,
+      "reconstruction": 3.1451644980834308e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      32,
+      32
+    ],
+    "kappa": 1000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 15,
+    "average_sweeps": 13.8125,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 2.243914781859701e-06,
+      "b_orth": 6.982086621738279e-08,
+      "vt_orth": 1.2770931452918287e-06,
+      "q_orth": 3.178165769223664e-05,
+      "q_a": 7.15079332150297e-07,
+      "reconstruction": 4.656956490930857e-06
+    }
+  },
+  {
+    "shape": [
+      16,
+      32,
+      32
+    ],
+    "kappa": 100000000.0,
+    "row_permutation_enabled": true,
+    "converged": true,
+    "sweeps": 16,
+    "average_sweeps": 15.25,
+    "resident_row_reorder_sweep": 0,
+    "errors": {
+      "sigma": 1.82159319971334e-06,
+      "b_orth": 8.101290477440296e-08,
+      "vt_orth": 9.517541419337738e-07,
+      "q_orth": 3.7790771695286966e-05,
+      "q_a": 6.682599272998357e-07,
+      "reconstruction": 3.6764177441565123e-06
+    }
+  }
+]

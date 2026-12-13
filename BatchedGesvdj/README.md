@@ -12,6 +12,7 @@ export LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/l
 cmake -S BatchedGesvdj -B BatchedGesvdj/build -DCMAKE_BUILD_TYPE=Release
 cmake --build BatchedGesvdj/build --parallel 8
 python3 -m unittest discover -s BatchedGesvdj/tests -p 'test_*.py'
+python3 BatchedGesvdj/tests/square_validation.py --candidate BatchedGesvdj/build/batched_gesvdj_main --artifacts /tmp/bgesvdj_square --device 0
 python3 BatchedGesvdj/tests/npu_edge_cases.py --candidate BatchedGesvdj/build/batched_gesvdj_main --artifacts /tmp/bgesvdj_edge_check --device 0
 python3 BatchedGesvdj/tests/validate_high_kappa.py --candidate BatchedGesvdj/build/batched_gesvdj_main --artifacts /tmp/bgesvdj_highk --device 0 --batch 16
 ```
@@ -29,16 +30,24 @@ The recorded inputs are regenerated from each row's dimensions, batch size, cond
 
 ## Resident paths and diagnostic controls
 
-Order16/24 use Single panels for one matrix and width4 panels for two to four
-matrices. Order32 defaults to direct Resident execution: one matrix uses
-Single, two use width2, three/four use width4, and larger tails use width8.
-The original sweep, tolerance, Q and sorting controls remain available.
+Exact 24×24 and 32×32 inputs default to the FP32 `square_aiv` kernel. Each
+of 40 AIVs owns independent matrices. It keeps B and optional Q in UB and
+uses widths 1, 2, 4 or 8. A panel can narrow as matrices converge. A single
+remaining matrix can certify a zero-rotation sweep by testing every row pair
+with the requested tolerance. This check counts as one sweep.
+
+Use `--legacy-square` for a comparison with the general kernel. Fixed sweeps,
+row reordering between sweeps, alternate angle policies, nondefault reduction
+or tail policies, and explicit queue execution also use the general kernel.
+For rectangular inputs the original padding rules apply. The general Order16
+and Order24 paths pad two to four matrices to width 4. Order32 uses width 2
+for a pair by default. See the [measurements and validation](../artifacts/batchedgesvdj-square-20261213/REPORT.md).
 
 `--order32-route direct|queue|auto` compares direct execution with the Gram/Cube
-queue; `auto` selects direct execution through batch128. Explicit `queue`
+queue. The `auto` policy selects direct execution through batch128. Explicit `queue`
 uses the four-sweep Gram panel implementation. `--order32-tail pad2|pad4|single`
-compares the two-matrix tail policies; `single` runs two consecutive Singles.
-`--order24-reduce whole|block` selects the diagnostic reduction implementation;
+compares the two-matrix tail policies. The `single` policy runs two consecutive Singles.
+`--order24-reduce whole|block` selects the diagnostic reduction implementation.
 the default is `block`, and rectangles with padded columns other than24 retain
 WholeReduceSum in either mode.
 
