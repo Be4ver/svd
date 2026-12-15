@@ -2,6 +2,7 @@
 #include <acl/acl.h>
 #include <aclnnop/aclnn_mm.h>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -11,9 +12,22 @@ inline void Check(int rc, const char* call) {
     if (rc) throw std::runtime_error(std::string(call)+": "+std::to_string(rc));
 }
 struct Buffer {
+private:
+    std::shared_ptr<void> allocation;
+public:
     void* ptr=nullptr; size_t bytes;
-    explicit Buffer(size_t n):bytes(n) { if(n) Check(aclrtMalloc(&ptr,n,ACL_MEM_MALLOC_HUGE_FIRST),"malloc"); }
-    ~Buffer() { if(ptr) aclrtFree(ptr); }
+    // Only pass reuse for non-overlapping lifetimes on the same ACL stream.
+    // Every view has its own logical extent, including disabled (null) outputs.
+    explicit Buffer(size_t n, const Buffer* reuse=nullptr):bytes(n) {
+        if(!n) return;
+        if(reuse && reuse->bytes>=n) {
+            allocation=reuse->allocation;
+            ptr=allocation.get();
+        } else {
+            Check(aclrtMalloc(&ptr,n,ACL_MEM_MALLOC_HUGE_FIRST),"malloc");
+            allocation.reset(ptr,[](void* p){ aclrtFree(p); });
+        }
+    }
     Buffer(const Buffer&)=delete;
     void Upload(const void* p) { Check(aclrtMemcpy(ptr,bytes,p,bytes,ACL_MEMCPY_HOST_TO_DEVICE),"upload"); }
     void Download(void* p) const { Check(aclrtMemcpy(p,bytes,ptr,bytes,ACL_MEMCPY_DEVICE_TO_HOST),"download"); }

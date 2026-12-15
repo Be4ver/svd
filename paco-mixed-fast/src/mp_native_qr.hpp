@@ -19,13 +19,16 @@ class NativeHouseholderQr {
     static_assert(sizeof(Descriptor)==192,"unexpected descriptor stride");
     toms25::Buffer packed,qrA,qrQ,tau,t,w,y,eye,transposedR,completion,descriptor;
 public:
-    NativeHouseholderQr(void* input,void* qOut,void* rOut,int rows,int cols,int inputLd,int launches=1):
+    NativeHouseholderQr(void* input,void* qOut,void* rOut,int rows,int cols,int inputLd,int launches=1,
+                        const NativeHouseholderQr* reuse=nullptr):
         m(rows),n(cols),mp((m+63)/64*64),np((n+63)/64*64),calls(CheckedLaunches(launches)),
-        packed(static_cast<size_t>(mp)*np*4),qrA(packed.bytes),
-        qrQ(qOut?static_cast<size_t>(mp)*mp*4:0),tau(np*4),t(2*32768*4),
+        packed(static_cast<size_t>(mp)*np*4,reuse?&reuse->packed:nullptr),
+        qrA(packed.bytes,reuse?&reuse->qrA:nullptr),
+        qrQ(qOut?static_cast<size_t>(mp)*mp*4:0,reuse?&reuse->qrQ:nullptr),tau(np*4),t(2*32768*4),
         w((kQdwhWVecTotal+kQdwhWGap+static_cast<size_t>(128)*mp)*4),
         y(static_cast<size_t>(3)*64*mp*4),eye(128*128*4),
-        transposedR(static_cast<size_t>(np)*np*4),completion(calls*40*64),descriptor(calls*sizeof(Descriptor)) {
+        transposedR(static_cast<size_t>(np)*np*4,reuse?&reuse->transposedR:nullptr),
+        completion(calls*40*64),descriptor(calls*sizeof(Descriptor)) {
         if(m<n || m>8192 || n<1 || (inputLd!=n && inputLd!=(n+31)/32*32))
             throw std::runtime_error("unsupported native QR shape/stride");
         RectangularArgs args{};

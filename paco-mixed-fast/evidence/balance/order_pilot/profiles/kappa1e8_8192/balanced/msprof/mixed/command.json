@@ -1,0 +1,41 @@
+{
+  "cmd": [
+    "msprof",
+    "op",
+    "--replay-mode=application",
+    "--aic-metrics=PipeUtilization",
+    "--warm-up=0",
+    "--launch-count=6",
+    "--kernel-name=blocked_jacobi_fused",
+    "--output=/dev/shm/svd-balance.e74uD7/tmp/tmpxw1ys_82/balanced/msprof/mixed/op",
+    "/dev/shm/svd-balance.e74uD7/release4/jacobi_svd_main",
+    "1",
+    "8192",
+    "8192",
+    "1",
+    "40",
+    "100",
+    "--compute-u",
+    "--precision",
+    "mixed",
+    "--input-dir",
+    "/home/zhushengrui/project/paco-blocked-jacobi-svd-gram-fused64-mp-toms25/artifacts/vlow-campaign-final/kappa1e8_8192/input",
+    "--output-dir",
+    "/dev/shm/svd-balance.e74uD7/tmp/tmpxw1ys_82/balanced/msprof/mixed/tmp167vgfy1",
+    "--projection-steps",
+    "3",
+    "--pair-schedule",
+    "balanced",
+    "--tol",
+    "2.98023223876953125e-7"
+  ],
+  "binary_sha256": "46225752683ca26ad43bd3d45764c69aa1901b99a5f825f5a35953fa02626f3c",
+  "input_sha256": "aebe3537b0c0fbd9e344e357496d240b8eccd89528e2ddd9ad553724ea66459d",
+  "output_sha256": {
+    "Q_order.bin": "c57265a1c4b342afeeb4bafbf72f55c8c36babde6096310351d5516e35af014e",
+    "Q.bin": "8c3bab997ca30528c259529187138903509988cf4831b4f4ab7f6dae39acafc7",
+    "B_rot.bin": "18f8177fb544a15b8cbf2589d170e57c232f618a1b7b0a847e07c10f1c8149f9",
+    "Vt.bin": "1775736a7481df5b5e309d1072b8182e66cb296c3f5cd6553394164c6334610b",
+    "sigma.bin": "cd30c53859863e9260a2424107292ea87a2af5eff3a148dbb2ae88a9e933a4d6"
+  }
+}

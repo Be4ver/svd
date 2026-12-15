@@ -1,0 +1,12 @@
++ g++ -O2 -std=c++17 -Wall -Wextra -pthread -DSVD_EXTENDED_GRAM_REFINEMENT=1 -DSVD_FLOAT_PROJECTION=1 -I r5/src r5/tests/schedule_test.cpp -o scheduleOpt5
++ timeout 90 ./scheduleOpt5
++ for kind in pair_pipeline schedule
++ g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -DSVD_PROFILE_STAGE3=1 -pthread -I r5/src r5/tests/pair_pipeline_test.cpp -o pair_pipeline5san
++ timeout 120 ./pair_pipeline5san
++ echo pair_pipeline_sanitizers_ok
+pair_pipeline_sanitizers_ok
++ for kind in pair_pipeline schedule
++ g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -DSVD_PROFILE_STAGE3=1 -pthread -I r5/src r5/tests/schedule_test.cpp -o schedule5san
++ timeout 120 ./schedule5san
++ echo schedule_sanitizers_ok
+schedule_sanitizers_ok

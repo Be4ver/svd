@@ -15,7 +15,8 @@ __aicore__ inline void RunJacobi(
     int32_t rows, int32_t cols, int32_t batch, int32_t block, int32_t maxSweeps,
     int32_t localSweeps, float tol, int32_t fixed, int32_t split, int32_t computeU, int32_t gramL0c,
     int32_t rAccumulate, int32_t logicalAic, bool preserveSmallVt = false,
-    bool skipUnchangedPairs = false, bool profileStage3 = false, bool mixedStage1Stop = false, bool balanceHalf = false)
+    bool skipUnchangedPairs = false, bool profileStage3 = false, bool mixedStage1Stop = false,
+    bool balanceHalf = false, PairSchedule schedule = PairSchedule::Static)
 {
     const int workers = logicalAic * 2;
 #ifdef __DAV_C220_VEC__
@@ -68,9 +69,9 @@ __aicore__ inline void RunJacobi(
 #endif
         if (split < 0) {
 #ifdef __DAV_C220_VEC__
-            if (resident) active = VectorSweep(vec, signals, nb, jobs, sweep, localSweeps, tol, sequence, rAccumulate != 0, logicalAic);
+            if (resident) active = VectorSweep(vec, signals, nb, jobs, sweep, localSweeps, tol, sequence, rAccumulate != 0, logicalAic, schedule);
 #else
-            if (resident) CubeSweep(cube, signals, nb, jobs, sweep, servedGram, servedApply, rAccumulate != 0, logicalAic);
+            if (resident) CubeSweep(cube, signals, nb, jobs, sweep, servedGram, servedApply, rAccumulate != 0, logicalAic, schedule);
 #endif
         } else for (int round = 0; round < nb - 1; ++round) {
 #ifdef __DAV_C220_VEC__
@@ -178,18 +179,21 @@ extern "C" __global__ __aicore__ void blocked_jacobi_fused(
         }
     }
     const bool skipUnchangedPairs=(precision & 4) != 0;
+    const PairSchedule schedule = rAccumulate || split >= 0 ? PairSchedule::Static :
+        (precision & kBalancedPairs) ? PairSchedule::Balanced :
+        (precision & kSweepPairs) ? PairSchedule::Sweep : PairSchedule::Static;
     const bool profileStage3 = Stage3ProfileRequested(precision);
     const int precisionMode=precision & 3;
     if (precisionMode == 1)
         RunJacobi<half>(jacobiInput,matrix,panels,gram,rotations,flags,scales,status,bout,sigma,vt,sync,
             identity,q,qpanels,qout,qorder,accum,rows,cols,batch,block,maxSweeps,
             localSweeps,tol,fixed,split,computeU,gramL0c,rAccumulate,logicalAic,false,false,profileStage3,
-            (precision & 16)!=0, (precision & 32)!=0 && split < 0);
+            (precision & 16)!=0, (precision & 32)!=0 && split < 0, schedule);
     else
         RunJacobi<float>(jacobiInput,matrix,panels,gram,rotations,flags,scales,status,bout,sigma,vt,sync,
             identity,q,qpanels,qout,qorder,accum,rows,cols,batch,block,maxSweeps,
             localSweeps,tol,fixed,split,computeU,gramL0c,rAccumulate,logicalAic,precisionMode==2,
-            skipUnchangedPairs,profileStage3);
+            skipUnchangedPairs,profileStage3,false,false,schedule);
     if (rectangular && RectangularMode(
             reinterpret_cast<__gm__ RectangularArgs*>(rectangular)->reserved) != 1)
         FinishRectangular(reinterpret_cast<__gm__ RectangularArgs*>(rectangular),

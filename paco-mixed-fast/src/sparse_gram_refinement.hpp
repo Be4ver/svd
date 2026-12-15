@@ -18,11 +18,10 @@ struct GramRefinementEvents {
 class SparseGramRefinement {
 public:
     __aicore__ inline void Init(GlobalTensor<float> matrix,GlobalTensor<float> gram,
-        LocalTensor<float> scratch,int cp,int rp,int nb,const GramRefinementEvents& e,
-        int gramSlotsPerMatrix=0,int block=64)
+        LocalTensor<float> scratch,int cp,int rp,const GramRefinementEvents& e,int block)
     {
         b_=matrix; g_=gram; row_=scratch; cp_=cp; rp_=rp;
-        gramSlotsPerMatrix_=gramSlotsPerMatrix ? gramSlotsPerMatrix : nb*(nb-1)/2;
+        matrix_=0;
         block_=block; d_=2*block;
         m2s_=e.m2s; m2v_=e.m2v; v2s_=e.v2s; s2v_=e.s2v;
         s2m3_=e.s2m3; m3s_=e.m3s; m3m2_=e.m3m2; v2m2_=e.v2m2; s2m2_=e.s2m2;
@@ -30,6 +29,8 @@ public:
         calls_=dots_=totalTicks_=dotTicks_=0;
 #endif
     }
+    // The queue's scratch index no longer identifies the matrix in a batch.
+    __aicore__ inline void SelectMatrix(int matrix) { matrix_ = matrix; }
     __aicore__ inline bool Run(int taskSlot,int blockA,int blockB,float tol)
     {
 #if SVD_PROFILE_GRAM_REFINEMENT
@@ -45,7 +46,7 @@ public:
     // spurious near-threshold Gram entry there cannot be repaired by the
     // cross-only path in later rounds. Only inspect a sparse active tail:
     // dense blocks leave on the first large pivot or at the candidate cap.
-    __aicore__ inline bool DiagonalActive(int job, int a, int b, float tol,
+    __aicore__ inline bool DiagonalActive(int /*taskSlot*/, int a, int b, float tol,
                                          LocalTensor<float> g)
     {
         int first[kGramCandidateLimit], second[kGramCandidateLimit], count=0;
@@ -75,7 +76,7 @@ public:
             const int i=first[t], j=second[t];
             const int x=(i<block_ ? a : b)*block_ + i%block_;
             const int y=(j<block_ ? a : b)*block_ + j%block_;
-            const float dot=AccurateRowDot(job/gramSlotsPerMatrix_,x,y);
+            const float dot=AccurateRowDot(matrix_,x,y);
             g.SetValue(i*d_+j,dot);
             g.SetValue(j*d_+i,dot);
         }
@@ -209,12 +210,11 @@ private:
             rows[count]=i; columns[count]=j; ++count;
         }
         if(count==0) return false;
-        const int matrix=taskSlot/gramSlotsPerMatrix_;
 #if SVD_PROFILE_GRAM_REFINEMENT
         dots_+=count; const uint64_t start=GetSystemCycle();
 #endif
         for(int k=0;k<count;++k) {
-            const float dot=AccurateRowDot(matrix,blockA*block_+rows[k],blockB*block_+columns[k]);
+            const float dot=AccurateRowDot(matrix_,blockA*block_+rows[k],blockB*block_+columns[k]);
             gg.SetValue(rows[k]*d_+columns[k]+block_,dot);
             gg.SetValue((columns[k]+block_)*d_+rows[k],dot);
         }
@@ -246,7 +246,7 @@ private:
     { SetFlag<HardEvent::MTE3_MTE2>(m3m2_); WaitFlag<HardEvent::MTE3_MTE2>(m3m2_); }
     GlobalTensor<float> b_,g_;
     LocalTensor<float> row_;
-    int cp_,rp_,gramSlotsPerMatrix_,block_,d_,m2s_,m2v_,v2s_,s2v_,s2m3_,m3s_,m3m2_,v2m2_,s2m2_;
+    int cp_,rp_,matrix_,block_,d_,m2s_,m2v_,v2s_,s2v_,s2m3_,m3s_,m3m2_,v2m2_,s2m2_;
 #if SVD_PROFILE_GRAM_REFINEMENT
     uint64_t calls_,dots_,totalTicks_,dotTicks_;
 #endif

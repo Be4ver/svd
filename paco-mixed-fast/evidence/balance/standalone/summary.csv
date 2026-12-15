@@ -1,0 +1,5 @@
+case,mode,m,n,seed_sweeps,finish_sweeps,baseline_stage1,baseline_stage3,baseline_seed_ms,baseline_finish_ms,baseline_ms,baseline_hot_samples,baseline_min_ms,baseline_max_ms,baseline_mad_ms,candidate_stage1,candidate_stage3,candidate_seed_ms,candidate_finish_ms,candidate_ms,candidate_hot_samples,candidate_min_ms,candidate_max_ms,candidate_mad_ms,speedup_seed,speedup_finish,speedup_total
+kappa1e4_4096,fp16,4096,4096,0,19,none,static,,,267.31134,6,267.028015,267.860352,0.11801149999999438,none,balanced,,,226.2253495,6,225.95256,226.595337,0.13336950000000058,,,1.1816153255627968
+kappa1e4_4096,fp32,4096,4096,0,19,none,static,,,402.5210415,6,401.425934,402.975037,0.36947699999996075,none,balanced,,,334.82318150000003,6,333.946472,335.662048,0.808929500000005,,,1.2021898833190556
+kappa1e8_8192,fp16,8192,8192,0,36,none,static,,,2141.93518,6,2139.00073,2143.76709,1.3543700000000172,none,balanced,,,1817.229495,6,1813.81592,1820.04126,2.6658899999999903,,,1.1786817162573073
+kappa1e8_8192,fp32,8192,8192,0,27,none,static,,,3709.318485,6,3707.74951,3715.54785,1.5612849999997707,none,balanced,,,3530.94348,6,3526.56836,3531.59326,0.6055900000001202,,,1.0505176607924633

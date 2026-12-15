@@ -11,6 +11,18 @@
 
 int main() {
     using namespace blocked_jacobi;
+    using P=PairSchedule;
+    static_assert(ChoosePairSchedule(P::Auto,20,20,true,true)==P::Sweep);
+    static_assert(ChoosePairSchedule(P::Auto,21,20,true,true)==P::Balanced);
+    static_assert(ChoosePairSchedule(P::Auto,32,20,true,false)==P::Sweep);
+    static_assert(ChoosePairSchedule(P::Auto,33,20,true,false)==P::Balanced);
+    static_assert(ChoosePairSchedule(P::Auto,64,20,false,true)==P::Static);
+    static_assert(ChoosePairSchedule(P::Static,64,20,true,true)==P::Static);
+    static_assert(ChoosePairSchedule(P::Balanced,1,20,true,false)==P::Balanced);
+    static_assert(ChoosePairSchedule(P::Balanced,64,20,false,true)==P::Static);
+    static_assert(ChoosePairSchedule(P::Sweep,64,20,true,false)==P::Sweep);
+    static_assert(PairScheduleFlags(P::Static)==0 && PairScheduleFlags(P::Sweep)==kSweepPairs);
+    static_assert(PairScheduleFlags(P::Balanced)==kBalancedPairs && !(kSweepPairs & kBalancedPairs));
 #if SVD_EXTENDED_GRAM_REFINEMENT
     static_assert(kGramCandidateLimit==32 && kGramRecheckRatio==16.0f);
 #else
@@ -40,7 +52,15 @@ int main() {
         std::vector<unsigned char> seen(nb*nb);
         std::vector<int> last(nb,-1);
         for (int r=0; r<nb-1; ++r) {
+            std::vector<bool> queued(nb/2);
             for (int j=0; j<nb/2; ++j) {
+                PairCursor cursor{j,r,j};
+                const int assigned=cursor.LogicalJob(nb,nb/2,true);
+                assert(assigned>=0 && assigned<nb/2 && !queued[assigned]);
+                queued[assigned]=true;
+                if (nb & (nb-1)) assert(assigned==j);
+                assert(cursor.LogicalJob(nb,nb/2,false)==j);
+                assert(cursor.LogicalJob(nb,nb,true)==j);
                 int a=PairBlock(j,0,r,nb), b=PairBlock(j,1,r,nb);
                 assert(a>=0 && a<nb && b>=0 && b<nb && a!=b);
                 assert(last[a]!=r && last[b]!=r);
@@ -54,20 +74,82 @@ int main() {
         for (int a=0; a<nb; ++a)
             for (int b=a+1; b<nb; ++b) assert(seen[a*nb+b]==1);
     }
-    // An empty lane still arrives at the same named sweep barrier.
+    // Verify both the queue enumeration used by the consumer and the
+    // independent flattened ownership formula. Include initially idle lanes,
+    // batches, tails and cases with several empty rounds between requests.
     for (int groups=1; groups<=20; ++groups) {
-        for (int jobs : {1,3,5,7,16,19,20,21,32,39,40,41,64,127,256,513}) {
-            std::vector<int> seen(5*jobs);
+        for (int jobs : {1,2,3,5,7,9,16,19,20,21,31,32,33,39,40,41,63,64,65,80,96,127,128,256,513}) {
+          for (bool balanced : {false,true}) {
+            const int rounds = jobs <= 256 ? 2*jobs-1 : 341;
+            const int slots = PairScratchCount(jobs,groups,balanced);
+            std::vector<int> seen(rounds*jobs), aic(groups), aiv(2*groups);
             for(int w=0; w<2*groups; ++w) {
-                int j=WorkerJob(w,0,groups), round=0;
-                if(j>=jobs) continue;
-                while(round<5) {
-                    assert(j>=0 && j<jobs && OwnerWorker(j,groups)==w);
-                    assert(!seen[round*jobs+j]++);
-                    AdvanceWorkerJob(j,round,w,groups,jobs);
+                PairCursor cur;
+                cur.Init(w,groups,jobs,balanced,0);
+                int last = -1;
+                while(cur.round<rounds && cur.job<jobs) {
+                    const int t=cur.round*jobs+cur.job;
+                    assert(t>last && cur.job>=0);
+                    assert(OwnerWorker(balanced?t:cur.job,groups)==w);
+                    last=t;
+                    assert(!seen[t]++);
+                    ++aic[w/2];
+                    const int64_t token=(1LL<<33)+ ++aiv[w];
+                    const auto slot=ScratchFor(balanced,w,token,cur.job,cur.round);
+                    assert(slot.index>=0 && slot.index<slots);
+                    if (balanced) {
+                        assert(slot.index/2==w);
+                        for (int lag=1;lag<=3;++lag) {
+                            const auto prev=ScratchFor(true,w,token-lag,0,0);
+                            if(lag==1) assert(prev.index!=slot.index);
+                            assert(prev.index!=slot.index || prev.phase!=slot.phase);
+                        }
+                    } else assert(slot.index==cur.job && slot.phase==cur.round);
+                    cur.Advance(groups,jobs,balanced);
                 }
             }
             assert(std::all_of(seen.begin(),seen.end(),[](int n){return n==1;}));
+            for (int core=0; core<groups; ++core)
+                assert(CorePairCount(core,groups,jobs,rounds,balanced,0)==aic[core]);
+            if (balanced) {
+                const auto spread=[](const auto& v){
+                    const auto p=std::minmax_element(v.begin(),v.end());
+                    return *p.second-*p.first;
+                };
+                assert(spread(aic)<=1 && spread(aiv)<=1);
+            }
+          }
         }
     }
+    for (int groups=1; groups<=20; ++groups) for (int jobs : {1,4,16,21,32,39,40,41,64,128}) {
+        const int rounds=2*jobs-1;
+        for (auto mode : {P::Sweep,P::Balanced}) {
+            const bool balanced=mode==P::Balanced;
+            std::vector<int> totals(2*groups);
+            for (int sweep=0;sweep<12;++sweep) {
+                int offset=SweepOffset(sweep,rounds,jobs,groups,mode);
+                std::vector<int> perCore(groups);
+                for (int w=0;w<2*groups;++w) {
+                    PairCursor cur;
+                    cur.Init(w,groups,jobs,balanced,offset);
+                    while (cur.round<rounds && cur.job<jobs) {
+                        int t=(balanced?sweep*rounds+cur.round:sweep)*jobs+cur.job;
+                        assert(OwnerWorker(t,groups)==w);
+                        ++totals[w]; ++perCore[w/2];
+                        cur.Advance(groups,jobs,balanced);
+                    }
+                    int count=(sweep+1)*(balanced?rounds:1)*jobs;
+                    assert(totals[w]==(count+2*groups-1-WorkerJob(w,0,groups))/(2*groups)*(balanced?1:rounds));
+                }
+                for (int g=0;g<groups;++g)
+                    assert(CorePairCount(g,groups,jobs,rounds,balanced,offset)==perCore[g]);
+            }
+        }
+    }
+    assert(SweepOffset(199,511,256000000-1,20,P::Balanced)==(199LL*511*255999999)%40);
+    assert(CorePairCount(0,20,64,127,true,0)==407);
+    assert(CorePairCount(19,20,64,127,true,0)==406);
+    assert(CorePairCount(0,20,64,127,false,0)==508);
+    assert(CorePairCount(19,20,64,127,false,0)==381);
+    assert(CorePairCount(0,20,50000000,511,true,0)==1277500000LL);
 }

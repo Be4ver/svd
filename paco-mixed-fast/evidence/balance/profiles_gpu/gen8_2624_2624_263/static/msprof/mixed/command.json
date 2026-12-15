@@ -1,0 +1,41 @@
+{
+  "cmd": [
+    "msprof",
+    "op",
+    "--replay-mode=application",
+    "--aic-metrics=PipeUtilization",
+    "--warm-up=0",
+    "--launch-count=7",
+    "--kernel-name=blocked_jacobi_fused",
+    "--output=/dev/shm/svd-balance.e74uD7/tmp/tmpapbhzz8g/static/msprof/mixed/op",
+    "/dev/shm/svd-balance.e74uD7/release5/jacobi_svd_main",
+    "1",
+    "2624",
+    "2624",
+    "1",
+    "40",
+    "100",
+    "--compute-u",
+    "--precision",
+    "mixed",
+    "--input-dir",
+    "/dev/shm/svd-balance.e74uD7/tmp/tmpapbhzz8g",
+    "--output-dir",
+    "/dev/shm/svd-balance.e74uD7/tmp/tmpapbhzz8g/static/msprof/mixed/tmp8qsxyk3o",
+    "--projection-steps",
+    "4",
+    "--pair-schedule",
+    "static",
+    "--tol",
+    "2.98023223876953125e-7"
+  ],
+  "binary_sha256": "cca7bc83b319dc2a91508183deb2bf0400fba2067d927dedea524dd982548359",
+  "input_sha256": "ef46abb29451cf77581ed7fd5f9752053c1b4cdf169de36726678337de44312e",
+  "output_sha256": {
+    "Q_order.bin": "926276ffea88f92d238cb8c6a548cc1a8ee10083db45ce165afe881dedf3df07",
+    "Q.bin": "e9392c5986092625ce635988216a0ecf9ea757e97c443807cec42efebd90738d",
+    "B_rot.bin": "109cbd66ee71353fea08ea8aa8a69d2f0b8ad5cfe4df2db34240561c7d36856c",
+    "Vt.bin": "39ca8ee7bb61e134d96b12959e39fb1d9835bb50f47a99887e5f4237aa21be85",
+    "sigma.bin": "6ab3a932b73b74a594cbf9ba65960340a2ef90c47c5a149b2bff3d8470a13ff6"
+  }
+}

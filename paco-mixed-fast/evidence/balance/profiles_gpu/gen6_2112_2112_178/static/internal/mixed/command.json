@@ -1,0 +1,34 @@
+{
+  "cmd": [
+    "/dev/shm/svd-balance.e74uD7/profile5/jacobi_svd_main",
+    "1",
+    "2112",
+    "2112",
+    "1",
+    "40",
+    "100",
+    "--compute-u",
+    "--precision",
+    "mixed",
+    "--input-dir",
+    "/dev/shm/svd-balance.e74uD7/tmp/tmpyw94yrgy",
+    "--output-dir",
+    "/dev/shm/svd-balance.e74uD7/tmp/tmpyw94yrgy/static/internal/mixed/tmpk69x3qks",
+    "--projection-steps",
+    "4",
+    "--pair-schedule",
+    "static",
+    "--tol",
+    "2.98023223876953125e-7",
+    "--profile-stage3"
+  ],
+  "binary_sha256": "4a3dc5c5f7e72a537d73d1fe9ff12970d6a3d73c87717b0640c99487db4c2bd7",
+  "input_sha256": "4051adaef161adde166608ab4ce5ebda9066ae94bccb0726d15191290243512a",
+  "output_sha256": {
+    "Q_order.bin": "173e122f83f06cb76d2689ebcd71d21477d5ce4a100a4b35721e1aa06be8d64e",
+    "Q.bin": "b3b4ead95dfdfc2b191612f953eeffe5aa5ecd39d64c6c8b545e9b4df25710b9",
+    "B_rot.bin": "3cac2d8bd91bfceea209eaa71775f92baa6112f1d4fa97066e478000d7d61d1e",
+    "Vt.bin": "4da1846a866472755b3922db62ba0ac8b86bb92bfa86228e921fbe580109cd42",
+    "sigma.bin": "10073c5f0e58838510f8af5bd28eddfa0ff4a7ad1b4d3fedc294a75bceb7b4f6"
+  }
+}

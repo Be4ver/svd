@@ -1,8 +1,12 @@
 # Ascend 910B3 单边 Jacobi SVD
 
-本独立工程从 `paco-mixed-vlow` 分支开发，保留独立 FP32、FP16 和原来的 `mixed-toms25` 接口。新增 `--precision mixed` 面向中高条件数的实矩阵。输入为 FP32，输出降序奇异值、Vᵀ 和可选的薄 U。原 `paco-mixed-q-ns` 及 V_low 工程可独立构建，作为对照。
+本独立工程从 `paco-mixed-vlow` 分支开发，保留独立 FP32、FP16 和原来的 `mixed-toms25` 接口。新增 `--precision mixed` 面向中高条件数的实矩阵。输入为 FP32，输出降序奇异值，可分别选择生成薄 U 和 Vᵀ。原 `paco-mixed-q-ns` 及 V_low 工程可独立构建，作为对照。
 
-- [实机测量、精度和瓶颈](docs/REPORT.md)
+**默认启用块对负载均衡。** 与同一程序的静态分配相比，2128 个 batch=1 输入的热态设备时间合计减少了 10.00%（U、σ、Vᵀ）和 9.70%（仅 σ）。其中 1200 个输入的 FP32 精化采用逐轮均衡，输出完整因子时全部提速。小矩阵主要在 sweep 之间轮换，部分输入略慢。用 `--pair-schedule static` 可恢复原分配。
+
+- [块对负载均衡、实机对照与复现方法](docs/BALANCE.md)
+- [按形状和条件数查看本次实测](docs/balance-report.html) · [同一行对照 GPU 与 NPU](evidence/balance/full/gpu_vs_npu.csv) · [逐核 Cube 时间](evidence/balance/profiles/cube.svg)
+- [原版实机测量、精度和瓶颈](docs/REPORT.md)
 - [算法与数值边界](docs/ALGORITHM.md)
 - [AIC/AIV 分工、缓冲区和同步](docs/CONTRACT.md)
 - [复现基准和 msprof op](docs/REPRODUCE.md)
@@ -10,7 +14,7 @@
 - [高矩阵与非 2 次幂](evidence/shapes/summary.csv) · [核级测量](evidence/profiles/observed.csv) · [分阶段耗时与等待](evidence/profiles/breakdown.svg)
 - [全浮点矩阵乘法版](evidence/float/summary.csv) · [单次进程结果](evidence/process.json) · [严格阈值原对照](evidence/strict/summary.csv) · [扩大点积复核范围](evidence/extended/summary.csv)
 
-同一台 910B3、计算 U、σ、Vᵀ，12 个 1024 到 8192 阶中高条件数方阵上，默认混合版相对原 FP32 的**热态设备加速比为 1.50–3.40 倍，中位数 2.14 倍**，最大单值相对误差 5.35×10⁻⁶。比较统一使用 2.5ε₃₂。单次进程有额外开销，1024 阶时可能更慢。
+在原版静态调度的算法对照中，同一台 910B3 计算 U、σ、Vᵀ，12 个 1024 到 8192 阶中高条件数方阵上，混合版相对原 FP32 的**热态设备加速比为 1.50–3.40 倍，中位数 2.14 倍**，最大单值相对误差 5.35×10⁻⁶。比较统一使用 2.5ε₃₂。单次进程有额外开销，1024 阶时可能更慢。
 
 要求保留原 FP32 的 1ε 判停时，建议使用下文的扩大复核范围构建。在同一组 12 个输入上，原独立 FP32 通过 4 项，开启扩展复核的独立 FP32 和混合版各通过 11 项。8192 阶聚簇谱在 100 轮内没有收敛。不要用未收敛的因子替代正式输出。
 
@@ -28,6 +32,12 @@
 
 `mixed` 的重投影在设备上将两个 FP32 操作数展开成七层有符号 INT8 数位，经 INT32 累加恢复 FP32 结果。此处的整数乘法用于减小抵消误差，最终奇异值仍由 FP32 单边 Jacobi 得到。全浮点矩阵乘法版的数位提取仍用整数作临时舍入，投影矩阵乘法采用 FP32。`--no-refresh` 在两种构建中均可关闭重投影。
 
+## 块对调度
+
+`--pair-schedule auto` 为默认值，按各 Jacobi 阶段的精度、每轮块对数和 AIC 数独立选择。小任务用 `sweep` 在相邻 sweep 之间轮换负责的核，大任务用 `balanced` 在全部轮次和 sweep 之间连续分配。两者只适用于核内流水模式，与 `--r-accumulate`、`--pipeline-jobs` 分段和 `--no-overlap` 互斥。使用 `--pair-schedule static` 可以恢复每轮从 0 号核分配的方式。查看 `metrics.json` 的 `stage1_pair_schedule` 和 `stage3_pair_schedule` 可确认实际选择，直接 FP16 和 FP32 使用后一个字段。
+
+对于 batch=1、8–32 阶的单块对输入，轮换没有并行度收益。若优先考虑这类输入的延迟，可显式指定 `--pair-schedule static`。[16 个小矩阵的长复测](evidence/balance/small/summary.csv)中自动分配相对静态分配的耗时差中位数为 withU +6.14 µs、noU +12.35 µs。
+
 ## 可选输出
 
 本次 batch=1 GPU 对照增加了两个选项，适用于 `mixed` 和 `fp32-iter`。默认保留 Vᵀ 和 B_rot，旧命令仍可使用。
@@ -41,7 +51,7 @@
 
 关闭最终 Vᵀ 会同时关闭 B_rot，跳过右向量归一化、写回及相关结果重构。内部 FP16 初始右基仍用于迭代。仅求 σ 时不写 Q_order。输出目录应由单次任务独占，程序会移除上次调用留下的已禁用输出。用 `metrics.json` 的 `compute_vt` 和 `b_rows` 检查实际输出。
 
-本工程 evidence 下的历史测试对应新增开关之前的版本，原始清单与代码保存在原交付 ZIP 中。新开关请重新编译或使用`server` 上的 `/home/zhushengrui/project/svd-cond-910b3.TARDfm/bin/jacobi_svd_main`。新实测程序与旧二进制的哈希分开记录。
+当前版本的测试位于 [evidence/balance](evidence/balance)，历史结果保留原测量口径。建议重新编译或使用 `server` 上的 `/home/zhushengrui/project/svd-balance-910b3.VwsQe8/bin/jacobi_svd_main`，支持块对调度及 Vᵀ 开关。实测程序的 SHA-256 见[清单](SOURCE_MANIFEST.json)的 `balance_binaries_sha256`。
 
 ## 在 server 编译
 
@@ -58,7 +68,7 @@ ctest --test-dir build --output-on-failure
 python3 -m unittest discover -s tests
 ```
 
-`server` 上的工程保存在 `/home/zhushengrui/project/svd-fast.Nxfp0w`。直接使用已有程序时，将下文的 `build/jacobi_svd_main` 替换成 `bin/jacobi_svd_main`，或者选择 `bin/jacobi_svd_main_float` 使用全浮点矩阵乘法。需要使用原 FP32 停止阈值时，可选 `bin/jacobi_svd_main_strict` 并显式传入 `--tol 1.1920928955078125e-7`。各构建及探针的[二进制哈希](SOURCE_MANIFEST.json)随源代码一同保存，本地源码包不含服务器的可执行文件。
+`server` 上的当前工程保存在 `/home/zhushengrui/project/svd-balance-910b3.VwsQe8`。直接使用已有程序时，将下文的 `build/jacobi_svd_main` 替换成 `bin/jacobi_svd_main`。旧版全浮点矩阵乘法及严格阈值程序在 `/home/zhushengrui/project/svd-fast.Nxfp0w/bin/`，复现历史结果时可使用 `jacobi_svd_main_float` 或 `jacobi_svd_main_strict`。若希望这些构建使用新调度，需用当前源码重新编译。
 
 ## 从一个样本开始
 

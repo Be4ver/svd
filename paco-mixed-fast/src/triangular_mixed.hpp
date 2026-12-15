@@ -90,17 +90,24 @@ static int RunTriangularSvd(const Config& c) {
     Buffer a(mn*4), b0(nn*4), b1(nn*4), w(nn*4), q(nn*4), unusedR(nn*4);
     Buffer l0((c.computeU || (c.accurateTail && !rightRefresh))?mn*4:0), l1(l0.bytes);
     Buffer u(c.computeU?mn*4:0), bout(c.emitB?u.bytes:0);
-    Buffer ordered(c.computeU?nn*4:0), sortedDone(c.computeU?40*8*4:0);
+    // The final row reorder follows the last basis QR / tall unrotate.
+    Buffer ordered(c.computeU?nn*4:0,&unusedR), sortedDone(c.computeU?40*8*4:0);
     Buffer vtDone(c.computeU && c.emitB?40*64:0), scaleDone(40*64);
     a.Upload(input.data());
     NativeHouseholderQr qr1(a.ptr,rightRefresh?nullptr:l0.ptr,b0.ptr,m,n,n);
-    NativeHouseholderQr basis(w.ptr,q.ptr,unusedR.ptr,n,n,n,steps+int(rightRefresh));
-    JacobiStage high(n,n,c.mpFp32Block,false,c.computeU,nullptr,false,c.skipUnchangedPairs,c.sweeps,c.profileStage3,c.computeVt);
+    // QR1 has finished before any basis QR. Their completion records and
+    // descriptors stay distinct. Only the four large QR matrices are shared.
+    NativeHouseholderQr basis(w.ptr,q.ptr,unusedR.ptr,n,n,n,steps+int(rightRefresh),&qr1);
+    // W and Z are dead during either Jacobi launch. The seed's Vt is read
+    // by the first GEMM before the first Z write. The final Vt lives in Z
+    // until download. W may then be reused for U * diag(sigma) * Vt.
+    JacobiStage high(n,n,c.mpFp32Block,false,c.computeU,nullptr,false,c.skipUnchangedPairs,
+                     c.sweeps,c.profileStage3,c.computeVt,c.pairSchedule,&w,&q);
     const bool halfSeed = c.precision=="mixed";
     std::unique_ptr<JacobiStage> seed;
     if (!c.omitSeed)
         seed=std::make_unique<JacobiStage>(n,n,c.mpFp16Block,halfSeed,false,&high,false,false,
-                                          c.mpFp16MaxSweeps,c.profileStage3);
+                                          c.mpFp16MaxSweeps,c.profileStage3,true,c.pairSchedule,&w,&q);
     const bool normalize=c.computeU && c.mpFinalQNormalize!="off";
     std::ofstream metrics(c.output+"/metrics.json");
     metrics<<std::setprecision(9)<<"{\"precision\":\""<<c.precision<<"\",\"algorithm\":\"triangular_vlow\""
@@ -111,6 +118,8 @@ static int RunTriangularSvd(const Config& c) {
         <<",\"refresh_side\":\""<<(!c.accurateTail?"none":rightRefresh?"right":"left")<<"\""
         <<",\"refresh_after\":"<<c.refreshAfter<<",\"refresh_digits\":"<<(c.accurateTail?projection_contract::kDigits:0)
         <<",\"stage1_block\":"<<c.mpFp16Block<<",\"stage3_block\":"<<c.mpFp32Block
+        <<",\"stage1_pair_schedule\":\""<<(seed?blocked_jacobi::PairScheduleName(seed->pairPlan):"none")<<"\""
+        <<",\"stage3_pair_schedule\":\""<<blocked_jacobi::PairScheduleName(high.pairPlan)<<"\""
         <<",\"seed_tol\":"<<c.mpFp16Tol<<",\"seed_max_sweeps\":"<<(seed?c.mpFp16MaxSweeps:0)
         <<",\"tolerance\":"<<c.tol<<",\"compute_u\":"<<(c.computeU?"true":"false")
         <<",\"skip_unchanged_pairs\":"<<(c.skipUnchangedPairs?"true":"false")

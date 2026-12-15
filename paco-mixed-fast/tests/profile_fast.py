@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture msprof op and separate internal stage counters on 4096/8192 square inputs."""
+"""Capture msprof op and separate stage counters for Jacobi SVD."""
 import argparse
 import csv
 import json
@@ -86,6 +86,12 @@ def gather(root):
     return values
 
 
+def mixed_kernel_count(steps, right_refresh):
+    # Initial QR, seed, one QR per step, final Jacobi. A tall right refresh
+    # additionally runs QR on the right basis and QR on A times that basis.
+    return steps+3+2*int(right_refresh)
+
+
 def capture(args, mode, diag):
     which,precision,cap,extra = FLAGS[mode]
     binary = getattr(args, ('diag_' if diag else '')+which)
@@ -94,16 +100,21 @@ def capture(args, mode, diag):
     if not binary:
         raise ValueError('missing executable for '+mode)
     data = args.input_dir.resolve()
-    if (data/'A_batch.bin').stat().st_size != args.size**2*4:
-        raise ValueError('input must be a single square FP32 matrix matching --size')
+    rows = getattr(args,'rows',args.size)
+    if not (args.size<=rows<=8192) or (rows!=args.size and mode!='mixed'):
+        raise ValueError('only the mixed profile accepts a tall matrix')
+    if (data/'A_batch.bin').stat().st_size != rows*args.size*4:
+        raise ValueError('expected a single FP32 matrix matching the requested shape')
     folder = args.out.resolve() / ('internal' if diag else 'msprof') / mode
     folder.mkdir(mode=0o700, exist_ok=False, parents=True)
-    steps = 4 if args.size==4096 else 3
-    count = steps+3 if mode=='mixed' else 1
+    steps = 1 if args.size < 512 else 3 if args.size < 2048 or args.size >= 8192 else 4
+    count = mixed_kernel_count(steps,rows>args.size) if mode=='mixed' else 1
     if mode=='mixed':
         extra = extra+['--projection-steps',str(steps)]
+    if getattr(args, 'pair_schedule', None):
+        extra = extra+['--pair-schedule',args.pair_schedule]
     with tempfile.TemporaryDirectory(dir=folder) as temp:
-        cmd = [str(binary.resolve()),'1',str(args.size),str(args.size),'1','40',str(cap),'--compute-u',
+        cmd = [str(binary.resolve()),'1',str(rows),str(args.size),'1','40',str(cap),'--compute-u',
                '--precision',precision,'--input-dir',str(data),'--output-dir',temp]+extra
         if precision!='fp16':
             cmd+=['--tol',TOL]
@@ -130,6 +141,11 @@ def capture(args, mode, diag):
             raise RuntimeError('inspect '+str(folder/'run.log'))
         shutil.copy2(Path(temp)/'metrics.json',folder/'metrics.json')
         metrics = json.loads((folder/'metrics.json').read_text())
+        if getattr(args,'pair_schedule',None):
+            path=folder/'command.json'
+            record=json.loads(path.read_text())
+            record['output_sha256']={f.name:sha(f) for f in Path(temp).glob('*.bin')}
+            path.write_text(json.dumps(record,indent=2))
         if not mode.endswith('_fixed') and not metrics['converged']:
             raise RuntimeError('profiling did not converge')
         if diag:
@@ -146,6 +162,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--input-dir',type=Path)
     p.add_argument('--size',type=int,choices=(4096,8192),default=4096)
+    p.add_argument('--pair-schedule',choices=('auto','static','sweep','balanced'))
     p.add_argument('--out',required=True,type=Path)
     p.add_argument('--modes',nargs='+',choices=list(FLAGS),default=['fp32','fp16','mixed'])
     p.add_argument('--collect',choices=('op','internal','both','summary'),default='both')

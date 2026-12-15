@@ -1,0 +1,10 @@
+{
+  "binaries": {
+    "jacobi_svd_main": "46225752683ca26ad43bd3d45764c69aa1901b99a5f825f5a35953fa02626f3c",
+    "jacobi_svd_main_diag": "d7d83035897a3fd270197820ace3b6accc53601b013cec93481f407716dbed7e",
+    "worker": "e78457b3da95b9ac80e03f2fe4a997b23da04d89036b56269c787051448a5914"
+  },
+  "file": "src/core_local_schedule.hpp",
+  "pilot_sha256": "5abca6feb87cc0b5e15ae13140cea72492a13862480955a403edc7c74951be17",
+  "release_sha256": "d78c74dc0656359a27620f2d5ab0c5cda73b8195716e16e40ec5a27e3d31c64c"
+}

@@ -6,11 +6,11 @@ import json
 from pathlib import Path
 import shutil
 from collections import defaultdict
-from profile_fast import gather
+from profile_fast import gather, mixed_kernel_count
 from summarize_fast import dump_csv
 
 
-def describe(mode, index, total):
+def describe(mode, index, total, right_after=0):
     if mode!='mixed':
         return mode
     if index==0:
@@ -19,6 +19,13 @@ def describe(mode, index, total):
         return 'fp16_seed'
     if index==total-1:
         return 'fp32_finish'
+    if right_after:
+        if index==right_after+2:
+            return 'refresh_right_qr'
+        if index==right_after+3:
+            return 'refresh_left_qr'
+        if index>right_after+3:
+            index-=2
     return 'basis_qr_'+str(index-1)
 
 
@@ -57,13 +64,14 @@ def export(source, out):
                 raise ValueError('failed convergence '+str(d))
             if kind=='msprof':
                 files=sorted(d.rglob('OpBasicInfo*.csv'))
-                count=metrics['projection_steps']+3 if mode=='mixed' else 1
+                right=metrics.get('refresh_side')=='right'
+                count=mixed_kernel_count(metrics['projection_steps'],right) if mode=='mixed' else 1
                 if len(files)!=count:
                     raise ValueError('op count '+str(d))
                 for i,info in enumerate(files):
                     dest=target/f'{i:02d}'
                     dest.mkdir(exist_ok=True)
-                    stage=describe(mode,i,count)
+                    stage=describe(mode,i,count,metrics['refresh_after'] if right else 0)
                     stage_map[dest.relative_to(out).as_posix()]=dict(mode=mode,stage=stage,index=i)
                     shutil.copyfile(info,dest/'OpBasicInfo.csv')
                     pipe=info.with_name(info.name.replace('OpBasicInfo','PipeUtilization'))

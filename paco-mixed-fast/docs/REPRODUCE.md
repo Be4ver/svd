@@ -1,5 +1,7 @@
 # 复现测试和性能分析
 
+本页记录原始实验流程。复现当前块对分配的开关对照、逐核计数和 `msprof op` 实测，请使用[负载均衡报告](BALANCE.md)中的命令。复跑原策略时可显式指定 `--pair-schedule static`。
+
 ## 环境与编译
 
 在新工程根目录执行 [README 的编译步骤](../README.md)。测试机上，物理设备 7 为逻辑设备 1，以下命令按此映射设置。原始软件版本、实际装载的库位置、构建选项和二进制哈希在 [environment.txt](../evidence/environment.txt)。测试依赖 Python 3.9 或更高版本、NumPy、SciPy。所有设备作业串行执行，CPU 的 FP64 验证可以与下一次计算重叠。
@@ -25,7 +27,7 @@ cmake --build build-diag -j8
 ctest --test-dir build-diag --output-on-failure
 ```
 
-`server` 已保存本次的正式程序、诊断程序和独立投影测试。可直接将下文的 `build/jacobi_svd_main`、`build-diag/jacobi_svd_main`、`build/refresh_probe` 替换为 `/home/zhushengrui/project/svd-fast.Nxfp0w/bin/` 下的 `jacobi_svd_main`、`jacobi_svd_main_diag` 和 `refresh_probe`。基准程序的输入输出会占用较多空间，8192 阶单个 FP32 方阵为 256 MiB。请使用有足够容量的工作目录，避免多个基准任务并发占用同一张卡。
+本页以下路径指向历史构建。当前均衡版本的正式和诊断程序位于 `/home/zhushengrui/project/svd-balance-910b3.VwsQe8/bin/`。可直接将下文的 `build/jacobi_svd_main`、`build-diag/jacobi_svd_main`、`build/refresh_probe` 替换为 `/home/zhushengrui/project/svd-fast.Nxfp0w/bin/` 下的 `jacobi_svd_main`、`jacobi_svd_main_diag` 和 `refresh_probe`。基准程序的输入输出会占用较多空间，8192 阶单个 FP32 方阵为 256 MiB。请使用有足够容量的工作目录，避免多个基准任务并发占用同一张卡。
 
 ### 功能和边界
 

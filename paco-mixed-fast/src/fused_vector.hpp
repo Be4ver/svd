@@ -92,8 +92,8 @@ public:
         v2m2_ = pipe->FetchEventID(HardEvent::V_MTE2);
         s2m2_ = pipe->FetchEventID(HardEvent::S_MTE2);
         if constexpr (sizeof(T) == sizeof(float)) {
-            if (SVD_ENABLE_GRAM_REFINEMENT || SVD_PROFILE_GRAM_REFINEMENT) refinement_.Init(b_,g_,row_,cp_,rp_,nb_,
-                {m2s_,m2v_,v2s_,s2v_,s2m3_,m3s_,m3m2_,v2m2_,s2m2_},np_,block_);
+            if (SVD_ENABLE_GRAM_REFINEMENT || SVD_PROFILE_GRAM_REFINEMENT) refinement_.Init(b_,g_,row_,cp_,rp_,
+                {m2s_,m2v_,v2s_,s2v_,s2m3_,m3s_,m3m2_,v2m2_,s2m2_},block_);
         }
 #if SVD_PROFILE_GRAM_REFINEMENT
         solverCalls_=solverTicks_=0;
@@ -314,11 +314,14 @@ public:
     }
 
     __aicore__ inline bool ParametersJob(int job, int localSweeps, float tol, bool crossOnly, int epoch,
-                                        bool requireIdentity = false)
+                                        PairScratch scratch, bool requireIdentity = false)
     {
         AcquireInputs();
         const int slots = accumulateR_ ? 4 : computeU_ ? 2 : 1;
-        const int slot = accumulateR_ ? (epoch % (nb_ - 1)) & 3 : computeU_ ? epoch & 1 : 0;
+        const int slot = accumulateR_ ? (epoch % (nb_ - 1)) & 3 : computeU_ ? scratch.phase & 1 : 0;
+        if constexpr (sizeof(T) == sizeof(float)) {
+            if (SVD_ENABLE_GRAM_REFINEMENT) refinement_.SelectMatrix(job / np_);
+        }
         bool fused = false;
         if constexpr (sizeof(T) == sizeof(float))
             fused = SVD_ENABLE_GRAM_REFINEMENT && SVD_FUSE_GRAM_REFINEMENT &&
@@ -332,9 +335,9 @@ public:
             const int base = (job / np_) * nb_;
             HalfBalance scales{ReadScale(base + PairBlock(pair,0,round,nb_)),
                                ReadScale(base + PairBlock(pair,1,round,nb_))};
-            active = rotation_.Run(g_, packedR_, f_, job, d_, localSweeps, tol, crossOnly,
+            active = rotation_.Run(g_, packedR_, f_, scratch.index, d_, localSweeps, tol, crossOnly,
                                    requireIdentity, slot, slots, nullptr, 0, 0, scales);
-        } else active = rotation_.Run(g_, r_, f_, job, d_, localSweeps, tol, crossOnly,
+        } else active = rotation_.Run(g_, r_, f_, scratch.index, d_, localSweeps, tol, crossOnly,
             requireIdentity || accumulateR_, slot, slots, fused ? &refinement_ : nullptr,
             fused ? PairBlock(pair,0,round,nb_) : 0,fused ? PairBlock(pair,1,round,nb_) : 0);
 #if SVD_PROFILE_GRAM_REFINEMENT
@@ -342,11 +345,11 @@ public:
         solverTicks_+=GetSystemCycle()-start-(refinement_.TotalTicks()-refineBefore);
 #endif
         if constexpr (sizeof(T) == sizeof(float)) if (SVD_ENABLE_GRAM_REFINEMENT && !fused && active && crossOnly && !accumulateR_) {
-            if (refinement_.Run(job,PairBlock(pair,0,round,nb_),PairBlock(pair,1,round,nb_),tol)) {
+            if (refinement_.Run(scratch.index,PairBlock(pair,0,round,nb_),PairBlock(pair,1,round,nb_),tol)) {
 #if SVD_PROFILE_GRAM_REFINEMENT
                 start=GetSystemCycle(); ++solverCalls_;
 #endif
-                active=rotation_.Run(g_,r_,f_,job,d_,localSweeps,tol,crossOnly,
+                active=rotation_.Run(g_,r_,f_,scratch.index,d_,localSweeps,tol,crossOnly,
                                      requireIdentity,slot,slots);
 #if SVD_PROFILE_GRAM_REFINEMENT
                 ReleaseOutputs();

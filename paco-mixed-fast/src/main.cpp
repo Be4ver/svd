@@ -17,6 +17,7 @@
 #include "precision_tolerance.hpp"
 #include "qr_auto_policy.hpp"
 #include "pair_version_cache.hpp"
+#include "pair_schedule_policy.hpp"
 #include "mixed_final_q_policy.hpp"
 #include "mp_pipeline_policy.hpp"
 #include "stage3_profile_options.hpp"
@@ -83,6 +84,7 @@ struct Config {
     bool preserveSmallVt=false;
     bool skipUnchangedPairs=false;
     bool profileStage3=false;
+    blocked_jacobi::PairSchedule pairSchedule=blocked_jacobi::PairSchedule::Auto;
     std::string mpFinalQNormalize="auto";
 };
 
@@ -99,7 +101,7 @@ static Config Parse(int argc, char** argv) {
         "[--mp-stage1-stop tol|plateau] "
         "[--diag-local-sweeps 1|2|3|4] [--mp-diag-local-sweeps 1|2|3|4] "
         "[--skip-unchanged-pairs] [--mp-skip-unchanged-pairs on|off] "
-        "[--mp-final-q-normalize auto|on|off] [--profile-stage3] "
+        "[--mp-final-q-normalize auto|on|off] [--profile-stage3] [--pair-schedule auto|static|sweep|balanced] "
         "[--qr auto|on|off] [--input-dir ../input] [--output-dir ../output]");
     Config c{Integer(argv[1]), Integer(argv[2]), Integer(argv[3]), Integer(argv[4])};
     // The cap is not a target. Stop at the first inactive sweep unless fixed.
@@ -140,6 +142,15 @@ static Config Parse(int argc, char** argv) {
                 throw std::runtime_error("--block must be auto, 16, 32 or 64");
         }
         else if (flag == "--local-sweeps") c.local = Integer(value);
+        else if (flag == "--pair-schedule") {
+            using blocked_jacobi::PairSchedule;
+            const std::string name(value);
+            if (name=="auto") c.pairSchedule=PairSchedule::Auto;
+            else if (name=="static") c.pairSchedule=PairSchedule::Static;
+            else if (name=="sweep") c.pairSchedule=PairSchedule::Sweep;
+            else if (name=="balanced") c.pairSchedule=PairSchedule::Balanced;
+            else throw std::runtime_error("--pair-schedule requires auto|static|sweep|balanced");
+        }
         else if (flag == "--repeat") c.repeat = Integer(value);
         else if (flag == "--pipeline-jobs") c.pipelineJobs = Integer(value);
         else if (flag == "--tol" || flag == "--precision" || flag == "--fp16-tol")
@@ -197,6 +208,10 @@ static Config Parse(int argc, char** argv) {
         else throw std::runtime_error("unknown option " + flag);
     }
     c.precision = toleranceOptions.precision;
+    if ((c.pairSchedule==blocked_jacobi::PairSchedule::Balanced ||
+         c.pairSchedule==blocked_jacobi::PairSchedule::Sweep) &&
+        (!c.overlap || c.pipelineJobs || c.rAccumulate))
+        throw std::runtime_error("sweep or balanced scheduling requires core-local execution without --r-accumulate");
     c.tol = toleranceOptions.EffectiveTolerance();
     c.fp16Tol = toleranceOptions.fp16Tolerance;
     if(!c.balanceHalf && c.precision!="fp16")
@@ -353,6 +368,10 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
     // Auto mode uses two independently acknowledged AIV slots per AIC.
     // Explicit phase splits and the global serial path remain CLI controls.
     const int split = !c.overlap ? 0 : (c.pipelineJobs ? c.pipelineJobs : -1);
+    const auto pairPlan = blocked_jacobi::ChoosePairSchedule(c.pairSchedule, jobs, aic,
+                                                            split < 0 && !c.rAccumulate, c.precision=="fp16");
+    const int scratchCount = blocked_jacobi::PairScratchCount(jobs, aic,
+                                                             pairPlan==blocked_jacobi::PairSchedule::Balanced);
     const int groupA = split > 0 ? split : jobs, groupB = split > 0 ? jobs - split : 0;
     const int phaseJobs = std::max(groupA, groupB);
     const int qStages = nb / 2;
@@ -366,9 +385,9 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
     const size_t storageElementBytes = c.precision == "fp16" ? sizeof(uint16_t) : sizeof(float);
 
     DeviceBuffer input(static_cast<size_t>(c.batch)*c.rows*c.cols*sizeof(float)), b(elements * storageElementBytes), panels(split < 0 ? 0 : b.bytes),
-        gram(static_cast<size_t>(jobs) * d * d * sizeof(float)),
+        gram(static_cast<size_t>(scratchCount) * d * d * sizeof(float)),
         rotations(gram.bytes * (c.rAccumulate ? 4 : c.computeU && split < 0 ? 2 : 1)),
-        flags(static_cast<size_t>(jobs) * 8 * sizeof(float)),
+        flags(static_cast<size_t>(scratchCount) * 8 * sizeof(float)),
         scales(static_cast<size_t>(c.batch) * (allAiv + 1 + (balanceHalf ? nb + (c.computeU ? rp : 0) : 0)) * 8 * sizeof(float)),
         status((aiv + 1) * 8 * sizeof(int32_t)),
         sync(syncLines * 64), bout(input.bytes),
@@ -411,6 +430,7 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
               << " qr=" << useQr << " batch=" << c.batch << " block=" << c.block
               << " overlap=" << (split != 0) << " groups=" << groupA << "+" << groupB
               << " schedule=" << (split < 0 ? "core-local" : "global-phases")
+              << " pairs=" << blocked_jacobi::PairScheduleName(pairPlan)
               << " compute_u=" << c.computeU << " gram_l0c=" << c.gramL0c
               << " precision=" << c.precision << " diag_local_sweeps=" << c.mpDiagLocalSweeps
               << " skip_unchanged_pairs=" << c.skipUnchangedPairs
@@ -434,7 +454,8 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
             c.rows, c.cols, c.batch, c.block, c.sweeps, c.mpDiagLocalSweeps, c.tol, c.fixed ? 1 : 0, split,
             c.computeU ? 1 : 0, c.gramL0c ? 1 : 0, c.rAccumulate ? 1 : 0,
             blocked_jacobi::Stage3ProfilePrecision(
-                (c.precision == "fp16" ? (balanceHalf ? 33 : 1) : c.preserveSmallVt ? 2 : 0) | (c.skipUnchangedPairs ? 4 : 0),c.profileStage3),
+                (c.precision == "fp16" ? (balanceHalf ? 33 : 1) : c.preserveSmallVt ? 2 : 0) |
+                (c.skipUnchangedPairs ? 4 : 0) | blocked_jacobi::PairScheduleFlags(pairPlan),c.profileStage3),
             rect ? rect->descriptor.ptr : nullptr, aic));
         ACL(aclrtRecordEvent(end, runtime.stream));
         ACL(aclrtSynchronizeStream(runtime.stream));
@@ -621,6 +642,7 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
             << ",\n  \"rows_pad\": " << rp << ", \"cols_pad\": " << cp << ", \"rounds_per_sweep\": " << rounds
             << ",\n  \"phase_overlap\": " << (split > 0 ? "true" : "false")
             << ", \"core_local_pipeline\": " << (split < 0 ? "true" : "false")
+            << ", \"stage3_pair_schedule\": \"" << blocked_jacobi::PairScheduleName(pairPlan) << "\""
             << ", \"identity_apply_elision\": " << (split < 0 ? "true" : "false")
             << ", \"synchronization\": \"" << (split < 0 ? "block_versions_two_slots" : "global_phases") << "\""
             << ", \"global_barriers_per_sweep\": " << (split < 0 ? 1 : (split > 0 ? 5 : 4) * rounds + 1)

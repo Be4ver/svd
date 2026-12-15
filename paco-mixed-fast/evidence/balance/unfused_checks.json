@@ -1,0 +1,264 @@
+{
+  "baseline_sha256": "173018a6ae436e7dc2f9d452a6497b7c1e0487516f61db03b730c10643dcb54c",
+  "binary_sha256": "173018a6ae436e7dc2f9d452a6497b7c1e0487516f61db03b730c10643dcb54c",
+  "repeat": 3,
+  "cases": [
+    {
+      "label": "batch_q",
+      "args": [
+        "1",
+        "193",
+        "193",
+        "4",
+        "14",
+        "100",
+        "--precision",
+        "fp32",
+        "--repeat",
+        "3",
+        "--block",
+        "16",
+        "--compute-u",
+        "--qr",
+        "on"
+      ],
+      "input_sha256": "106e74a581809e0f52a198c9e938bf1f3b576beaa34995a3b6cfbcfc3bcd8c31",
+      "baseline": {
+        "sweeps": [
+          0,
+          13
+        ],
+        "converged": true,
+        "sha256": {
+          "Q_order.bin": "1e3474ac06df4d4174dff9818524d5182763df89b297955778f1ad322f1028bd",
+          "Q.bin": "e1c68987bf1c7e9369d121736355a60ff3ac770641960e412006140d3e57df11",
+          "Vt.bin": "bece1c3263ec5deb4cf8359a560a57852b1aa790163525c859293be07e77eea2",
+          "sigma.bin": "58d74d02daf5c74701496c2f2b9617cce57fce7970217a02f3567bf3af654ae6",
+          "B_rot.bin": "8bcd52198e55f2704268f160d583015b6117eeee1b6f126c64fff7d98d1b0669"
+        },
+        "seed": null,
+        "finish": "static"
+      },
+      "forced": {
+        "sweeps": [
+          0,
+          13
+        ],
+        "converged": true,
+        "sha256": {
+          "Q_order.bin": "1e3474ac06df4d4174dff9818524d5182763df89b297955778f1ad322f1028bd",
+          "Q.bin": "e1c68987bf1c7e9369d121736355a60ff3ac770641960e412006140d3e57df11",
+          "Vt.bin": "bece1c3263ec5deb4cf8359a560a57852b1aa790163525c859293be07e77eea2",
+          "sigma.bin": "58d74d02daf5c74701496c2f2b9617cce57fce7970217a02f3567bf3af654ae6",
+          "B_rot.bin": "8bcd52198e55f2704268f160d583015b6117eeee1b6f126c64fff7d98d1b0669"
+        },
+        "seed": null,
+        "finish": "balanced"
+      },
+      "auto": {
+        "sweeps": [
+          0,
+          13
+        ],
+        "converged": true,
+        "sha256": {
+          "Q_order.bin": "1e3474ac06df4d4174dff9818524d5182763df89b297955778f1ad322f1028bd",
+          "Q.bin": "e1c68987bf1c7e9369d121736355a60ff3ac770641960e412006140d3e57df11",
+          "Vt.bin": "bece1c3263ec5deb4cf8359a560a57852b1aa790163525c859293be07e77eea2",
+          "sigma.bin": "58d74d02daf5c74701496c2f2b9617cce57fce7970217a02f3567bf3af654ae6",
+          "B_rot.bin": "8bcd52198e55f2704268f160d583015b6117eeee1b6f126c64fff7d98d1b0669"
+        },
+        "seed": null,
+        "finish": "balanced"
+      }
+    },
+    {
+      "label": "batch_refine",
+      "args": [
+        "1",
+        "451",
+        "451",
+        "3",
+        "40",
+        "100",
+        "--precision",
+        "fp32",
+        "--repeat",
+        "3",
+        "--block",
+        "16",
+        "--compute-u",
+        "--qr",
+        "off"
+      ],
+      "input_sha256": "d6b773bcc3c12443c1bff69dd5c1b82cd763b8ddae87a16bd1b0b37783dfc30e",
+      "baseline": {
+        "sweeps": [
+          0,
+          22
+        ],
+        "converged": true,
+        "sha256": {
+          "Q_order.bin": "0133f774c04b4c84467341202805dcc8ac9fc39e3e36ade987722a8bb65ed9d1",
+          "Q.bin": "b2d1702807d38a3c4213a58bed86ba23c9b6c90157bc5a8e763163ac9b5a4dc2",
+          "Vt.bin": "c5233318d300632daee9509c9fa62ada9f8e4c978761375e09f6cc5b07955050",
+          "sigma.bin": "c7a54d5a8182ec16565e898f1cbb3cb04cb7d6c516052f180c149a8ce4feac16",
+          "B_rot.bin": "4b77f1e739895e2fa929bb359406777e786d35b8f2e84683a7444f392239af4d"
+        },
+        "seed": null,
+        "finish": "static"
+      },
+      "forced": {
+        "sweeps": [
+          0,
+          22
+        ],
+        "converged": true,
+        "sha256": {
+          "Q_order.bin": "0133f774c04b4c84467341202805dcc8ac9fc39e3e36ade987722a8bb65ed9d1",
+          "Q.bin": "b2d1702807d38a3c4213a58bed86ba23c9b6c90157bc5a8e763163ac9b5a4dc2",
+          "Vt.bin": "c5233318d300632daee9509c9fa62ada9f8e4c978761375e09f6cc5b07955050",
+          "sigma.bin": "c7a54d5a8182ec16565e898f1cbb3cb04cb7d6c516052f180c149a8ce4feac16",
+          "B_rot.bin": "4b77f1e739895e2fa929bb359406777e786d35b8f2e84683a7444f392239af4d"
+        },
+        "seed": null,
+        "finish": "balanced"
+      },
+      "auto": {
+        "sweeps": [
+          0,
+          22
+        ],
+        "converged": true,
+        "sha256": {
+          "Q_order.bin": "0133f774c04b4c84467341202805dcc8ac9fc39e3e36ade987722a8bb65ed9d1",
+          "Q.bin": "b2d1702807d38a3c4213a58bed86ba23c9b6c90157bc5a8e763163ac9b5a4dc2",
+          "Vt.bin": "c5233318d300632daee9509c9fa62ada9f8e4c978761375e09f6cc5b07955050",
+          "sigma.bin": "c7a54d5a8182ec16565e898f1cbb3cb04cb7d6c516052f180c149a8ce4feac16",
+          "B_rot.bin": "4b77f1e739895e2fa929bb359406777e786d35b8f2e84683a7444f392239af4d"
+        },
+        "seed": null,
+        "finish": "balanced"
+      }
+    },
+    {
+      "label": "no_vectors",
+      "args": [
+        "1",
+        "2593",
+        "2593",
+        "1",
+        "40",
+        "100",
+        "--precision",
+        "mixed",
+        "--repeat",
+        "3",
+        "--compute-vt",
+        "off"
+      ],
+      "input_sha256": "3c2f8065ae221832e505f4453175e661d4ff6b7a08ce2706792cb53465fc926c",
+      "baseline": {
+        "sweeps": [
+          1,
+          14
+        ],
+        "converged": true,
+        "sha256": {
+          "sigma.bin": "b047c5ccd4cf976713d7c75f58d5d419e152f3fc38b181e6687ac65cb2709463"
+        },
+        "seed": "static",
+        "finish": "static"
+      },
+      "forced": {
+        "sweeps": [
+          1,
+          14
+        ],
+        "converged": true,
+        "sha256": {
+          "sigma.bin": "b047c5ccd4cf976713d7c75f58d5d419e152f3fc38b181e6687ac65cb2709463"
+        },
+        "seed": "balanced",
+        "finish": "balanced"
+      },
+      "auto": {
+        "sweeps": [
+          1,
+          14
+        ],
+        "converged": true,
+        "sha256": {
+          "sigma.bin": "b047c5ccd4cf976713d7c75f58d5d419e152f3fc38b181e6687ac65cb2709463"
+        },
+        "seed": "balanced",
+        "finish": "balanced"
+      }
+    },
+    {
+      "label": "u_vt",
+      "args": [
+        "1",
+        "2593",
+        "2593",
+        "1",
+        "40",
+        "100",
+        "--precision",
+        "mixed",
+        "--repeat",
+        "3",
+        "--compute-u"
+      ],
+      "input_sha256": "3c2f8065ae221832e505f4453175e661d4ff6b7a08ce2706792cb53465fc926c",
+      "baseline": {
+        "sweeps": [
+          1,
+          14
+        ],
+        "converged": true,
+        "sha256": {
+          "Q_order.bin": "f8e8eabf8d27400514fb426ca48e2578c45375d1cd02ca7814fc029e38c07c7f",
+          "Q.bin": "ad95a1aebd7416589241bf18e752697af273fe74df73f8b257df7a7982873768",
+          "B_rot.bin": "5d61ec3689ef5e0c2abe290b84ac1f30496b5666bd9e73bf6beb88fc1061517b",
+          "Vt.bin": "20c73acb3497889d951e562d8c43808c7ba72d1d3fa31a820c48f4f27a12b5e6",
+          "sigma.bin": "b047c5ccd4cf976713d7c75f58d5d419e152f3fc38b181e6687ac65cb2709463"
+        },
+        "seed": "static",
+        "finish": "static"
+      },
+      "forced": {
+        "sweeps": [
+          1,
+          14
+        ],
+        "converged": true,
+        "sha256": {
+          "Q_order.bin": "f8e8eabf8d27400514fb426ca48e2578c45375d1cd02ca7814fc029e38c07c7f",
+          "Q.bin": "ad95a1aebd7416589241bf18e752697af273fe74df73f8b257df7a7982873768",
+          "B_rot.bin": "5d61ec3689ef5e0c2abe290b84ac1f30496b5666bd9e73bf6beb88fc1061517b",
+          "Vt.bin": "20c73acb3497889d951e562d8c43808c7ba72d1d3fa31a820c48f4f27a12b5e6",
+          "sigma.bin": "b047c5ccd4cf976713d7c75f58d5d419e152f3fc38b181e6687ac65cb2709463"
+        },
+        "seed": "balanced",
+        "finish": "balanced"
+      },
+      "auto": {
+        "sweeps": [
+          1,
+          14
+        ],
+        "converged": true,
+        "sha256": {
+          "Q_order.bin": "f8e8eabf8d27400514fb426ca48e2578c45375d1cd02ca7814fc029e38c07c7f",
+          "Q.bin": "ad95a1aebd7416589241bf18e752697af273fe74df73f8b257df7a7982873768",
+          "B_rot.bin": "5d61ec3689ef5e0c2abe290b84ac1f30496b5666bd9e73bf6beb88fc1061517b",
+          "Vt.bin": "20c73acb3497889d951e562d8c43808c7ba72d1d3fa31a820c48f4f27a12b5e6",
+          "sigma.bin": "b047c5ccd4cf976713d7c75f58d5d419e152f3fc38b181e6687ac65cb2709463"
+        },
+        "seed": "balanced",
+        "finish": "balanced"
+      }
+    }
+  ]
+}

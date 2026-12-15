@@ -52,7 +52,9 @@ def parse_npu_smi(text: str) -> NpuStatus:
     for line in lines[process_header + 1:]:
         if "No running processes found" in line or line.lstrip().startswith("+"):
             continue
-        fields = [field.strip() for field in line.split("|")[1:-1]]
+        # Chip and NPU share a column in npu-smi 25.5.1. Older exports
+        # place them in separate columns or omit inner dividers entirely.
+        fields = line.replace("|", " ").split()
         if fields and fields[0] == "7":
             process_rows.append(line.strip())
 

@@ -1,0 +1,14 @@
+--- a/src/core_local_schedule.hpp
++++ b/src/core_local_schedule.hpp
+@@ -81,10 +81,5 @@
+         bits |= bits >> 8;
+         const int high = (bits + 1) >> 1;
+-        // Mix each group of eight positions into the low queue bits. The
+-        // 40-lane stride repeats those bits, which otherwise concentrates
+-        // active rotations on a few lanes. Both XORs are permutations of
+-        // [0, nb/2), and the mask offset changes only every other round.
+-        const int ordinal = job ^ (job >> 3) ^ ((round + 1) >> 1);
+-        const int endpoint = ordinal + (ordinal & -high);
++        const int endpoint = job + (job & -high);
+         return PairCoordinate(endpoint, round, nb) / 2;
+     }

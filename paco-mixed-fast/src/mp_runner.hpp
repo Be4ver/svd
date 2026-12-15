@@ -1,6 +1,7 @@
 #pragma once
 #include "mp_mm.hpp"
 #include "pair_version_cache.hpp"
+#include "pair_schedule_policy.hpp"
 #include "aclrtlaunch_mp_q_reorder.h"
 #include "aclrtlaunch_mp_vlow.h"
 #include "mp_native_qr.hpp"
@@ -12,6 +13,8 @@ namespace toms25 {
 struct JacobiStage {
     int m,n,block,nb,rp,cp,profileSweeps;
     bool half,computeQ,skipUnchangedPairs,profileStage3;
+    blocked_jacobi::PairSchedule pairPlan;
+    int scratchCount;
     std::shared_ptr<Buffer> matrix,gram,rotations,flags,scales,q;
     Buffer status,sync,bout,sigma,vt,qout,order;
     static std::shared_ptr<Buffer> Scratch(size_t bytes,const std::shared_ptr<Buffer>& reuse={}) {
@@ -19,17 +22,22 @@ struct JacobiStage {
         return std::make_shared<Buffer>(bytes);
     }
     JacobiStage(int rows,int cols,int b,bool fp16,bool cq,JacobiStage* reuse=nullptr,bool reserveQ=false,
-                bool skipPairs=false,int skipStatsSweeps=0,bool profile=false,bool wantVt=true):
+                bool skipPairs=false,int skipStatsSweeps=0,bool profile=false,bool wantVt=true,
+                blocked_jacobi::PairSchedule schedule=blocked_jacobi::PairSchedule::Auto,
+                const Buffer* reuseB=nullptr,const Buffer* reuseVt=nullptr):
         m(rows),n(cols),block(b),nb(std::max(2,((rows+b-1)/b+1)/2*2)),rp(nb*b),cp((cols+31)/32*32),profileSweeps(skipStatsSweeps),
-        half(fp16),computeQ(cq),skipUnchangedPairs(skipPairs),profileStage3(profile),matrix(Scratch(static_cast<size_t>(rp)*cp*(fp16?2:4),reuse?reuse->matrix:nullptr)),
-        gram(Scratch(static_cast<size_t>(nb/2)*4*b*b*4,reuse?reuse->gram:nullptr)),
-        rotations(Scratch(static_cast<size_t>(nb/2)*4*b*b*4*((cq||reserveQ)?2:1),reuse?reuse->rotations:nullptr)),
-        flags(Scratch(static_cast<size_t>(nb/2)*8*4,reuse?reuse->flags:nullptr)),
+        half(fp16),computeQ(cq),skipUnchangedPairs(skipPairs),profileStage3(profile),
+        pairPlan(blocked_jacobi::ChoosePairSchedule(schedule,nb/2,20,true,fp16)),
+        scratchCount(blocked_jacobi::PairScratchCount(nb/2,20,pairPlan==blocked_jacobi::PairSchedule::Balanced)),
+        matrix(Scratch(static_cast<size_t>(rp)*cp*(fp16?2:4),reuse?reuse->matrix:nullptr)),
+        gram(Scratch(static_cast<size_t>(scratchCount)*4*b*b*4,reuse?reuse->gram:nullptr)),
+        rotations(Scratch(static_cast<size_t>(scratchCount)*4*b*b*4*((cq||reserveQ)?2:1),reuse?reuse->rotations:nullptr)),
+        flags(Scratch(static_cast<size_t>(scratchCount)*8*4,reuse?reuse->flags:nullptr)),
         scales(Scratch(41*8*4,reuse?reuse->scales:nullptr)),
         q(Scratch((cq||reserveQ)?static_cast<size_t>(rp)*rp*(fp16?2:4):0,reuse?reuse->q:nullptr)),
         status(41*8*4),sync(blocked_jacobi::Stage3ProfileLayout::WorkspaceLines(
             40,nb,0,skipPairs,skipStatsSweeps,profile)*64),
-        bout(static_cast<size_t>(m)*n*4),sigma(m*4),vt(wantVt?bout.bytes:0),
+        bout(static_cast<size_t>(m)*n*4,reuseB),sigma(m*4),vt(wantVt?bout.bytes:0,reuseVt),
         qout(cq?static_cast<size_t>(m)*m*4:0),order(cq?m*4:0) {}
     void Prepare() {
         Check(aclrtMemset(status.ptr,status.bytes,0xff,status.bytes),"status sentinel");
@@ -44,7 +52,8 @@ struct JacobiStage {
         Check(aclrtlaunch_blocked_jacobi_fused(20,stream,input,matrix->ptr,nullptr,gram->ptr,rotations->ptr,
               flags->ptr,scales->ptr,status.ptr,bout.ptr,sigma.ptr,vt.ptr,sync.ptr,initQ,q->ptr,nullptr,qout.ptr,
               order.ptr,nullptr,m,n,1,block,sweeps,diagLocalSweeps,tol,fixed?1:0,-1,computeQ?1:0,1,0,
-              blocked_jacobi::Stage3ProfilePrecision(half?(1|(stage1Stop?16:0)):(2|(skipPairs?4:0)),profileStage3),rect,20),"Jacobi launch");
+              blocked_jacobi::Stage3ProfilePrecision((half?(1|(stage1Stop?16:0)):(2|(skipPairs?4:0))) |
+                  blocked_jacobi::PairScheduleFlags(pairPlan),profileStage3),rect,20),"Jacobi launch");
     }
     void Export(const std::string& path,int rep,int finished) const {
         if (!profileStage3) return;
@@ -197,8 +206,8 @@ static int RunVlowMixed(const Config& c,const std::vector<float>* loadedInput=nu
     Buffer qjOrderCompletion(c.computeU?40*8*sizeof(float):0);
     const bool normalizeU=blocked_jacobi::ShouldNormalizeFinalMixedQ(
         true,c.computeU,c.mpFp32Block,c.mpFinalQNormalize);
-    JacobiStage stage3(n,n,c.mpFp32Block,false,c.computeU,nullptr,true,true,c.sweeps,false);
-    JacobiStage stage1(n,n,c.mpFp16Block,true,false,&stage3,false,false,0,false);
+    JacobiStage stage3(n,n,c.mpFp32Block,false,c.computeU,nullptr,true,true,c.sweeps,false,true,c.pairSchedule);
+    JacobiStage stage1(n,n,c.mpFp16Block,true,false,&stage3,false,false,0,false,true,c.pairSchedule);
     std::unique_ptr<HalfHouseholderQr> qr1Half;
     std::unique_ptr<NativeHouseholderQr> qr1Float;
     if(c.mpQr1Precision==blocked_jacobi::MpQr1Precision::Fp16)
@@ -213,6 +222,8 @@ static int RunVlowMixed(const Config& c,const std::vector<float>* loadedInput=nu
         <<",\"cols\":"<<n<<",\"batch\":1,\"input_scale\":"<<inputScale
         <<",\"qr1_precision\":\""<<blocked_jacobi::MpQr1PrecisionName(c.mpQr1Precision)
         <<"\",\"stage1_block\":"<<c.mpFp16Block<<",\"stage3_block\":"<<c.mpFp32Block
+        <<",\"stage1_pair_schedule\":\""<<blocked_jacobi::PairScheduleName(stage1.pairPlan)<<"\""
+        <<",\"stage3_pair_schedule\":\""<<blocked_jacobi::PairScheduleName(stage3.pairPlan)<<"\""
         <<",\"stage1_block_selection\":\""<<(c.mpFp16BlockAuto?"auto":"explicit")<<"\""
         <<",\"stage3_block_selection\":\""<<(c.mpFp32BlockAuto?"auto":"explicit")<<"\""
         <<",\"mp_fp16_tol\":"<<c.mpFp16Tol<<",\"mp_fp16_max_sweeps\":"<<c.mpFp16MaxSweeps

@@ -42,7 +42,10 @@ def verify_package():
     for name, value in mf['files_sha256'].items():
         p = (HERE/name).resolve()
         assert HERE in p.parents and digest(p)==value, name
-    for name, value in mf['server_binaries_sha256'].items():
+    # The original performance logs retain the hashes of their own binaries.
+    # A checked-out load-balanced package can also contain its current build.
+    binaries = {**mf['server_binaries_sha256'], **mf.get('balance_binaries_sha256', {})}
+    for name, value in binaries.items():
         code = HERE/'bin'/name
         if code.is_file():
             assert digest(code)==value, name

@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Jacobi SVD 块对负载均衡 · Ascend 910B3</title>
+<style>
+:root {
+ color-scheme: light dark;
+ --paper: light-dark(#f9faf9,#14181b);
+ --ink: light-dark(#172d32,#e3eeee);
+ --muted: light-dark(#4a6469,#b0c5c8);
+ --fine: light-dark(#d3dfdf,#344749);
+ --teal: light-dark(#00665d,#79dece);
+ --rust: light-dark(#974318,#ffb481);
+ --old: light-dark(#bc602e,#f4b07c);
+ --new: light-dark(#008778,#79dece);
+ --surface: light-dark(#edf3f2,#202f31);
+}
+* { box-sizing:border-box }
+body { margin:0; color:var(--ink); background:var(--paper); font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums }
+main { max-width:1160px; margin:auto; padding:32px clamp(14px,4vw,48px) 44px }
+header { display:flex; justify-content:space-between; flex-wrap:wrap; align-items:baseline; gap:12px; border-top:4px solid var(--teal); padding-top:18px }
+h1 { margin:0; font-size:clamp(22px,3vw,30px); letter-spacing:-.02em }
+h2 { font-size:19px; font-weight:600; margin:0 }
+p { margin:6px 0 14px }
+a { color:var(--teal); text-underline-offset:3px }
+header p, .note, dt, label, footer { color:var(--muted); font-size:14px }
+section { border-top:1px solid var(--fine); margin-top:26px; padding-top:22px }
+aside, .controls, footer { display:flex; flex-wrap:wrap; align-items:center; gap:12px 16px }
+aside { justify-content:space-between; margin-top:12px }
+label { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; flex:1 0 150px; min-width:0 }
+button,select { color:var(--ink); font:inherit; background:var(--paper); border:1px solid var(--fine); border-radius:6px; padding:7px 10px; min-height:40px; max-width:100%; cursor:pointer }
+button:hover:enabled,select:hover { border-color:var(--teal) }
+button:disabled { opacity:.48; cursor:default }
+dl { margin:18px 0; padding:14px 0; border-block:1px solid var(--fine); display:grid; gap:16px; grid-template-columns:repeat(4,minmax(0,1fr)) }
+dd { margin:2px 0 0; font-size:clamp(18px,2.4vw,25px); font-weight:600 }
+.scroll { overflow-x:auto; border-bottom:1px solid var(--fine) }
+table { border-collapse:collapse; width:100%; font-size:14px; white-space:nowrap; text-align:right }
+th,td { padding:8px 10px }
+th { font-weight:500; background:var(--surface); color:var(--muted) }
+td { border-top:1px solid var(--fine) }
+td:first-child,th:first-child { text-align:left }
+tbody tr:hover { background:var(--surface) }
+.up { color:var(--teal); font-weight:600 }
+.down { color:var(--rust); font-weight:600 }
+.controls > span { font-size:14px }
+#pager { gap:8px }
+.profiles label:first-child { flex:1.4 0 min(100%,255px) }
+.profiles label:last-child { flex-basis:min(100%,200px) }
+#coreTable td { padding-block:5px }
+.amount { display:flex; gap:10px; align-items:center; justify-content:flex-end }
+.amount b { min-width:64px; font:inherit; text-align:right }
+.track { flex:1; min-width:45px; height:8px; background:var(--surface) }
+.track i { display:block; height:100%; background:var(--old) }
+.track i.new { background:var(--new) }
+footer { margin-top:24px }
+@media (max-width:670px) {
+ main { padding-top:12px }
+ dl { grid-template-columns:repeat(2,minmax(0,1fr)) }
+ .controls { gap:10px }
+ label { flex-basis:130px }
+}
+@media (pointer:coarse) { button,select { min-height:44px } }
+</style>
+<main>
+<header>
+  <h1>Jacobi SVD 块对负载均衡</h1>
+  <span>Ascend 910B3　·　20 AIC / 40 AIV</span>
+</header>
+<p class="note">混合精度　·　batch = 1　·　FP32 输入　·　ACL Event 设备时间</p>
+<noscript><p>查看逐行实测请打开 <a href="../evidence/balance/full/gpu_vs_npu.csv">CSV</a>。</p></noscript>
+<section aria-labelledby="measure-title">
+<h2 id="measure-title">按输入选择分解结果</h2>
+<p class="note">调度加速比为静态耗时 ÷ 自动耗时。大于 1 表示更快。GPU 对照沿用原表耗时，两端的算法及计时范围可能不同。</p>
+<div class="controls">
+ <label>输出<select id="output"><option value="7">U、σ、Vᵀ</option><option value="10">仅 σ</option></select></label>
+ <label>列数 n<select id="columns"><option value="">全部列数</option></select></label>
+ <label>行数 m<select id="rows"><option value="">全部行数</option></select></label>
+ <label>目标条件数<select id="condition"><option value="">全部条件数</option></select></label>
+ <label>FP32 精化分配<select id="finish">
+    <option value="">全部分配</option><option value="balanced">逐轮均衡</option><option value="sweep">按 sweep 轮换</option>
+ </select></label>
+ <label>排序<select id="order">
+    <option value="id">样本编号</option><option value="high">加速比从高到低</option>
+    <option value="low">加速比从低到高</option><option value="ms">自动耗时从高到低</option>
+ </select></label>
+</div>
+<dl id="totals" aria-live="polite"></dl>
+<div class="scroll">
+ <table aria-label="每个输入的设备时间与加速比">
+  <thead><tr><th>编号</th><th>m × n</th><th>目标 κ</th><th>种子 / 精化</th><th>GPU ms</th><th>静态 ms</th><th>自动 ms</th><th>调度加速比</th><th>GPU / 自动</th></tr></thead>
+  <tbody id="samples"></tbody>
+ </table>
+</div>
+<aside>
+ <span class="note" id="page" aria-live="polite"></span>
+ <div id="pager" class="controls"><button id="prev">上一页</button><button id="next">下一页</button></div>
+</aside>
+<p class="note">每种模式独立预热一次。m × n ≥ 4,194,304 时取 3 次热态中位数，其余取 5 次。总时间加速比用各样本中位数之和相除。表中“轮换”每个 sweep 换核一次，“均衡”在轮次和 sweep 之间连续分配。</p>
+</section>
+<section aria-labelledby="core-title">
+<h2 id="core-title">同一输入下的逐核工作量</h2>
+<p class="note">编号与上表对应，DCT 表示独立方阵样本。这里均计算 U、σ 和 Vᵀ。Cube 和向量时间来自 msprof op，调用次数由诊断程序记录。AIC 编号为 g 时，对应的两个 AIV 编号是 2g 和 2g+1。</p>
+<div class="controls profiles">
+ <label>样本与目标条件数<select id="profile"></select></label>
+ <label>Jacobi 阶段<select id="stage"><option value="3">FP32 精化</option><option value="1">FP16 种子</option></select></label>
+ <label>工作量指标<select id="metric">
+  <optgroup label="20 个 AIC">
+   <option value="8">AIC · Cube 时间（ms）</option>
+   <option value="4">AIC · 候选块对</option><option value="5">AIC · Gram 调用</option>
+   <option value="6">AIC · B 更新</option><option value="7">AIC · Q 更新</option>
+  </optgroup>
+  <optgroup label="40 个 AIV">
+   <option value="v7">AIV · 向量时间（ms）</option>
+   <option value="v4">AIV · 候选块对</option><option value="v5">AIV · 计算块对</option>
+   <option value="v6">AIV · 跳过块对</option>
+  </optgroup>
+ </select></label>
+</div>
+<dl id="coreSummary" aria-live="polite"></dl>
+<div class="scroll">
+ <table id="coreTable" aria-label="静态调度和优化调度下的逐核数据">
+  <thead><tr><th id="actor">AIC</th><th style="width:40%">静态</th><th style="width:40%" id="selected"></th><th>变化量</th></tr></thead>
+  <tbody id="cores"></tbody>
+ </table>
+</div>
+<p class="note">变异系数取各核累计值的总体标准差除以均值。均值为 0 时不计算。各核并行工作，逐核时间不能相加作为分解时间。</p>
+</section>
+<footer><a href="BALANCE.md">方法与复现</a><a href="../evidence/balance/full/gpu_vs_npu.csv">逐行结果 CSV</a>
+<a href="../evidence/balance/full/summary.csv">分组统计 CSV</a><a href="../evidence/balance/profiles/cube.svg">逐核对照图</a></footer>
+</main>
+<script>
+'use strict';
+const trials=@@TRIALS@@;
+const profiles=@@PROFILES@@;
+const lanes=@@LANES@@;
+const el=id=>document.getElementById(id);
+const number=(id)=>Number(el(id).value);
+const power=e=>'10'+String(e).split('').map(c=>'⁰¹²³⁴⁵⁶⁷⁸⁹'[c]).join('');
+const label=s=>({static:'静态',balanced:'均衡',sweep:'轮换'})[s];
+const sorted=values=>Array.from(new Set(values)).sort((a,b)=>a-b);
+const sum=a=>a.reduce((x,y)=>x+y,0);
+const factor=x=>x.toFixed(3)+'×';
+function median(a) {
+  const values=a.slice().sort((x,y)=>x-y), mid=Math.floor(a.length/2);
+  return values.length%2 ? values[mid] : (values[mid-1]+values[mid])/2;
+}
+function options(id,values,render=x=>x) {
+  for (const x of values) el(id).add(new Option(render(x),x));
+}
+function stats(id,items) {
+  el(id).replaceChildren(...items.map(([name,value])=>{
+    const block=document.createElement('div'), title=document.createElement('dt'), result=document.createElement('dd');
+    title.textContent=name;
+    result.textContent=value;
+    block.append(title,result);
+    return block;
+  }));
+}
+function cell(tr,value,css='') {
+  const td=tr.insertCell();
+  td.className=css;
+  td.textContent=value;
+  return td;
+}
+let page=0;
+const pageSize=10;
+options('columns', sorted(trials.map(r=>r[2])));
+options('condition', sorted(trials.map(r=>r[3])),power);
+function chooseRows() {
+  const last=el('rows').value;
+  el('rows').options.length=1;
+  const values=sorted(trials.filter(r=>!number('columns')||r[2]===number('columns')).map(r=>r[1]));
+  options('rows',values);
+  if (values.includes(Number(last))) el('rows').value=last;
+}
+function render() {
+  const i=number('output'), m=number('rows'), n=number('columns'), e=number('condition');
+  const finish=el('finish').value;
+  const data=trials.filter(r=>(!m||m===r[1])&&(!n||n===r[2])&&(!e||e===r[3])&&(!finish||finish===r[6]));
+  const speed=r=>r[i+1]/r[i+2];
+  const order=el('order').value;
+  data.sort((a,b)=>(order==='high'?speed(b)-speed(a):order==='low'?speed(a)-speed(b):
+       order==='ms'?b[i+2]-a[i+2]:0)||a[0]-b[0]);
+  const lo=page*pageSize, hi=Math.min(data.length,lo+pageSize);
+  el('samples').replaceChildren();
+  stats('totals',data.length?[
+    ['加速样本 / 所选样本',data.filter(r=>speed(r)>1).length+' / '+data.length],
+    ['调度加速比中位数',factor(median(data.map(speed)))],
+    ['总时间加速比',factor(sum(data.map(r=>r[i+1]))/sum(data.map(r=>r[i+2])))],
+    ['GPU / 自动 中位数',factor(median(data.map(r=>r[i]/r[i+2])))]
+  ]:[['匹配样本','0']]);
+  for (const r of data.slice(lo,hi)) {
+    const tr=el('samples').insertRow();
+    cell(tr,r[0]);
+    cell(tr,r[1]+' × '+r[2]);
+    cell(tr,power(r[3]));
+    cell(tr,label(r[5])+' / '+label(r[6]));
+    for (let k=i;k<i+3;k++) cell(tr,r[k].toFixed(3));
+    cell(tr,factor(speed(r)),speed(r)>1.01?'up':speed(r)<.99?'down':'');
+    cell(tr,factor(r[i]/r[i+2]));
+  }
+  el('page').textContent=data.length?(lo+1)+'–'+hi+' / '+data.length:'无匹配样本';
+  el('prev').disabled=!lo;
+  el('next').disabled=hi===data.length;
+}
+for (const id of ['output','columns','rows','condition','finish','order']) el(id).onchange=()=>{
+  page=0;
+  if (id==='columns') chooseRows();
+  render();
+};
+el('prev').onclick=()=>{page--;render()};
+el('next').onclick=()=>{page++;render()};
+chooseRows();
+render();
+const sizes=Array.from(new Set(profiles.map(r=>r[0]))).sort((a,b)=>
+  Number(a.startsWith('csv'))-Number(b.startsWith('csv'))||Number(a.split('_')[1])-Number(b.split('_')[1]));
+options('profile',sizes,k=>{
+  const [source,m,n,e]=k.split('_');
+  return source.startsWith('csv')?'#'+source.slice(3)+'　'+m+' × '+n+'　κ = '+power(e):
+    'DCT　'+m+' 阶　κ = '+power(source.slice(7));
+});
+el('profile').value=sizes.includes('kappa1e4_4096')?'kappa1e4_4096':sizes[0];
+function showCores() {
+  const choice=el('metric').value, stage=number('stage'), key=el('profile').value;
+  const vector=choice.startsWith('v'), metric=Number(vector?choice.slice(1):choice);
+  const relevant=r=>r[0]===key&&r[1]===stage;
+  const rows=(vector?lanes:profiles).filter(relevant);
+  const kernels=profiles.filter(relevant);
+  const duration=mode=>kernels.find(r=>r[2]===mode)[9].toFixed(2)+' ms';
+  el('actor').textContent=vector?'AIV':'AIC';
+  const left=rows.filter(r=>r[2]==='static').sort((a,b)=>a[3]-b[3]);
+  const right=rows.filter(r=>r[2]!=='static').sort((a,b)=>a[3]-b[3]);
+  const name=label(right[0][2]);
+  el('selected').textContent=name;
+  function cv(data) {
+    const v=data.map(r=>r[metric]), avg=sum(v)/v.length;
+    return avg?(100*Math.sqrt(sum(v.map(x=>(x-avg)**2))/v.length)/avg).toFixed(2)+'%':'—';
+  }
+  stats('coreSummary',[
+    ['静态变异系数',cv(left)],[name+'变异系数',cv(right)],
+    ['静态核耗时',duration('static')],[name+'核耗时',duration(right[0][2])]
+  ]);
+  const max=Math.max(...rows.map(r=>r[metric]))||1;
+  el('cores').replaceChildren();
+  const value=x=>x.toFixed(choice==='8'||choice==='v7'?3:0);
+  left.forEach((r,index)=>{
+    const tr=el('cores').insertRow(), old=r[metric], current=right[index][metric];
+    cell(tr,r[3]);
+    for (const [column,amount] of [old,current].entries()){
+      const wrap=document.createElement('div'), track=document.createElement('div');
+      const mark=document.createElement('i'), text=document.createElement('b');
+      wrap.className='amount';
+      track.className='track';
+      track.setAttribute('aria-hidden','true');
+      mark.className=column?'new':'';
+      mark.style.width=(100*amount/max)+'%';
+      text.textContent=value(amount);
+      track.append(mark);
+      wrap.append(track,text);
+      cell(tr,'').append(wrap);
+    }
+    cell(tr,(current>old?'+':'')+value(current-old));
+  });
+}
+for (const id of ['profile','metric','stage']) el(id).onchange=showCores;
+showCores();
+</script>
