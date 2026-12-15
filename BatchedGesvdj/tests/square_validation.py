@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the 24/32 AIV solver and its compatibility routes against FP64."""
+"""Validate the 16/24/32 AIV solver and its compatibility routes against FP64."""
 import argparse
 import filecmp
 import json
@@ -13,9 +13,25 @@ from benchmark_comparison import validate
 
 def cases(n):
     rng = np.random.default_rng(20261213 + n)
-    for batch in (1, 2, 39, 41, 79, 81, 127, 161, 319):
+    # Include every compact panel width and tails across a full set of 40 panels.
+    batches = (1, 2, 39, 41, 79, 81, 127, 161, 201, 241, 319, 361)
+    if n == 16:
+        batches += (64, 401, 441, 481, 521, 561, 639, 641)
+    for batch in batches:
         data = rng.standard_normal((batch, n, n)).astype(np.float32)
         yield f"b{batch}", data, (), True
+
+    # Repeated singular values, empty QR pivots, the fixed ring vertex,
+    # and rotations confined to just two rows of an otherwise idle panel.
+    pairs = np.tile(np.eye(n, dtype=np.float32), (281, 1, 1))
+    for k, matrix in enumerate(pairs):
+        i, j = k % n, (k + 1 + k // n) % n
+        if k % 3 == 0:
+            matrix[:, i] = 0
+        matrix[j, i] = (1e-4, 0.5, -0.25)[k % 3]
+        if k % 5 == 0:
+            matrix[[i, n - 1]] = matrix[[n - 1, i]]
+    yield "sparse_pairs", pairs, ("--no-row-permutation",), True
 
     special = rng.standard_normal((41, n, n)).astype(np.float32)
     special[0] = 0
@@ -25,14 +41,15 @@ def cases(n):
     special[4, -1] = special[4, 0] + 1e-6 * special[4, 1]
     yield "special", special, ("--no-sort", "--no-row-permutation"), True
 
-    # A peak at float offset 512 catches overlap between the input to
-    # WholeReduceMax and its output. Exercise it in both a pair and a Single.
+    # Exercise a late peak in both a pair and a Single. At 24/32, offset
+    # 512 catches overlap between the input to WholeReduceMax and its output.
     peak = np.zeros_like(special)
-    peak.reshape(41, -1)[:, 512] = np.linspace(0.5, 2., 41)
+    peak.reshape(41, -1)[:, min(512, n * n - 1)] = np.linspace(0.5, 2., 41)
     yield "peak", peak, (), True
 
     # Each AIV gets four diagonal, two dense and two high-condition matrices
-    # in one panel. Worker zero also has a second, single-matrix panel.
+    # in one panel. Worker zero gets one extra matrix in the same panel
+    # at order 16 or in a second, single-matrix panel at orders 24 and 32.
     mixed = rng.standard_normal((321, n, n)).astype(np.float32)
     mixed[:160] = np.eye(n)
     for start, kappa in ((240, 1e6), (280, 1e8)):
@@ -96,7 +113,7 @@ def main():
     args = parser.parse_args()
     args.candidate = args.candidate.resolve()
     results = []
-    for n in (24, 32):
+    for n in (16, 24, 32):
         for label, data, extra, square in cases(n):
             for q in (False, True):
                 name = f"n{n}_{label}_q{int(q)}"

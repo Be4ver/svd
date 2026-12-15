@@ -17,11 +17,13 @@ extern "C" __global__ __aicore__ void batched_gesvdj_square(GM_ADDR input,
     signals.Init(nullptr, 0, profile);
     SmallVector vec;
     const int32_t policy = 1 | (narrow << 2) | (diagnostics << 4) |
-        ((n == 24 ? 6 : 2) << 11);
+        ((n == 32 ? 2 : 6) << 11);
     vec.Init(&pipe, input, nullptr, nullptr, nullptr, nullptr, nullptr,
         sigma, vt, status, bout, nullptr, qout, n, n, batch, n,
         computeQ != 0, rowPermutation != 0, policy, 1);
-    if (n == 24)
+    if (n == 16)
+        vec.RunResidentDirect<16>(signals, maxSweeps, tol, false, 0);
+    else if (n == 24)
         vec.RunResidentDirect<24>(signals, maxSweeps, tol, false, 0);
     else
         vec.RunResidentDirect<32>(signals, maxSweeps, tol, false, 0);

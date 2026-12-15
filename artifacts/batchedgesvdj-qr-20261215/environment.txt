@@ -1,0 +1,19 @@
+Tue Dec 15 11:08:35 UTC 2026
+aarch64
+# version: 1.0
+runtime_running_version=[8.2.0.0.201:8.2.RC1]
+compiler_running_version=[8.2.0.0.201:8.2.RC1]
+hccl_running_version=[8.2.0.0.201:8.2.RC1]
+opp_running_version=[8.2.0.0.201:8.2.RC1]
+package_name=Ascend-cann-toolkit
+version=8.2.RC1
+innerversion=V100R001C22SPC001B231
+2025-07-23T11:24:13+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+cmake version 3.28.1
+g++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0
+3.9.2 (default, Nov 25 2024, 03:01:33)
+[GCC 9.4.0] 1.26.4
+npu-smi 25.5.1
+Ascend 910B3
+logical device 1, physical device 7

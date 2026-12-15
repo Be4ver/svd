@@ -30,18 +30,31 @@ The recorded inputs are regenerated from each row's dimensions, batch size, cond
 
 ## Resident paths and diagnostic controls
 
-Exact 24×24 and 32×32 inputs default to the FP32 `square_aiv` kernel. Each
-of 40 AIVs owns independent matrices. It keeps B and optional Q in UB and
-uses widths 1, 2, 4 or 8. A panel can narrow as matrices converge. A single
-remaining matrix can certify a zero-rotation sweep by testing every row pair
-with the requested tolerance. This check counts as one sweep.
+Exact 16×16, 24×24 and 32×32 inputs default to the FP32 `square_aiv` kernel.
+Each of 40 AIVs owns up to 16 matrices at order 16, or up to eight at
+orders 24 and 32. A wavefront Givens QR
+preconditions the input in UB, applying the same transformations to optional
+Q. Each row then holds B followed by Q when requested. The 16- and 32-column
+paths use the actual panel width. Multi-matrix 24-column panels round up to an
+even width to align reductions.
+
+Dense Jacobi sweeps use a cyclic schedule ordered by QR row anti-diagonals.
+Near convergence the kernel can check all cyclic distances, rotate disjoint
+active pairs, then check the updated rows again. At order 16, panels wider
+than eight stay on the dense schedule. Each sparse round and the
+final zero-rotation check count toward the sweep budget. Busy panels return
+to the dense schedule and may narrow as lanes finish. QR is included in
+device time and excluded from the Jacobi sweep count. The fixed-sweep
+diagnostic remains on the general path.
 
 Use `--legacy-square` for a comparison with the general kernel. Fixed sweeps,
 row reordering between sweeps, alternate angle policies, nondefault reduction
 or tail policies, and explicit queue execution also use the general kernel.
 For rectangular inputs the original padding rules apply. The general Order16
 and Order24 paths pad two to four matrices to width 4. Order32 uses width 2
-for a pair by default. See the [measurements and validation](../artifacts/batchedgesvdj-square-20261213/REPORT.md).
+for a pair by default. The 8×8 path is unchanged. See the
+[QR comparison](../artifacts/batchedgesvdj-qr-20261215/REPORT.md)
+and [previous square measurements](../artifacts/batchedgesvdj-square-20261213/REPORT.md).
 
 `--order32-route direct|queue|auto` compares direct execution with the Gram/Cube
 queue. The `auto` policy selects direct execution through batch128. Explicit `queue`

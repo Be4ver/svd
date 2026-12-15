@@ -217,9 +217,9 @@ static void Run(const Config& c)
     // Keep fixed sweeps, alternate pivot rules and queue diagnostics on the
     // original path, which supports all shapes and policies.
     const bool square = !c.legacySquare && residentDirect && c.rows == c.cols &&
-        (c.rows == 24 || c.rows == 32) && !c.fixed && residentRowReorderSweep == 0 &&
+        (c.rows == 16 || c.rows == 24 || c.rows == 32) && !c.fixed && residentRowReorderSweep == 0 &&
         c.deRijkSweeps == 0 && c.earlyThreshold == 0 && c.order24ReduceMode == 1 &&
-        c.order32TailPolicy == 1 && c.microPolicy == (c.rows == 24 ? 6 : 2);
+        c.order32TailPolicy == 1 && c.microPolicy == (c.rows == 32 ? 2 : 6);
     if (residentRowReorderSweep != 0 &&
         !SmallResidentRowReorderSweepSupported(d, residentRowReorderSweep))
         throw std::runtime_error("resident row reorder supports only sweep 1 or 2 for order 24/32");
