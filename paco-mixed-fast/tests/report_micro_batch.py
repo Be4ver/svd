@@ -119,7 +119,7 @@ def aspect_result(record, cfg):
     return {'mixed_'+k: v for k, v in fields.items()}
 
 
-def merge(rows, records, aspect_runs=()):
+def merge(rows, records, aspect_runs=(), *, batch_one=False, require_complete=False):
     source = {r['case_id']: r for r in rows}
     require(len(source) == len(rows), 'duplicate CSV case_id')
     identity = None
@@ -158,7 +158,15 @@ def merge(rows, records, aspect_runs=()):
             i = match(record['source_row'])
             added[i] = aspect_result(record, cfg)
         require(len(added) > before, 'empty aspect run')
-    require(added, 'empty run')
+    # A batch=1 input can belong to either suite. Validate all supplied
+    # records before selecting rows so mismatched builds never pass silently.
+    if batch_one:
+        rows = [r for r in rows if int(r['batch']) == 1]
+        added = {i: item for i, item in added.items() if int(source[i]['batch']) == 1}
+    require(added, 'no matching measurements in the selected rows')
+    if require_complete:
+        missing = [r['case_id'] for r in rows if r['case_id'] not in added]
+        require(not missing, f'{len(missing)} unmeasured rows, first case IDs {missing[:5]}')
     keys = list(dict.fromkeys(k for item in added.values() for k in item))
     require(not set(keys).intersection(rows[0]), 'mixed fields already exist')
     return [dict(r, **added.get(r['case_id'], {})) for r in rows], keys, len(added)
@@ -177,6 +185,10 @@ def main():
     parser.add_argument('--samples', type=Path, help='benchmark_micro_batch samples.jsonl.gz')
     parser.add_argument('--aspect-runs', nargs='+', type=Path,
                         help='non-overlapping benchmark_aspect output directories')
+    parser.add_argument('--batch-one', action='store_true',
+                        help='emit batch=1 rows from both source suites in original order')
+    parser.add_argument('--require-complete', action='store_true',
+                        help='fail before writing if any selected row lacks a measurement')
     args = parser.parse_args()
     if not args.samples and not args.aspect_runs:
         parser.error('supply --samples or --aspect-runs')
@@ -185,7 +197,8 @@ def main():
     batch = read_records(args.samples) if args.samples else ()
     runs = ((json.loads((p/'manifest.json').read_text(encoding='utf-8')),
              read_records(p/'trials.jsonl.gz')) for p in args.aspect_runs or ())
-    joined, fields, count = merge(original, batch, runs)
+    joined, fields, count = merge(original, batch, runs, batch_one=args.batch_one,
+                                   require_complete=args.require_complete)
     with args.out.open('x', encoding='utf-8-sig', newline='') as out:
         writer = csv.DictWriter(out, fieldnames=[*original[0], *fields])
         writer.writeheader()

@@ -76,6 +76,31 @@ class BatchJoin(unittest.TestCase):
         self.assertEqual(out[0]['mixed_smin_rel_max'], 1e-8)
         self.assertEqual(count, 1)
 
+    def test_batch_one_across_suites(self):
+        row, cfg, rec = self.aspect()
+        tiny, _, tiny_rec = self.aspect()
+        tiny.update(case_id='3', suite='batch', m='8', n='8')
+        for run in tiny_rec['variants']['aspect'].values():
+            run['metrics'].update(rows=8, cols=8)
+        self.record['identity']['generator'] = cfg['generator']
+        joined, _, count = merge([tiny, self.rows[0], row], [self.record],
+                                 [(cfg, [rec, tiny_rec])], batch_one=True, require_complete=True)
+        self.assertEqual(count, 2)
+        self.assertEqual([r['case_id'] for r in joined], ['3', row['case_id']])
+        self.assertTrue(all(r['mixed_withU_ms'] == 4. for r in joined))
+        with self.assertRaisesRegex(ValueError, 'unmeasured'):
+            merge([row, tiny], [], [(cfg, [rec])], batch_one=True, require_complete=True)
+
+    def test_complete_and_empty_filters(self):
+        with self.assertRaisesRegex(ValueError, 'unmeasured'):
+            merge(self.rows, [self.record], require_complete=True)
+        with self.assertRaisesRegex(ValueError, 'no matching'):
+            merge(self.rows, [self.record], batch_one=True)
+        row, cfg, rec = self.aspect()
+        with self.assertRaisesRegex(ValueError, 'same worker'):
+            merge([self.row, row], [self.record], [(dict(cfg, worker='6'*64), [rec])],
+                  batch_one=True)
+
     def test_reject_aspect_corruption(self):
         row, cfg, rec = self.aspect()
         self.record['identity']['generator'] = cfg['generator']
