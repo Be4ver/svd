@@ -32,6 +32,10 @@ public:
         broadcast_ = memory[24576];
         params_ = memory[d == 64 ? 32768 : 28672];
         auto indices = memory.ReinterpretCast<uint32_t>();
+        // Between the last parameter mask and the full-pair gather tables.
+        // The two cross-only planes end at 38016 (d=64) or 34944 (d=32).
+        crossIdx_ = indices[33920];
+        shiftIdx_ = indices[33920+d*d/2];
         permuteIdx_ = indices[d == 64 ? 38080 : 36864];
         nextRowIdx_ = indices[d == 64 ? 42176 : 40960];
         aIdx_ = indices[d == 64 ? 46272 : 45056];
@@ -44,7 +48,7 @@ public:
         cIdxH_ = indices[d == 64 ? 46720 : 45440];
         activeMask_ = params_[1088].ReinterpretCast<uint8_t>();
         signMask_ = params_[1120].ReinterpretCast<uint8_t>();
-        prepared_ = false; preparedCrossOnly_ = false; identityMaskPrepared_ = false;
+        fullReady_ = false; crossReady_ = false; identityMaskPrepared_ = false;
         m2v_ = pipe->FetchEventID(HardEvent::MTE2_V);
         v2m2_ = pipe->FetchEventID(HardEvent::V_MTE2);
         v2s_ = pipe->FetchEventID(HardEvent::V_S);
@@ -61,35 +65,57 @@ public:
                                int32_t sweeps, float tol, bool crossOnly, bool requireIdentity = true,
                                int32_t rotationSlot = 0, int32_t rotationSlots = 1,
                                SparseGramRefinement* refinement = nullptr,int blockA = 0,int blockB = 0,
-                               HalfBalance balance = {0.0f,0.0f})
+                               HalfBalance balance = {0.0f,0.0f}, int diagonalPlane = 0)
     {
         if constexpr (sizeof(ROT_T) == sizeof(half)) {
             return RunHalf(gram, rotations, flags, job, d, sweeps, tol, crossOnly,
                            requireIdentity, rotationSlot, rotationSlots);
         } else {
-            if (!prepared_ || preparedCrossOnly_ != crossOnly) Prepare(d, crossOnly, false);
+            if (!(crossOnly ? crossReady_ : fullReady_)) Prepare(d, crossOnly, false);
             SetFlag<HardEvent::V_MTE2>(v2m2_); WaitFlag<HardEvent::V_MTE2>(v2m2_);
-            DataCopy(g_, gram[static_cast<int64_t>(job) * d * d], d * d);
+            LoadPairGram(g_,gram,job,d,diagonalPlane,blockA,blockB);
             SetFlag<HardEvent::MTE2_V>(m2v_); WaitFlag<HardEvent::MTE2_V>(m2v_);
             if (balance.Enabled()) balance.RestoreGram(g_, d);
             bool skip = crossOnly && !CrossActive(d, tol, refinement);
 #ifdef __DAV_C220_VEC__
             if (!crossOnly && refinement)
-                skip = !refinement->DiagonalActive(job,blockA,blockB,tol,g_);
+                skip = !refinement->DiagonalActive(job,blockA,blockB,tol,g_,aIdx_,bIdx_);
             if (!skip && crossOnly && refinement && crossCount_<=kGramCandidateLimit &&
-                refinement->RunLoaded(job,blockA,blockB,g_,tmp_,r_)) {
+                refinement->RunLoaded(job,blockA,blockB,g_,tmp_,r_,rNext_.ReinterpretCast<uint8_t>())) {
                 SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
                 skip = !CrossActive(d,tol);
             }
 #endif
             if (skip && !requireIdentity) return false;
+            if (SVD_REUSE_GRAM_DIAGONAL && diagonalPlane && !skip) MirrorPairGram(g_,r_,tmp_,d);
             Duplicate(r_, 1.0f, d * d);
             Select(r_, identityMask_, r_, 0.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE, d * d);
             bool initialActive = false;
             const int32_t pairs = d / 2;
             for (int32_t sweep = 0; sweep < sweeps && !skip; ++sweep) {
                 Duplicate(params_[960], 0.0f, pairs);
+#if SVD_SKIP_EMPTY_CROSS_RUNS
+                // Only across blocks, where the bottom rows form a cycle.
+                bool sparse = crossOnly && sweeps==1 && crossCount_<=4;
+#endif
                 for (int32_t round = 0; round < (crossOnly ? d / 2 : d - 1); ++round) {
+#if SVD_SKIP_EMPTY_CROSS_RUNS
+                    if (sparse && pairs-round>=3) {
+                        // An active pivot can create new correlations. Never
+                        // reuse its incoming mask to decide on later pivots.
+                        if (round) CrossActive(d,tol,nullptr,true);
+                        sparse=crossCount_<=4;
+                        if (sparse) {
+                            const int delta=FirstActive(pairs,pairs-round);
+                            if (delta) {
+                                ShiftRows(r_,d,delta);
+                                round+=delta;
+                                if (round==pairs) break;
+                                ShiftGram(d,delta);
+                            }
+                        }
+                    }
+#endif
                     const bool checkActive = CheckRoundActivity(crossOnly, sweep, crossCount_, d / 2);
                     if (Angles(d, tol, checkActive)) {
                         if (crossOnly) {
@@ -113,7 +139,7 @@ public:
                             PermuteCrossRows(r_, d);
                             if (round + 1 == pairs && sweep + 1 == sweeps) continue;
                             PermuteCrossRows(g_, d);
-                            Gather(tmp_, g_, permuteIdx_, 0, d*d/2);
+                            Gather(tmp_, g_, crossIdx_, 0, d*d/2);
                             Copy(g_[d/2], tmp_, static_cast<uint64_t>(d/2), d,
                                  {1,1,static_cast<uint8_t>(d/8),static_cast<uint8_t>(d/16)});
                             continue;
@@ -156,7 +182,7 @@ private:
                                    int32_t sweeps, float tol, bool crossOnly, bool requireIdentity,
                                    int32_t rotationSlot, int32_t rotationSlots)
     {
-        if (!prepared_ || preparedCrossOnly_ != crossOnly) Prepare(d, crossOnly, true);
+        if (!identityMaskPrepared_) Prepare(d, false, true);
         SetFlag<HardEvent::V_MTE2>(v2m2_); WaitFlag<HardEvent::V_MTE2>(v2m2_);
         DataCopy(g_, gram[static_cast<int64_t>(job) * d * d], d * d);
         SetFlag<HardEvent::MTE2_V>(m2v_); WaitFlag<HardEvent::MTE2_V>(m2v_);
@@ -289,7 +315,8 @@ private:
         return true;
     }
 
-    __aicore__ inline bool CrossActive(int32_t d, float tol,SparseGramRefinement* refinement = nullptr)
+    __aicore__ inline bool CrossActive(int32_t d, float tol,SparseGramRefinement* refinement = nullptr,
+                                      bool preserveRotation = false)
     {
         const int32_t n = d / 2;
         Gather(params_, g_, aIdx_, 0, n);
@@ -299,12 +326,17 @@ private:
             {1, 1, 1, static_cast<uint8_t>(n / 8), 0, static_cast<uint8_t>(d / 8)});
         Abs(tmp_, tmp_, n * n); Sqrt(tmp_, tmp_, n * n);
         Muls(tmp_, tmp_, tol, n * n); Adds(tmp_, tmp_, 1e-30f, n * n);
-        Abs(r_, g_[n], static_cast<uint64_t>(n), n,
+        auto absolute = preserveRotation ? trans_ : r_;
+        Abs(absolute, g_[n], static_cast<uint64_t>(n), n,
             {1, 1, static_cast<uint8_t>(n / 8), static_cast<uint8_t>(d / 8)});
-        auto residual = refinement ? trans_ : r_;
-        Sub(residual, r_, tmp_, n * n);
+        auto residual = refinement || preserveRotation ? trans_ : r_;
         auto mask = rNext_.ReinterpretCast<uint8_t>();
-        CompareScalar(mask, residual, 0.0f, CMPMODE::GT, n*n);
+        if (preserveRotation) {
+            Compare(mask,absolute,tmp_,CMPMODE::GT,n*n);
+        } else {
+            Sub(residual, absolute, tmp_, n * n);
+            CompareScalar(mask, residual, 0.0f, CMPMODE::GT, n*n);
+        }
         Duplicate(residual, 1.0f, n*n);
         Select(residual, mask, residual, 0.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE, n*n);
         ReduceSum(params_[128], residual, tmp2_, n*n);
@@ -318,7 +350,8 @@ private:
         SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
         auto sequence = tmp_, next = tmp_[128];
         rotation_prepare::Templates(sequence, next, tmp2_, activeMask_, d, crossOnly);
-        rotation_prepare::Pivots(aIdx_, bIdx_, cIdx_, sequence, tmp2_, d);
+        if (!identityMaskPrepared_)
+            rotation_prepare::Pivots(aIdx_, bIdx_, cIdx_, sequence, tmp2_, d);
         const int32_t pairs = d / 2;
         if (halfMode) {
             Muls(tmp2_, sequence, static_cast<float>((d + 1) * 2), pairs);
@@ -328,20 +361,33 @@ private:
             Adds(tmp2_, tmp2_, static_cast<float>(-pairs * d * 2), pairs);
             rotation_prepare::Indices(cIdxH_, tmp2_, pairs);
         }
-        const float elemBytes = halfMode ? 2.0f : 4.0f;
-        rotation_prepare::Grids(r_, g_, sequence, tmp2_, d);
         if (NeedsIdentityMaskPreparation(identityMaskPrepared_)) {
+            rotation_prepare::Grids(r_, g_, sequence, tmp2_, d);
             Compare(identityMask_, g_, r_, CMPMODE::EQ, d * d);
             identityMaskPrepared_ = true;
         }
-        rotation_prepare::Grids(r_, g_, next, tmp2_, d);
+        // Half rows are permuted directly by TransposeHalfMatrix.
+        if (halfMode) return;
+        constexpr float elemBytes = 4.0f;
         if (crossOnly) {
-            const float crossStep = halfMode ? 4.0f : 8.0f;
+            constexpr float crossStep = 8.0f;
             Muls(g_, next[d/2], elemBytes, d/2);
             for (int32_t count = d/2; count < d*d/2; count *= 2)
                 Adds(g_[count], g_, static_cast<float>(count) * crossStep, count);
-            rotation_prepare::Indices(permuteIdx_, g_, d*d/2);
+            rotation_prepare::Indices(crossIdx_, g_, d*d/2);
+#if SVD_SKIP_EMPTY_CROSS_RUNS
+            {
+                // Duplicate each bottom half-row into a temporary row. A
+                // single unaligned Gather window effects any cyclic shift.
+                Muls(g_, sequence, 4.0f, d/2);
+                for (int count=d/2; count<d*d/2; count*=2)
+                    Adds(g_[count],g_,static_cast<float>(count)*8.0f,count);
+                rotation_prepare::Indices(shiftIdx_,g_,d*d/2);
+            }
+#endif
+            crossReady_ = true;
         } else {
+            rotation_prepare::Grids(r_, g_, next, tmp2_, d);
             // permuteIdx[i,j] = (next[i]*d + next[j])*sizeof(element).
             Muls(r_, r_, static_cast<float>(d)*elemBytes, d*d);
             Muls(g_, g_, elemBytes, d*d);
@@ -351,8 +397,8 @@ private:
             Muls(g_, g_, elemBytes, d * d);
             Add(trans_, r_, g_, d * d);
             rotation_prepare::Indices(nextRowIdx_, trans_, d * d);
+            fullReady_ = true;
         }
-        prepared_ = true; preparedCrossOnly_ = crossOnly;
     }
 
     __aicore__ inline bool Angles(int32_t d, float tol, bool checkActive)
@@ -427,12 +473,50 @@ private:
         Sub(crossOnly ? g_ : tmp_, tmp_, tmp2_[d/2], n, d, mat);
         Add(tmp_[d/2], tmp_[d/2], tmp2_, n, d, mat);
         if (crossOnly) {
-            Gather(tmp2_, tmp_, permuteIdx_, 0, d*d/2);
+            Gather(tmp2_, tmp_, crossIdx_, 0, d*d/2);
             Copy(g_[d/2], tmp2_, n, d, {1,1,stride,static_cast<uint8_t>(d/16)});
         } else {
             Gather(g_, tmp_, permuteIdx_, 0, d*d);
         }
     }
+#if SVD_SKIP_EMPTY_CROSS_RUNS
+    __aicore__ inline int FirstActive(int n,int remaining) {
+        // CrossActive has completed V_S. Its compact comparison bitmap lives
+        // in the otherwise idle dense-sweep destination until the next test.
+        auto mask=rNext_.ReinterpretCast<uint64_t>();
+        int delta=remaining;
+        for(int i=0;i<n*n/64 && delta!=0;++i) {
+            uint64_t word=mask.GetValue(i);
+            while(word) {
+                int bit=63-ScalarCountLeadingZero(word);
+                word^=uint64_t(1)<<bit;
+                int pos=i*64+bit;
+                int shift=(pos%n+n-pos/n)&(n-1);
+                if(shift<delta) delta=shift;
+            }
+        }
+        SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
+        return delta;
+    }
+    __aicore__ inline void ShiftRows(LocalTensor<float> x,int d,int delta) {
+        const int n=d/2;
+        if (delta==n) return;
+        const uint8_t stride=d/8;
+        auto bottom=x[n*d];
+        Copy(tmp_,bottom,uint64_t(d),n,{1,1,stride,stride});
+        Copy(bottom,tmp_[delta*d],uint64_t(d),n-delta,{1,1,stride,stride});
+        Copy(bottom[(n-delta)*d],tmp_,uint64_t(d),delta,{1,1,stride,stride});
+    }
+    __aicore__ inline void ShiftGram(int d,int delta) {
+        const int n=d/2;
+        const uint8_t stride=d/8;
+        ShiftRows(g_,d,delta);
+        Copy(trans_,g_[n],uint64_t(n),d,{1,1,stride,stride});
+        Copy(trans_[n],g_[n],uint64_t(n),d,{1,1,stride,stride});
+        Gather(tmp2_,trans_,shiftIdx_,delta*4,d*n);
+        Copy(g_[n],tmp2_,uint64_t(n),d,{1,1,stride,static_cast<uint8_t>(n/8)});
+    }
+#endif
     __aicore__ inline void PermuteCrossRows(LocalTensor<float> matrix, int d)
     {
         const int half=d*d/2;
@@ -444,10 +528,10 @@ private:
     int crossCount_ = 0;
     TBuf<TPosition::VECCALC> buf_;
     LocalTensor<float> g_, r_, trans_, rNext_, tmp_, tmp2_, cos_, sin_, broadcast_, params_;
-    LocalTensor<uint32_t> permuteIdx_, nextRowIdx_, aIdx_, bIdx_, cIdx_, aIdxH_, bIdxH_, cIdxH_;
+    LocalTensor<uint32_t> permuteIdx_, nextRowIdx_, crossIdx_, shiftIdx_, aIdx_, bIdx_, cIdx_, aIdxH_, bIdxH_, cIdxH_;
     LocalTensor<uint8_t> identityMask_, activeMask_, signMask_;
     int32_t m2v_, v2m2_, v2s_, s2v_, v2m3_, m3v_;
-    bool prepared_, preparedCrossOnly_, identityMaskPrepared_;
+    bool fullReady_, crossReady_, identityMaskPrepared_;
 };
 
 // Only one Init branch allocates UB in this kernel invocation.
@@ -467,12 +551,12 @@ public:
                                int32_t sweeps, float tol, bool crossOnly, bool requireIdentity = true,
                                int32_t rotationSlot = 0, int32_t rotationSlots = 1,
                                SparseGramRefinement* refinement = nullptr,int blockA = 0,int blockB = 0,
-                               HalfBalance balance = {0.0f,0.0f})
+                               HalfBalance balance = {0.0f,0.0f}, int diagonalPlane = 0)
     {
         if (large_) return largeSolver_.Run(gram, rotations, flags, job, sweeps, tol, crossOnly,
-                                             requireIdentity, rotationSlot, rotationSlots,refinement,blockA,blockB,balance);
+                                             requireIdentity, rotationSlot, rotationSlots,refinement,blockA,blockB,balance,diagonalPlane);
         return smallSolver_.Run(gram, rotations, flags, job, d, sweeps, tol, crossOnly,
-                                 requireIdentity, rotationSlot, rotationSlots,refinement,blockA,blockB,balance);
+                                 requireIdentity, rotationSlot, rotationSlots,refinement,blockA,blockB,balance,diagonalPlane);
     }
 private:
     BlockRotationSmall smallSolver_;

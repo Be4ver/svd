@@ -1,16 +1,19 @@
 // QR-only extraction from qdwh_sdc_fused_jacobi, 2026-11-25.
 #pragma once
+#if SVD_STREAM_WY
+#include "replay.hpp"
+#endif
 namespace AscendC {
 class BatchQrCube {
 public:
     __aicore__ inline void Init(GM_ADDR a, GM_ADDR t, GM_ADDR w, GM_ADDR y, GM_ADDR q,
-                               int rows, int cols, int count, bool wantQ) {
+                               int rows, int cols, int count, bool wantQ, bool thin=false) {
         A.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(a));
         Tmat.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(t));
         W.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(w) + kQdwhWVecTotal + kQdwhWGap);
         Y.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(y));
         Q.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(q));
-        computeQ = wantQ; batch = count; max_M = rows; max_N = cols; maxK = cols;
+        computeQ = wantQ; thinQ = thin; batch = count; max_M = rows; max_N = cols; maxK = cols;
         panelYSize = 64 * rows * count;
         for (int b=0; b<count; ++b) {
             m[b]=rows; n[b]=cols; size[b]=b ? rows*cols : 0;
@@ -18,6 +21,89 @@ public:
         }
         opmm.Init(&pipe);
     }
+            __aicore__ inline int TyOffset(int b,int flag) const {
+                return yOff[b]+(thinQ ? max_M*max_N + flag*panelYSize : 2*panelYSize);
+            }
+
+#if SVD_STREAM_WY
+            // Reverse replay of D=[I 0]. On entry to panel p the first
+            // 64 active rows are untouched identity rows. Denote Z=T*Y.
+            // These rows need only I + Z[:,:64]^T Y. All later rows
+            // have zeroes in the leading 64 columns, so their projection
+            // can start at column 64. Both jobs use disjoint D rows.
+            __aicore__ inline void ReplayThinQ() {
+                const int m=max_M,n=max_N;
+                for(int p=n-64;p>=0;p-=64) {
+                    const int tail=n-p-64, width=m-p;
+                    const int blocks=tail/64;
+                    const int workers=qr_replay::TailWorkers(tail,blockDim);
+                    auto dst=Q[p*m+p], y=Y[p*m], z=Y[(n+p)*m];
+                    if(blockIdx<workers) {
+                        // K is never split across AICs. Assign a contiguous
+                        // range of 8-row groups, split locally at 128 rows.
+                        const int lo=qr_replay::Boundary(blockIdx,tail,8,workers);
+                        const int hi=qr_replay::Boundary(blockIdx+1,tail,8,workers);
+                        opmm.SetMatrix(dst[64*m+64],z[64],W,64,m);
+                        for(int r=lo;r<hi;r+=128)
+                            opmm.ProjectLongK<64>(r*m,0,r*64,min(128,hi-r),width-64);
+                    } else {
+                        // One owner per 64-column run of the leading block.
+                        // Keep the transposed left tile exactly 64x64.
+                        const int id=blockIdx-workers,owners=blockDim-workers;
+                        const int lo=qr_replay::Boundary(id,width,64,owners);
+                        const int hi=qr_replay::Boundary(id+1,width,64,owners);
+                        opmm.SetMatrixLdM(z,y,dst,m,m,64,m,m);
+                        if(lo<hi) opmm.Process(0,lo,lo,64,hi-lo,64,-1,false,lo==0,true);
+                    }
+                    CrossCoreSetFlag<0x0,PIPE_FIX>(0x3);
+                    CrossCoreWaitFlag(0x3);
+                    if(tail) {
+                        opmm.SetMatrix(W,y,dst[64*m],m,64);
+                        const int stripe=qr_replay::Stripe(blocks,width,blockDim);
+                        const int nb=(width+stripe-1)/stripe;
+                        for(int tile=blockIdx;tile<blocks*nb;tile+=blockDim) {
+                            const int r=tile/nb*64,c=tile%nb*stripe;
+                            opmm.Process(r*64,c,r*m+c,64,min(stripe,width-c),64,-1,false,true);
+                        }
+                        // Every later D row is now complete. All AICs join
+                        // before the next iteration can reuse W or read D.
+                        CrossCoreSetFlag<0x0,PIPE_FIX>(0x3);
+                        CrossCoreWaitFlag(0x3);
+                    }
+                }
+            }
+#else
+            // D=[I 0]. For H=I+Y^T Z, reverse propagation D <- D H^T
+            // computes the first np rows of Q^T. Y,Z have a row pitch of mp.
+            // The leading 64 active rows are still identity rows, so their
+            // projection has inner dimension 64 even for very tall matrices.
+            __aicore__ inline void ReplayThinQ() {
+                const int m=max_M,n=max_N;
+                for(int p=n-64;p>=0;p-=64) {
+                    const int active=n-p,width=m-p;
+                    const int band=active<=320?16:(active<=640?32:64);
+                    const int bands=active/band;
+                    opmm.SetMatrix(Q[p*m+p],Y[(n+p)*m],W,64,m);
+                    for(int t=blockIdx;t<bands;t+=blockDim) {
+                        const int r=t*band;
+                        opmm.ProjectLongK<64>(r*m,0,r*64,band,r<64?64:width);
+                    }
+                    // Every AIC publishes its own complete rows of W.
+                    CrossCoreSetFlag<0x0,PIPE_FIX>(0x3);
+                    CrossCoreWaitFlag(0x3);
+                    opmm.SetMatrix(W,Y[p*m],Q[p*m+p],m,64);
+                    const int nb=(width+255)/256;
+                    for(int tile=blockIdx;tile<(active/64)*nb;tile+=blockDim) {
+                        const int r=tile/nb*64,c=tile%nb*256;
+                        opmm.Process(r*64,c,r*m+c,64,min(256,width-c),64,-1,false,true);
+                    }
+                    // All 20 AICs finish reading W and updating D before the
+                    // next projection. AIVs wait at the QR phase boundary.
+                    CrossCoreSetFlag<0x0,PIPE_FIX>(0x3);
+                    CrossCoreWaitFlag(0x3);
+                }
+            }
+#endif
             // Physical row-major update: C += (C*Y^T)*(T*Y).
             // Cache is beyond both AIV Y slots and has the same row strides.
             template<bool implicitIdentity = false, int panel = 64>
@@ -32,7 +118,7 @@ public:
                     const int first=(blockIdx-tileBase%blockDim+blockDim)%blockDim;
                     opmm.SetMatrix(Tmat[pflag*128*128+b*256*128],
                                    Y[pflag*panelYSize+yOff[b]],
-                                   Y[2*panelYSize+yOff[b]],rows,panel);
+                                   Y[TyOffset(b,pflag)],rows,panel);
                     for(int t=first;t<nt;t+=blockDim) {
                         const int rc=t*128, rr=min(128,curM-rc);
                         opmm.Process(0,rc,rc,panel,rr,panel,-1,false,false);
@@ -85,7 +171,7 @@ public:
                             const int rows=m[b],curM=rows-qpoff;
                             const int rem=max(0,n[b]-offset);
                             const int near=(rem%128)?panel:min(128,rem);
-                            const int cols=kind==0?rem-near:(computeQ ? rows : 0);
+                            const int cols=kind==0?rem-near:(computeQ && !thinQ ? rows : 0);
                             if(cols<=0) continue;
                             // Merge adjacent A-tail stripes under one owner, as
                             // for Q, to use up to 128 output rows per GEMM.
@@ -115,7 +201,7 @@ public:
                                         opmm.Process(kc,kc,0,bn,panel,min(128,projectionM-kc),-1,true,true);
                                     }
                                 } else {
-                                    opmm.SetMatrix(W[wbase+c0*panel],Y[2*panelYSize+yOff[b]],
+                                    opmm.SetMatrix(W[wbase+c0*panel],Y[TyOffset(b,pflag)],
                                                    C[c0*rows],rows,panel);
                                     const int activeM=implicitIdentity
                                         ? (kind==0 ? rows-n[b] : QdwhPanelActiveSpan(rows, n[b], qpoff, panel))
@@ -174,6 +260,7 @@ public:
 
                 for(; offset < maxK; offset += vector_blockdim) {
                     CrossCoreWaitFlag(qrFlag);
+                    if(thinQ) yOff[0]=(offset-panel-flag*panel)*max_M;
                     // Near projection and TY have independent outputs. The
                     // completion barrier inside BuildQrTy publishes both.
                     UpdateNearProjection<implicitIdentity, panel>(offset,flag);
@@ -226,7 +313,7 @@ public:
 
                             // 计算 W = Y^T * C：每个核可能横跨多个 batch，切换 batch 时重设矩阵
                             opmm.SetMatrix(W[batchIdx * WStride],
-                                        Y[2 * panelYSize + yOff[batchIdx]],
+                                        Y[TyOffset(batchIdx,flag)],
                                         A[Cstart], M, vector_blockdim);
                             int my_blockM = min(localNum * 64, MtoCompute - 64 * localStart);
                             if constexpr (implicitIdentity) {
@@ -262,7 +349,9 @@ public:
                 // The final panel has no A tail. Its Y/T are needed on Cube
                 // only when accumulating the full QR orthogonal factor.
                 if (!computeQ) return;
+                if(thinQ) yOff[0]=(maxK-panel-flag*panel)*max_M;
                 BuildQrTy<implicitIdentity, panel>(maxK-vector_blockdim,((maxK/vector_blockdim)-1)&1);
+                if(thinQ) { ReplayThinQ(); return; }
 
                 // ------------------------------------------------------------------
                 // Q 的最后一个 panel：主循环 offset<maxK 只到 p=maxK/64-2，
@@ -289,6 +378,6 @@ private:
     int batch, max_M, max_N, maxK, panelYSize;
     int blockDim=GetBlockNum(), blockIdx=GetBlockIdx();
     int m[kSdcGroupMax],n[kSdcGroupMax],size[kSdcGroupMax],yOff[kSdcGroupMax],qOff[kSdcGroupMax];
-    bool computeQ=false;
+    bool computeQ=false, thinQ=false;
 };
 }

@@ -234,11 +234,11 @@ __aicore__ inline void MpVlowZeroFactors(
     if(computeU) left.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(outputU));
     int owned=0;
     // The zero matrix has no preferred singular vectors.  Return a valid thin
-    // SVD by completing the zeroed outputs with the first n identity columns.
-    for(int i=lane;i<n;i+=lanes) {
-        const int64_t diagonal=static_cast<int64_t>(i)*n+i;
-        if (vt) right.SetValue(diagonal,1.0f);
-        if(computeU) left.SetValue(diagonal,1.0f);
+    // SVD using the actual row strides of thin U and V^T.
+    const int rank=m<n?m:n;
+    for(int i=lane;i<rank;i+=lanes) {
+        if (vt) right.SetValue(static_cast<int64_t>(i)*n+i,1.0f);
+        if(computeU) left.SetValue(static_cast<int64_t>(i)*rank+i,1.0f);
         ++owned;
     }
     DataSyncBarrier<MemDsbT::DDR>();
@@ -345,7 +345,7 @@ __aicore__ inline void MpVlowApplyUColumnNorms(
 
 __aicore__ inline void MpVlowScaleVtRows(
     GM_ADDR sigma,GM_ADDR inputVt,GM_ADDR outputSigmaVt,
-    GM_ADDR completion,int n)
+    GM_ADDR completion,int m,int n)
 {
 #ifdef __DAV_C220_VEC__
     const int lane=GetBlockIdx(),lanes=GetBlockNum();
@@ -360,7 +360,7 @@ __aicore__ inline void MpVlowScaleVtRows(
     const int m3v=pipe.FetchEventID(HardEvent::MTE3_V);
     const int m3m2=pipe.FetchEventID(HardEvent::MTE3_MTE2);
     int count=0;
-    for(int r=lane;r<n;r+=lanes) {
+    for(int r=lane;r<m;r+=lanes) {
         const int64_t offset=static_cast<int64_t>(r)*n;
         const DataCopyExtParams cp{1,static_cast<uint32_t>(n*4),0,0,0};
         SetFlag<HardEvent::MTE3_MTE2>(m3m2); WaitFlag<HardEvent::MTE3_MTE2>(m3m2);
@@ -377,6 +377,171 @@ __aicore__ inline void MpVlowScaleVtRows(
 #endif
 }
 
+// The last eight normalized singular values are independent after Jacobi.
+// Task i<8 owns W^T[56+i]. Earlier rows never depend on later W rows.
+__aicore__ inline int RefineRightRow(GM_ADDR triangle,GM_ADDR wt,GM_ADDR jt,
+                                     GM_ADDR sigma,GM_ADDR microDone,int lane) {
+#ifdef __DAV_C220_VEC__
+    constexpr int n=64, nn=n*n;
+    const int row=n-8+lane;
+    GlobalTensor<float> matrix,rows,basis,norms;
+    GlobalTensor<int32_t> record;
+    matrix.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(triangle));
+    rows.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(wt));
+    basis.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(jt));
+    norms.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(sigma));
+    record.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(microDone));
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> buf;
+    pipe.InitBuffer(buf,20*1024);
+    auto r=buf.Get<float>(),both=r[nn],trial=both[n],j=trial[n];
+    auto prod=j[n],partial=prod[2*n],sums=partial[16],values=sums[8];
+    auto state=values[n].ReinterpretCast<int32_t>();
+    static_assert(nn+6*n+16+8+8<=20*256);
+    const int m2s=pipe.FetchEventID(HardEvent::MTE2_S);
+    const int m2v=pipe.FetchEventID(HardEvent::MTE2_V);
+    const int v2s=pipe.FetchEventID(HardEvent::V_S);
+    const int s2v=pipe.FetchEventID(HardEvent::S_V);
+    DataCopy(values,norms,n);
+    DataCopy(state,record,8);
+    SetFlag<HardEvent::MTE2_S>(m2s); WaitFlag<HardEvent::MTE2_S>(m2s);
+    const float top=values.GetValue(0),s=values.GetValue(row);
+    if(state.GetValue(3)!=1 || !(s>0.f && 1024.f*s<top)) return 0;
+    DataCopy(r,matrix,nn);
+    DataCopy(both,rows[row*n],n);
+    DataCopy(j,basis[row*n],n);
+    SetFlag<HardEvent::MTE2_S>(m2s); WaitFlag<HardEvent::MTE2_S>(m2s);
+    SetFlag<HardEvent::MTE2_V>(m2v); WaitFlag<HardEvent::MTE2_V>(m2v);
+    Copy(trial,both,uint64_t(n),1,{1,1,8,8});
+    float before=0.f,after=0.f,change=0.f;
+    for(int i=n-1;i>=0;--i) {
+        // Use the same grouping as MicroJacobi<64>::RowSums. This
+        // correction may touch coordinate i only after all larger ones.
+        Mul(prod,both,r[i*n],uint64_t(n),2,{1,1,1,8,8,0});
+        BlockReduceSum(partial,prod,2,64,1,1,8);
+        BlockReduceSum(sums,partial,1,16,1,1,8);
+        SetFlag<HardEvent::V_S>(v2s); WaitFlag<HardEvent::V_S>(v2s);
+        const float d=r.GetValue(i*n+i);
+        const float mag=d<0.f?-d:d;
+        const float target=s*j.GetValue(i);
+        const float base=target-sums.GetValue(0);
+        float err=target-sums.GetValue(1);
+        if(mag>32.f*s && mag>1e-25f) {
+            const float old=trial.GetValue(i);
+            const float next=old+err/d,delta=next-old;
+            if(!(delta>=-1e-5f && delta<=1e-5f)) return 0;
+            change+=delta*delta;
+            if(!(change<1e-10f)) return 0;
+            trial.SetValue(i,next);
+            err-=d*delta;
+        }
+        before+=base*base;
+        after+=err*err;
+        SetFlag<HardEvent::S_V>(s2v); WaitFlag<HardEvent::S_V>(s2v);
+    }
+    if(after<0.25f*before) {
+        const int s2m3=pipe.FetchEventID(HardEvent::S_MTE3);
+        const int v2m3=pipe.FetchEventID(HardEvent::V_MTE3);
+        SetFlag<HardEvent::S_MTE3>(s2m3); WaitFlag<HardEvent::S_MTE3>(s2m3);
+        SetFlag<HardEvent::V_MTE3>(v2m3); WaitFlag<HardEvent::V_MTE3>(v2m3);
+        DataCopy(rows[row*n],trial,n);
+        const int m3m2=pipe.FetchEventID(HardEvent::MTE3_MTE2);
+        SetFlag<HardEvent::MTE3_MTE2>(m3m2); WaitFlag<HardEvent::MTE3_MTE2>(m3m2);
+        const int m3s=pipe.FetchEventID(HardEvent::MTE3_S);
+        SetFlag<HardEvent::MTE3_S>(m3s); WaitFlag<HardEvent::MTE3_S>(m3s);
+        return 1;
+    }
+#endif
+    return 0;
+}
+
+__aicore__ inline void RestoreMicroScale(GM_ADDR sigma,GM_ADDR output,float scale) {
+#ifdef __DAV_C220_VEC__
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> buf;
+    pipe.InitBuffer(buf,64*4);
+    auto values=buf.Get<float>();
+    GlobalTensor<float> norms;
+    norms.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(sigma));
+    const int m2v=pipe.FetchEventID(HardEvent::MTE2_V);
+    const int v2m3=pipe.FetchEventID(HardEvent::V_MTE3);
+    DataCopy(values,norms,64);
+    SetFlag<HardEvent::MTE2_V>(m2v); WaitFlag<HardEvent::MTE2_V>(m2v);
+    Muls(values,values,scale,64);
+    SetFlag<HardEvent::V_MTE3>(v2m3); WaitFlag<HardEvent::V_MTE3>(v2m3);
+    GlobalTensor<float> dest;
+    dest.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(output));
+    DataCopy(dest,values,64);
+    const int m3s=pipe.FetchEventID(HardEvent::MTE3_S);
+    SetFlag<HardEvent::MTE3_S>(m3s); WaitFlag<HardEvent::MTE3_S>(m3s);
+#endif
+}
+
+// The final right product after polishing is X * Y^T, with X and Y both
+// row-orthogonal. Rounding a 64-term dot in one pass can lose the entire
+// correction in the weakest directions. Split 2048*x into an integer and
+// a residual in [-1/2,1/2]. The integer row norm is <= 2048*||x|| + 4,
+// so the dominant dot, even summed in absolute value, fits in 24 bits
+// for the near-unit rows of both factors. Round the three small terms
+// separately, combine them, and add the integer dot only once.
+__aicore__ inline void MpVlowRight64(
+    GM_ADDR x,GM_ADDR y,GM_ADDR output,GM_ADDR completion)
+{
+#ifdef __DAV_C220_VEC__
+    constexpr int n=64, nn=n*n, panel=nn+2*n;
+    const int lane=GetBlockIdx();
+    // 24 lanes own two consecutive rows, the other 16 own one.
+    const int rows=lane<24?2:1;
+    const int first=lane+(lane<24?lane:24);
+    GlobalTensor<float> left,right,dst;
+    left.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(x));
+    right.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(y));
+    dst.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(output));
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> storage;
+    pipe.InitBuffer(storage,112*1024);
+    auto lo=storage.Get<float>(), hi=lo[panel], prod=hi[panel];
+    auto partial=prod[4*nn], sums=partial[4*nn/8], result=sums[4*n];
+    static_assert(2*panel+4*nn+4*nn/8+6*n<=112*256);
+    // Integer conversion scratch dies when both split planes are ready.
+    auto nearest=prod.ReinterpretCast<int32_t>();
+    const int m2v=pipe.FetchEventID(HardEvent::MTE2_V);
+    const int v2m3=pipe.FetchEventID(HardEvent::V_MTE3);
+    const int m3s=pipe.FetchEventID(HardEvent::MTE3_S);
+    DataCopy(lo,right,nn);
+    DataCopy(lo[nn],left[first*n],rows*n);
+    SetFlag<HardEvent::MTE2_V>(m2v); WaitFlag<HardEvent::MTE2_V>(m2v);
+    const int count=nn+rows*n;
+    Muls(lo,lo,2048.f,count);
+    Cast(nearest,lo,RoundMode::CAST_RINT,count);
+    Cast(hi,nearest,RoundMode::CAST_NONE,count);
+    Sub(lo,lo,hi,count);
+    const BinaryRepeatParams dot{1,1,1,8,0,8};
+    for(int i=0;i<rows;++i) {
+        const int pos=nn+i*n;
+        Mul(prod,hi[pos],hi,uint64_t(n),n,dot);
+        Mul(prod[nn],hi[pos],lo,uint64_t(n),n,dot);
+        Mul(prod[2*nn],lo[pos],hi,uint64_t(n),n,dot);
+        Mul(prod[3*nn],lo[pos],lo,uint64_t(n),n,dot);
+        BlockReduceSum(partial,prod,128,64,1,1,8);
+        BlockReduceSum(partial[2*nn/8],prod[2*nn],128,64,1,1,8);
+        BlockReduceSum(sums,partial,32,64,1,1,8);
+        Add(sums[n],sums[n],sums[2*n],n);
+        Add(sums[n],sums[n],sums[3*n],n);
+        Add(sums,sums,sums[n],n);
+        Muls(result[i*n],sums,0x1p-22f,n);
+    }
+    SetFlag<HardEvent::V_MTE3>(v2m3); WaitFlag<HardEvent::V_MTE3>(v2m3);
+    DataCopy(dst[first*n],result,rows*n);
+    SetFlag<HardEvent::MTE3_S>(m3s); WaitFlag<HardEvent::MTE3_S>(m3s);
+    PublishMpVlowLane(completion,lane,0x564c5236,rows);
+#endif
+}
+
+#if SVD_TILED_SQUARE
+#include "square_tile_vector.hpp"
+#endif
+
 // CANN 8.2.RC1 exports one Ascend C entry per library. Keep the small phase
 // implementations inlined behind one mode-dispatched AIV entry point.
 extern "C" __global__ __aicore__ void mp_vlow(
@@ -387,6 +552,12 @@ extern "C" __global__ __aicore__ void mp_vlow(
     GM_ADDR inverseNorms,int mode,int m,int n,int np,int64_t count,float scale)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+#if SVD_TILED_SQUARE
+    if(mode>=13 && mode<=15) {
+        MpSquareTile(input,output,completion,mode,m,n,np);
+        return;
+    }
+#endif
     if(mode==0) MpVlowRowNorms(a1,rowNorms,completion,m,n,np);
     else if(mode==1) MpVlowSortOrder(rowNorms,sortWorkspace,rowOrder,
         inverseRowOrder,completion,m,n);
@@ -400,6 +571,26 @@ extern "C" __global__ __aicore__ void mp_vlow(
     else if(mode==7) MpVlowUColumnNorms(outputU,inverseNorms,completion,m,n);
     else if(mode==8) MpVlowApplyUColumnNorms(outputU,inverseNorms,
         completion,m,n);
-    else if(mode==9) MpVlowScaleVtRows(sigma,input,output,completion,n);
+    else if(mode==9) MpVlowScaleVtRows(sigma,input,output,completion,m,n);
     else if(mode==10) MpVlowZeroFactors(input,output,completion,m,n,count!=0);
+    else if(mode==11 && m==64 && n==64 && GetBlockNum()==40)
+        MpVlowRight64(a1,a2,output,completion);
+#ifdef __DAV_C220_VEC__
+    else if(mode==12 && m==64 && n==64 && GetBlockNum()==40) {
+        // Tall: rows 56..63 of W^T are the left operand of W^T V^T.
+        // Only lanes 32..39 read those rows, exactly one each. R and
+        // the product destination are disjoint. Wide: the entire W^T
+        // is used by every lane, so defer V W until the next stream task.
+        const int lane=GetBlockIdx();
+        const int i=count?lane-32:lane;
+        if(i>=0 && i<8) {
+            const int kept=RefineRightRow(input,a1,a1Sorted,sigma,a2Sorted,i);
+            PublishMpVlowLane(completion,i,0x564c5436,kept);
+        } else if(lane==8) {
+            RestoreMicroScale(sigma,output,scale);
+            PublishMpVlowLane(completion,lane,0x564c5436,64);
+        }
+        if(count) MpVlowRight64(a1,a2,bout,rowNorms);
+    }
+#endif
 }

@@ -1,0 +1,9 @@
+enabled,variant,cond_exp,cases,slots_peak_pct,slots_peak_improved,slots_peak_regressed,slots_chain_pct,slots_chain_improved,slots_chain_regressed,gram_peak_pct,gram_peak_improved,gram_peak_regressed,gram_chain_pct,gram_chain_improved,gram_chain_regressed,b_updates_peak_pct,b_updates_peak_improved,b_updates_peak_regressed,b_updates_chain_pct,b_updates_chain_improved,b_updates_chain_regressed,rounds_peak_pct,rounds_peak_improved,rounds_peak_regressed,rounds_chain_pct,rounds_chain_improved,rounds_chain_regressed,pivots_peak_pct,pivots_peak_improved,pivots_peak_regressed,pivots_chain_pct,pivots_chain_improved,pivots_chain_regressed
+False,anti,2,7,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0
+False,anti,8,7,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0
+False,p4d16,2,7,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0
+False,p4d16,8,7,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0,0.0,0,0
+True,anti,2,17,0.0,0,0,0.0,0,0,-1.5036,16,0,-0.8996,16,1,-5.9274,17,0,-12.0597,17,0,-8.6659,17,0,-8.1763,17,0,-10.0063,17,0,-4.871,14,3
+True,anti,8,17,0.0,0,0,0.0,0,0,-2.0503,17,0,-1.1865,15,2,-9.4022,17,0,0.3448,2,14,-9.6056,17,0,0.2928,0,17,-10.7703,17,0,-0.0261,10,7
+True,p4d16,2,17,0.0,0,0,0.0,0,0,-1.8477,15,2,-1.0703,15,1,-6.3968,17,0,-9.8294,17,0,-7.8293,17,0,-7.7041,17,0,-7.979,17,0,-5.3224,14,3
+True,p4d16,8,17,0.0,0,0,0.0,0,0,-3.2706,17,0,-1.6172,16,1,-6.1895,16,1,0.5035,4,12,-5.2876,16,1,0.33,0,17,-5.0162,17,0,0.0185,10,7

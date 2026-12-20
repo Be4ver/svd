@@ -165,7 +165,10 @@ def check_coverage():
 def check_enumeration():
     pilot=DATA/'order_pilot'
     snapshot=read(pilot/'source.json')
-    if sha(ROOT/snapshot['file'])!=snapshot['release_sha256']:
+    # The historical source is frozen separately from the experimental
+    # pairing in the development tree. Verify the original hash unchanged.
+    frozen=ROOT/'evidence/aspect/baseline/core_local_schedule.hpp'
+    if snapshot['file']!='src/core_local_schedule.hpp' or sha(frozen)!=snapshot['release_sha256']:
         raise ValueError('pair permutation source has changed')
     for name in ('mixed','standalone'):
         check_trials(pilot/name,snapshot['binaries']['jacobi_svd_main'])

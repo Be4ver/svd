@@ -22,42 +22,56 @@ def inputs(m, n, cancel):
     return a,left
 
 
-def expand(matrix, digits=7):
-    if digits not in (7,10):
-        raise ValueError('choose the INT8 (7) or FP32 (10) implementation')
+def expand(matrix, digits=7, large=False):
+    if digits not in (6,7,10):
+        raise ValueError('choose the INT8 (6 or 7) or FP32 (10) implementation')
     if not np.all(np.abs(matrix)<=2):
         raise ValueError('input exceeds the normalized domain')
-    scale,radix = (32,128) if digits==7 else (16,32)
+    scale,radix = {6:(32 if large else 64,256),7:(32,128),10:(16,32)}[digits]
     rem = matrix.astype(np.float32)*np.float32(scale)
     planes = []
     for i in range(digits):
         d = np.rint(rem)
         if not np.all(np.abs(d)<=(radix//2 if i else 2*scale)):
             raise ValueError('input exceeds the normalized domain')
-        planes.append(d.astype(np.int8 if digits==7 else np.float32))
+        planes.append(d.astype(np.int8) if digits==7 else d)
         rem = (rem-d)*np.float32(radix)
+    if digits==6:
+        # Use signed 16-bit arithmetic here as an independent check of
+        # the kernel's exact, floating-point min/max carry calculation.
+        out=np.stack(planes).astype(np.int16)
+        for j in range(5,0,-1):
+            c=(out[j]+128)//256
+            out[j-1]+=c
+            out[j]-=256*c
+        if not (np.min(out)>=-128 and np.max(out)<=127):
+            raise ArithmeticError('unrepresentable high digit')
+        return out.astype(np.int8)
     return np.stack(planes)
 
 
-def project(a, left, digits=7):
+def project(a, left, digits=7, large=False):
     """Form left.T @ a with exact integer dots followed by FP32 Horner steps."""
     m,n = a.shape
     k,r = left.shape
-    if m!=k or not 1<=m<=8192:
+    if m!=k or not 1<=m<=(8192 if digits==10 else 16384):
         raise ValueError('invalid reduction length')
     # FP64 is used only here as a portable exact integer accumulator. All
-    # intermediate dot sums are bounded by 7*8192*64**2, below even 2**31.
+    # intermediate INT8 dot sums are bounded by 6*16384*128**2, below 2**31.
     # The alternate FP32 formulation bounds absolute integer sums by 2**24.
-    x = expand(a,digits).reshape(-1,n).astype(np.float64)
-    q = expand(left,digits)[::-1].reshape(-1,r).astype(np.float64)
+    x = expand(a,digits,large).reshape(-1,n).astype(np.float64)
+    q = expand(left,digits,large)[::-1].reshape(-1,r).astype(np.float64)
     acc = np.zeros((r,n),dtype=np.float32)
     for t in range(digits):
         size = (t+1)*k
-        dot = (q[-size:].T@x[:size]).astype(np.int32)
+        exact = q[-size:].T@x[:size]
+        if not np.all((exact>=-2**31)&(exact<2**31)):
+            raise ArithmeticError('INT32 digit dot overflow')
+        dot = exact.astype(np.int32)
         if digits==10 and np.max(np.abs(dot))>2**24:
             raise ArithmeticError('inexact floating digit sum')
-        acc = acc*np.float32(128 if digits==7 else 32)+dot.astype(np.float32)
-    return np.ldexp(acc,-52 if digits==7 else -53)
+        acc = acc*np.float32({6:256,7:128,10:32}[digits])+dot.astype(np.float32)
+    return np.ldexp(acc,{6:-50 if large else -52,7:-52,10:-53}[digits])
 
 
 def errors(actual, ref):
@@ -91,9 +105,11 @@ def check(path,digits=7):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--probe',type=Path)
-    p.add_argument('--digits',type=int,choices=(7,10),default=7)
+    p.add_argument('--digits',type=int,choices=(6,7,10),default=7)
     args=p.parse_args()
     base=Path(__file__).resolve().parents[1]/'evidence'
     if args.digits==10:
         base=base/'float'
+    elif args.digits==6 and not args.probe:
+        p.error('--digits 6 requires --probe from a matching build')
     check(args.probe or base/'refresh_probe.csv',args.digits)

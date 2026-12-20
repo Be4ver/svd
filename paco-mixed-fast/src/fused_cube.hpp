@@ -38,17 +38,18 @@ public:
     __aicore__ inline void ReleaseOutputs()
     { SetFlag<HardEvent::FIX_S>(fixs_); WaitFlag<HardEvent::FIX_S>(fixs_); }
 
-    __aicore__ inline void GramJob(int job, int round, int scratch)
+    __aicore__ inline void GramJob(PairTask task, int scratch, int plane, bool cross)
     {
         AcquireInputs();
-        const int m = job / np_, pair = job % np_;
+        const int m = task.job / np_;
         auto b = b_[static_cast<int64_t>(m) * rp_ * cp_];
         auto g = g_[static_cast<int64_t>(scratch) * d_ * d_];
         mm_.SetMatrix(b, b, g, d_, cp_);
-        mm_.SetPairedGramRows(block_, PairBlock(pair, 0, round, nb_) * block_,
-                             PairBlock(pair, 1, round, nb_) * block_);
+        mm_.SetPairedGramRows(block_, task.a * block_, task.b * block_);
         if (gramL0c_) {
-            mm_.ProcessResidentPairedGram(d_, cp_);
+            // GlobalTensor g starts at the worker's private slot.
+            const int offset=plane ? plane-scratch*d_*d_ : 0;
+            mm_.ProcessResidentPairedGram(d_, cp_, offset, cross);
         } else {
             for (int k = 0; k < cp_; k += 128) {
                 const int nk = cp_ - k < 128 ? cp_ - k : 128;
@@ -67,29 +68,27 @@ public:
 
     __aicore__ inline bool ComputesQ() { return computeU_; }
 
-    __aicore__ inline void ApplyBJob(int job, int round, PairScratch scratch)
+    __aicore__ inline void ApplyBJob(PairTask task, PairScratch scratch)
     {
         AcquireInputs();
-        const int m = job / np_, pair = job % np_;
+        const int m = task.job / np_;
         auto b = b_[static_cast<int64_t>(m) * rp_ * cp_];
         const int slots=accumulateR_ ? 4 : computeU_ ? 2 : 1;
-        const int slot=accumulateR_ ? round & 3 : computeU_ ? scratch.phase & 1 : 0;
+        const int slot=accumulateR_ ? task.round & 3 : computeU_ ? scratch.phase & 1 : 0;
         auto r = r_[(static_cast<int64_t>(scratch.index) * slots + slot) * (balanceHalf_ ? 2 : 1) * d_ * d_];
         mm_.SetMatrix(r, b, b, cp_, d_);
         // A full paired column tile reaches L1 before either output block
         // is stored, so in-place B rotation never rereads overwritten rows.
-        mm_.SetPairedRows(block_, PairBlock(pair, 0, round, nb_) * block_,
-                          PairBlock(pair, 1, round, nb_) * block_);
+        mm_.SetPairedRows(block_, task.a * block_, task.b * block_);
         mm_.ProcessResidentPairedRotation(d_, cp_);
         ReleaseOutputs();
     }
 
-    __aicore__ inline void UpdateQJob(int job, int round, PairScratch scratch)
+    __aicore__ inline void UpdateQJob(PairTask task, PairScratch scratch)
     {
         AcquireInputs();
-        const int m = job / np_, pair = job % np_;
-        const int row0 = PairBlock(pair, 0, round, nb_) * block_;
-        const int row1 = PairBlock(pair, 1, round, nb_) * block_;
+        const int m = task.job / np_;
+        const int row0 = task.a * block_, row1 = task.b * block_;
         const int64_t rotation = static_cast<int64_t>(scratch.index) * 2 + (scratch.phase & 1);
         auto r = r_[(balanceHalf_ ? 2 * rotation + 1 : rotation) * d_ * d_];
         auto q = q_[static_cast<int64_t>(m) * rp_ * rp_];

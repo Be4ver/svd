@@ -4,7 +4,8 @@ using namespace AscendC;
 #include "batch_qr/gemm.hpp"
 __aicore__ inline void RectangularCubeStage(
     GM_ADDR packed,GM_ADDR qrA,GM_ADDR qrQ,GM_ADDR squareQ,GM_ADDR eye,
-    GM_ADDR work,GM_ADDR finalQ,int m,int n,int batch,int qstride,int stage,int computeU)
+    GM_ADDR work,GM_ADDR finalQ,int m,int n,int batch,int qstride,int stage,int computeU,
+    bool aligned=false)
 {
 #ifdef __DAV_C220_CUBE__
     GlobalTensor<float> p,h,z,q,e,w,fq;
@@ -22,9 +23,22 @@ __aicore__ inline void RectangularCubeStage(
         mm.BeginIdentityTranspose(e);
         for(int64_t job=cid;job<static_cast<int64_t>(batch)*nr*nc;job+=cores) {
             const int b=job/(nr*nc),t=job%(nr*nc),r=t/nc*128,c=t%nc*128;
+            // Every tile strictly below the diagonal consists entirely
+            // of entries that the AIVs zero after all FIX writes retire.
+            if(aligned && stage==1 && c<r) continue;
             const int64_t base=static_cast<int64_t>(b)*mp*np;
             mm.SetMatrixLd(e,(stage==0?p:h)[base],(stage==0?h:w)[stage==0?base:static_cast<int64_t>(b)*np*np],cols,128,128,stage==0?np:mp);
             mm.TransposeResidentIdentity(c*(stage==0?np:mp)+r,r*cols+c,min(128,rows-r),min(128,cols-c));
+        }
+        mm.EndIdentityTranspose();
+    } else if(stage==3) {
+        // p is either the old input pack or the final thin Q destination.
+        const int nr=(mp+127)/128,nc=(np+127)/128;
+        mm.BeginIdentityTranspose(e);
+        mm.SetMatrixLd(e,z,p,np,128,128,mp);
+        for(int job=cid;job<nr*nc;job+=cores) {
+            const int r=job/nc*128,c=job%nc*128;
+            mm.TransposeResidentIdentity(c*mp+r,r*np+c,min(128,mp-r),min(128,np-c));
         }
         mm.EndIdentityTranspose();
     } else if(m<n) {

@@ -5,8 +5,17 @@ using namespace AscendC;
 extern "C" __global__ __aicore__ void mp_q_reorder(GM_ADDR input,GM_ADDR output,GM_ADDR order,int32_t m,int32_t width,int32_t rank,GM_ADDR completion,int32_t normalizeRows) {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     TPipe pipe; TBuf<TPosition::VECCALC> buf;
-    pipe.InitBuffer(buf,(normalizeRows?3*8192:8192)*4+32);
-    auto row=buf.Get<float>(),record=row[normalizeRows?3*8192:8192];
+#if SVD_TILED_SQUARE
+    // At width 16384 the square and input consume 128 KiB. Only
+    // ceil(width/64) partial sums and their reductions need scratch.
+    const int span=width>8192?16384:8192;
+    const int cells=normalizeRows?2*span+8192:span;
+#else
+    constexpr int span=8192;
+    const int cells=normalizeRows?3*span:span;
+#endif
+    pipe.InitBuffer(buf,cells*4+32);
+    auto row=buf.Get<float>(),record=row[cells];
     GlobalTensor<float> src,dst,done; GlobalTensor<int32_t> perm;
     src.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(input));
     dst.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(output));
@@ -32,8 +41,8 @@ extern "C" __global__ __aicore__ void mp_q_reorder(GM_ADDR input,GM_ADDR output,
                     DataCopyPadExtParams<float>{normalize,0,static_cast<uint8_t>(normalize?(8-width%8)%8:0),0});
         if(normalize) {
             SetFlag<HardEvent::MTE2_V>(m2v); WaitFlag<HardEvent::MTE2_V>(m2v);
-            Mul(row[8192],row,row,paddedWidth);
-            ReduceSum(record,row[8192],row[16384],paddedWidth);
+            Mul(row[span],row,row,paddedWidth);
+            ReduceSum(record,row[span],row[2*span],paddedWidth);
             SetFlag<HardEvent::V_S>(v2s); WaitFlag<HardEvent::V_S>(v2s);
             const float sum=record.GetValue(0);
             const bool valid=sum>0.0f && sum<3.402823466e38f;

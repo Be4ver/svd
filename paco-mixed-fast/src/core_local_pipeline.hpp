@@ -1,4 +1,7 @@
 #pragma once
+#include "gram_diagonal_policy.hpp"
+#include "band_start.hpp"
+#include "pair_version_cache.hpp"
 #ifndef SVD_HOST_QUEUE_TEST
 #include "core_local_sync.hpp"
 #include "q_accumulation_pipeline.hpp"
@@ -6,68 +9,98 @@
 
 namespace blocked_jacobi {
 #if defined(__DAV_C220_VEC__) || defined(SVD_HOST_QUEUE_TEST)
+// Normal and prefetched requests must agree. A deliberately deferred
+// pair still advances the ordinary token and both block versions, but
+// never publishes a successful check to the unchanged-pair cache.
+__aicore__ inline bool SkipGramRequest(CoreSignals& signals,PairTask task,int epoch,int sweep,
+                                      int nb,int phase,bool& cross,int64_t rowA,int64_t rowB)
+{
+    cross=false;
+    if (task.padding || DeferPair(phase,task.round,task.a,task.b)) return true;
+    if (phase<0 && !task.round) return false;
+    return signals.ShouldSkipPair(task,sweep,nb,epoch,cross,rowA,rowB);
+}
+
 template<typename Vector>
 __aicore__ inline bool VectorSweep(Vector& vec, CoreSignals& signals,
     int nb, int jobs, int sweep, int localSweeps, float tol, int64_t& sequence,
-    bool accumulateR = false, int logicalGroups = 0, PairSchedule schedule = PairSchedule::Static)
+    bool accumulateR = false, int logicalGroups = 0, PairSchedule schedule = PairSchedule::Static,
+    BandStart band = {0,0}, bool anti=kDefaultAnti)
 {
     const int worker = GetBlockIdx(), groups = logicalGroups ? logicalGroups : GetBlockNum(), np = nb / 2;
     const bool balanced = schedule == PairSchedule::Balanced;
+    const int rounds=band.Rounds(sweep,nb), begin=band.FirstEpoch(sweep,nb);
+    const int bandPhase=band.Phase(sweep);
+    const bool compact=band.Compact(sweep);
 #if SVD_PROFILE_STAGE3
     const bool profileEnabled = signals.ProfileStage3Enabled();
     int64_t profile[16] = {};
     const int64_t profileStart = profileEnabled ? GetSystemCycle() : 0;
 #endif
-    bool active = false;
+    // A restricted pass cannot certify convergence, even if every
+    // visited pair already satisfies the stopping criterion.
+    bool active = bandPhase>0;
     int skippedPairs = 0;
     int64_t pendingApply = 0;
     int prefetchedJob = -1;
     bool prefetchedSkip = false;
+    bool prefetchedCross = false;
     int64_t prefetchedToken = 0;
+    int64_t prefetchedA = 0, prefetchedB = 0;
     PairCursor cursor;
-    cursor.Init(worker, groups, jobs, balanced, SweepOffset(sweep, nb-1, jobs, groups, schedule));
-    while (cursor.round < nb - 1 && cursor.job < jobs) {
+    cursor.Init(worker, groups, jobs, balanced, SweepOffset(balanced?begin:sweep,1,jobs,groups,schedule));
+    while (cursor.round < rounds && cursor.job < jobs) {
         const int round = cursor.round;
         do {
-            const int job = cursor.LogicalJob(nb, jobs, balanced);
-            const int m = job / np, pair = job % np;
-            const int a = m * nb + PairBlock(pair, 0, round, nb);
-            const int b = m * nb + PairBlock(pair, 1, round, nb);
-            const int epoch = sweep * (nb - 1) + round;
+            const auto task=CurrentPair(cursor,nb,jobs,balanced,compact,anti);
+            const int job=task.job, base=job/np*nb;
+            const int a=base+task.a, b=base+task.b;
+            const int epoch=begin+round;
 #if SVD_PROFILE_STAGE3
-            int64_t waitStart = profileEnabled ? GetSystemCycle() : 0;
-            const bool versionAReady = signals.Wait(signals.Version(a), epoch);
-            if (profileEnabled) { profile[1] += GetSystemCycle() - waitStart; ++profile[13]; }
-            if (!versionAReady) return active;
-            waitStart = profileEnabled ? GetSystemCycle() : 0;
-            const bool versionBReady = signals.Wait(signals.Version(b), epoch);
-            if (profileEnabled) { profile[1] += GetSystemCycle() - waitStart; ++profile[13]; }
-            if (!versionBReady) return active;
-#else
-            if (!signals.Wait(signals.Version(a), epoch)) return active;
-            if (!signals.Wait(signals.Version(b), epoch)) return active;
+            int64_t waitStart = 0;
 #endif
+            // Successful prefetch already acquired both versions. Until
+            // this task publishes Apply no other writer owns either row.
+            int64_t rowA=prefetchedA, rowB=prefetchedB;
+            if (!SVD_FUSED_SKIP || prefetchedJob != job) {
+#if SVD_PROFILE_STAGE3
+                waitStart = profileEnabled ? GetSystemCycle() : 0;
+                const bool versionAReady = signals.WaitRow(signals.Version(a), epoch, rowA);
+                if (profileEnabled) { profile[1] += GetSystemCycle() - waitStart; ++profile[13]; }
+                if (!versionAReady) return active;
+                waitStart = profileEnabled ? GetSystemCycle() : 0;
+                const bool versionBReady = signals.WaitRow(signals.Version(b), epoch, rowB);
+                if (profileEnabled) { profile[1] += GetSystemCycle() - waitStart; ++profile[13]; }
+                if (!versionBReady) return active;
+#else
+                if (!signals.WaitRow(signals.Version(a), epoch, rowA)) return active;
+                if (!signals.WaitRow(signals.Version(b), epoch, rowB)) return active;
+#endif
+            }
             int64_t token;
-            bool skipPair;
+            bool skipPair, cross;
             if (prefetchedJob == job) {
                 token = prefetchedToken;
                 skipPair = prefetchedSkip;
+                cross = prefetchedCross;
             } else {
 #if SVD_PROFILE_STAGE3
                 const int64_t decisionStart = profileEnabled ? GetSystemCycle() : 0;
 #endif
-                skipPair = signals.ShouldSkipPair(job, round, sweep, nb);
+                skipPair = SkipGramRequest(signals,task,epoch,sweep,nb,bandPhase,cross,rowA,rowB);
 #if SVD_PROFILE_STAGE3
                 if (profileEnabled) profile[5] += GetSystemCycle() - decisionStart;
 #endif
                 token = ++sequence;
+                if (!SVD_FUSED_SKIP || !skipPair) {
 #if SVD_PROFILE_STAGE3
-                const int64_t publishStart = profileEnabled ? GetSystemCycle() : 0;
+                    const int64_t publishStart = profileEnabled ? GetSystemCycle() : 0;
 #endif
-                signals.Publish(signals.GramRequest(worker), skipPair ? -token : token);
+                    signals.Publish(signals.GramRequest(worker), EncodeGramRequest(token,skipPair,cross));
 #if SVD_PROFILE_STAGE3
-                if (profileEnabled) { profile[8] += GetSystemCycle() - publishStart; ++profile[15]; }
+                    if (profileEnabled) { profile[8] += GetSystemCycle() - publishStart; ++profile[15]; }
 #endif
+                }
             }
             if (skipPair) {
                 ++skippedPairs;
@@ -79,42 +112,50 @@ __aicore__ inline bool VectorSweep(Vector& vec, CoreSignals& signals,
                 if (profileEnabled) ++profile[11];
 #endif
             }
+            if (!SVD_FUSED_SKIP || !skipPair) {
 #if SVD_PROFILE_STAGE3
-            waitStart = profileEnabled ? GetSystemCycle() : 0;
-            const bool gramReady = signals.Wait(signals.GramAck(worker), token);
-            if (profileEnabled) { profile[2] += GetSystemCycle() - waitStart; ++profile[13]; }
-            if (!gramReady) return active;
+                waitStart = profileEnabled ? GetSystemCycle() : 0;
+                const bool gramReady = signals.Wait(signals.GramAck(worker), token);
+                if (profileEnabled) { profile[2] += GetSystemCycle() - waitStart; ++profile[13]; }
+                if (!gramReady) return active;
 #else
-            if (!signals.Wait(signals.GramAck(worker), token)) return active;
+                if (!signals.Wait(signals.GramAck(worker), token)) return active;
 #endif
+            }
             prefetchedJob = -1;
             // Prefetch only when both versions are already available. In
             // the balanced path the next Gram has a distinct private slot
             // even if it belongs to the following round.
             cursor.Advance(groups, jobs, balanced);
-            const bool canPrefetch = cursor.round < nb - 1 && (balanced || cursor.round == round);
-            const int next = canPrefetch ? cursor.LogicalJob(nb, jobs, balanced) : 0;
-            const int nextM = next / np, nextPair = next % np;
-            const int nextEpoch = sweep * (nb - 1) + cursor.round;
-            if (canPrefetch &&
-                signals.Read(signals.Version(nextM * nb + PairBlock(nextPair, 0, cursor.round, nb))) == nextEpoch &&
-                signals.Read(signals.Version(nextM * nb + PairBlock(nextPair, 1, cursor.round, nb))) == nextEpoch) {
+            const bool canPrefetch = cursor.round < rounds && (balanced || cursor.round == round);
+            const auto nextTask=canPrefetch ? CurrentPair(cursor,nb,jobs,balanced,compact,anti) : PairTask{};
+            const int next=nextTask.job, nextBase=next/np*nb;
+            const int nextEpoch=begin+cursor.round;
+            const int nextA=nextBase+nextTask.a, nextB=nextBase+nextTask.b;
+            // Keep the exact two acquired words. They refer to the next
+            // task's endpoint order, which can differ from the current one.
+            if (canPrefetch && RowEpoch(prefetchedA=signals.Read(signals.Version(nextA))) == nextEpoch &&
+                RowEpoch(prefetchedB=signals.Read(signals.Version(nextB))) == nextEpoch) {
 #if SVD_PROFILE_STAGE3
                 const int64_t decisionStart = profileEnabled ? GetSystemCycle() : 0;
 #endif
-                prefetchedSkip = signals.ShouldSkipPair(next, cursor.round, sweep, nb);
+                prefetchedSkip = SkipGramRequest(signals,nextTask,nextEpoch,sweep,nb,bandPhase,prefetchedCross,
+                                                 prefetchedA,prefetchedB);
 #if SVD_PROFILE_STAGE3
                 if (profileEnabled) profile[5] += GetSystemCycle() - decisionStart;
 #endif
                 prefetchedJob = next;
                 prefetchedToken = ++sequence;
+                if (!SVD_FUSED_SKIP || !prefetchedSkip) {
 #if SVD_PROFILE_STAGE3
-                const int64_t publishStart = profileEnabled ? GetSystemCycle() : 0;
+                    const int64_t publishStart = profileEnabled ? GetSystemCycle() : 0;
 #endif
-                signals.Publish(signals.GramRequest(worker), prefetchedSkip ? -prefetchedToken : prefetchedToken);
+                    signals.Publish(signals.GramRequest(worker),
+                                    EncodeGramRequest(prefetchedToken,prefetchedSkip,prefetchedCross));
 #if SVD_PROFILE_STAGE3
-                if (profileEnabled) { profile[8] += GetSystemCycle() - publishStart; ++profile[15]; }
+                    if (profileEnabled) { profile[8] += GetSystemCycle() - publishStart; ++profile[15]; }
 #endif
+                }
             }
             if (accumulateR && round>=4) {
 #if SVD_PROFILE_STAGE3
@@ -131,7 +172,8 @@ __aicore__ inline bool VectorSweep(Vector& vec, CoreSignals& signals,
 #endif
             const auto scratch = ScratchFor(balanced, worker, token, job, epoch);
             const bool changed = skipPair ? false :
-                vec.ParametersJob(job, RoundLocalSweeps(round, localSweeps), tol, round != 0, epoch, scratch);
+                vec.ParametersJob(task, RoundLocalSweeps(round, localSweeps), tol, round != 0, epoch, scratch,
+                                  cross ? signals.DiagonalPlane() : 0);
 #if SVD_PROFILE_STAGE3
             if (profileEnabled && !skipPair) { profile[6] += GetSystemCycle() - parametersStart; ++profile[12]; }
 #endif
@@ -139,7 +181,7 @@ __aicore__ inline bool VectorSweep(Vector& vec, CoreSignals& signals,
 #if SVD_PROFILE_STAGE3
                 const int64_t pairResultStart = profileEnabled ? GetSystemCycle() : 0;
 #endif
-                signals.RecordPairResult(job, round, nb, epoch, changed);
+                signals.RecordPairResult(task, nb, epoch, changed);
 #if SVD_PROFILE_STAGE3
                 if (profileEnabled) { profile[7] += GetSystemCycle() - pairResultStart; ++profile[14]; }
 #endif
@@ -161,7 +203,7 @@ __aicore__ inline bool VectorSweep(Vector& vec, CoreSignals& signals,
 #if SVD_PROFILE_STAGE3
             const int64_t publishStart = profileEnabled ? GetSystemCycle() : 0;
 #endif
-            signals.Publish(signals.ApplyRequest(worker), changed ? token : -token);
+            signals.Publish(signals.ApplyRequest(worker), ApplyRequestValue(token,changed,skipPair,rowA,rowB));
 #if SVD_PROFILE_STAGE3
             if (profileEnabled) { profile[8] += GetSystemCycle() - publishStart; ++profile[15]; }
 #endif
@@ -169,7 +211,7 @@ __aicore__ inline bool VectorSweep(Vector& vec, CoreSignals& signals,
         } while (cursor.round == round);
         // Static per-job slots need an Apply drain at the round boundary.
         // A private ring only needs this at the end of the sweep.
-        if (balanced && cursor.round < nb - 1) continue;
+        if (balanced && cursor.round < rounds) continue;
         if (pendingApply) {
 #if SVD_PROFILE_STAGE3
             const int64_t waitStart = profileEnabled ? GetSystemCycle() : 0;
@@ -198,7 +240,8 @@ __aicore__ inline bool VectorSweep(Vector& vec, CoreSignals& signals,
 template<typename Cube>
 __aicore__ inline void CubeSweep(Cube& cube, CoreSignals& signals,
     int nb, int jobs, int sweep, int64_t (&servedGram)[2], int64_t (&servedApply)[2],
-    bool accumulateR = false, int logicalGroups = 0, PairSchedule schedule = PairSchedule::Static)
+    bool accumulateR = false, int logicalGroups = 0, PairSchedule schedule = PairSchedule::Static,
+    BandStart band = {0,0}, bool anti=kDefaultAnti)
 {
     const int group = GetBlockIdx(), groups = logicalGroups ? logicalGroups : GetBlockNum(), np = nb / 2;
     const bool balanced = schedule == PairSchedule::Balanced;
@@ -206,21 +249,29 @@ __aicore__ inline void CubeSweep(Cube& cube, CoreSignals& signals,
     const bool profileEnabled = signals.ProfileStage3Enabled();
     int64_t profile[16] = {};
 #endif
-    const int offset = SweepOffset(sweep, nb-1, jobs, groups, schedule);
-    const int64_t count = CorePairCount(group, groups, jobs, nb - 1, balanced, offset);
+    const int rounds=band.Rounds(sweep,nb), begin=band.FirstEpoch(sweep,nb);
+    const bool compact=band.Compact(sweep);
+    const int offset=SweepOffset(balanced?begin:sweep,1,jobs,groups,schedule);
+    const int64_t count = CorePairCount(group, groups, jobs, rounds, balanced, offset);
     PairCursor gramCursor[2], applyCursor[2];
     for (int lane = 0; lane < 2; ++lane) {
         gramCursor[lane].Init(2 * group + lane, groups, jobs, balanced, offset);
-        applyCursor[lane] = gramCursor[lane];
+        // Initialize independently. Copying a three-int cursor can generate
+        // a paired stack load immediately after two separate scalar stores.
+        applyCursor[lane].Init(2 * group + lane, groups, jobs, balanced, offset);
     }
     // In sweep mode either lane can be idle. Poll just the active range.
-    const int firstLane = gramCursor[0].job < jobs && gramCursor[0].round < nb-1 ? 0 : 1;
-    const int lanes = gramCursor[1].job < jobs && gramCursor[1].round < nb-1 ? 2 : 1;
+    const int firstLane = gramCursor[0].job < jobs && gramCursor[0].round < rounds ? 0 : 1;
+    const int lanes = gramCursor[1].job < jobs && gramCursor[1].round < rounds ? 2 : 1;
     int64_t completed = 0;
+    const bool linked=signals.LinkedRows();
+    const bool joinQ=JoinShortQ(jobs,groups,cube.ComputesQ(),accumulateR);
     bool pendingQ[2] = {false, false};
     bool qChanged[2] = {false, false};
-    int qJob[2], qRound[2], qEpoch[2];
-    PairScratch qScratch[2];
+    // Queue scalar row numbers, not local copies of PairTask and PairScratch.
+    // Both versions are indexed across the batch. Keep the owner lane and
+    // its servedApply token fixed until the Q store completes.
+    int qA[2] = {}, qB[2] = {}, qJob[2] = {}, qEpoch[2] = {};
     int64_t qEnqueued[2] = {0, 0};
     int polls = 0;
     int64_t lastProgress = GetSystemCycle();
@@ -243,17 +294,28 @@ __aicore__ inline void CubeSweep(Cube& cube, CoreSignals& signals,
         for (int lane = firstLane; lane < lanes; ++lane) {
             const int worker = group * 2 + lane;
             const int64_t gramRequest = signals.Read(signals.GramRequest(worker));
-            const int64_t gramToken = gramRequest < 0 ? -gramRequest : gramRequest;
+            const int64_t gramToken = SVD_REUSE_GRAM_DIAGONAL ? GramToken(gramRequest) :
+                                      (gramRequest < 0 ? -gramRequest : gramRequest);
             if (gramToken == servedGram[lane] + 1) {
                 if (gramRequest > 0) {
 #if SVD_PROFILE_STAGE3
                     const int64_t gramStart = profileEnabled ? GetSystemCycle() : 0;
 #endif
-                    const auto cur = gramCursor[lane];
-                    const int job = cur.LogicalJob(nb, jobs, balanced);
-                    cube.GramJob(job, cur.round, ScratchFor(balanced, worker, gramToken, job, 0).index);
+                    const auto task=CurrentPair(gramCursor[lane],nb,jobs,balanced,compact,anti);
+                    // Sweep 0 does not read the cache. Its last round
+                    // publishes both blocks of every pair for sweep 1.
+                    const int plane = sweep || task.round==rounds-1 ? signals.DiagonalPlane() : 0;
+                    cube.GramJob(task, ScratchFor(balanced, worker, gramToken, task.job, 0).index,
+                                 plane, SVD_REUSE_GRAM_DIAGONAL && CrossRequest(gramRequest));
 #if SVD_PROFILE_STAGE3
-                    if (profileEnabled) { profile[1] += GetSystemCycle() - gramStart; ++profile[6]; }
+                    if (profileEnabled) {
+                        profile[1] += GetSystemCycle() - gramStart;
+                        ++profile[6];
+                        if (SVD_REUSE_GRAM_DIAGONAL && plane) {
+                            if (CrossRequest(gramRequest)) ++profile[14];
+                            else ++profile[15];
+                        }
+                    }
 #endif
                 }
                 signals.Publish(signals.GramAck(worker), gramToken);
@@ -277,20 +339,27 @@ __aicore__ inline void CubeSweep(Cube& cube, CoreSignals& signals,
             if (!pendingQ[lane]) continue;
             const int worker = group * 2 + lane;
             const int64_t request = signals.Read(signals.ApplyRequest(worker));
-            const int64_t token = request < 0 ? -request : request;
+            const int64_t token = ApplyRequestToken(request,linked);
             if (!gramProgress && token != servedApply[lane] + 1 &&
-                applyCursor[lane].round < nb - 1 && GetSystemCycle() - qEnqueued[lane] < 100) continue;
-            const int job = qJob[lane], round = qRound[lane], epoch = qEpoch[lane];
-            const int m = job / np, pair = job % np;
-            const int a = m * nb + PairBlock(pair, 0, round, nb);
-            const int b = m * nb + PairBlock(pair, 1, round, nb);
+                applyCursor[lane].round < rounds && GetSystemCycle() - qEnqueued[lane] < 100) continue;
+            const int a=qA[lane], b=qB[lane], epoch=qEpoch[lane];
+            // Invalid row ids must never index an unrelated mailbox.
+            if (!ValidRowPublication(a,b,epoch,begin,rounds,jobs) ||
+                static_cast<unsigned>(qJob[lane])>=static_cast<unsigned>(jobs)) {
+                signals.Abort();
+                return;
+            }
             if (signals.Read(signals.QVersion(a)) != epoch ||
                 signals.Read(signals.QVersion(b)) != epoch) continue;
             if (qChanged[lane]) {
 #if SVD_PROFILE_STAGE3
                 const int64_t qStart = profileEnabled ? GetSystemCycle() : 0;
 #endif
-                cube.UpdateQJob(job, round, qScratch[lane]);
+                const int job=qJob[lane], base=job/np*nb;
+                // Padding has no rotation. An active request always refers
+                // to two real endpoints of this matrix in this round.
+                const PairTask qTask{job,epoch-begin,a-base,b-base,false};
+                cube.UpdateQJob(qTask,ScratchFor(balanced,worker,servedApply[lane],job,epoch));
 #if SVD_PROFILE_STAGE3
                 if (profileEnabled) { profile[3] += GetSystemCycle() - qStart; ++profile[8]; }
 #endif
@@ -306,17 +375,30 @@ __aicore__ inline void CubeSweep(Cube& cube, CoreSignals& signals,
         for (int lane = firstLane; lane < lanes; ++lane) {
             const int worker = group * 2 + lane;
             const int64_t applyRequest = signals.Read(signals.ApplyRequest(worker));
-            const int64_t applyToken = applyRequest < 0 ? -applyRequest : applyRequest;
+            const int64_t applyToken = ApplyRequestToken(applyRequest,linked);
             if (!pendingQ[lane] && applyToken == servedApply[lane] + 1) {
-                const int job = applyCursor[lane].LogicalJob(nb, jobs, balanced);
-                const int round = applyCursor[lane].round;
-                const int currentEpoch = sweep * (nb - 1) + round;
+                // For a cache hit there is no Gram buffer to acquire or
+                // release. Consume its sequence number here. A prefetched
+                // successor (token + 1) cannot run until this point.
+                if (SkipsGramMailbox(applyRequest)) {
+                    if (servedGram[lane]+1 != applyToken ||
+                        gramCursor[lane].round != applyCursor[lane].round ||
+                        gramCursor[lane].job != applyCursor[lane].job) {
+                        signals.Abort();
+                        return;
+                    }
+                    gramCursor[lane].Advance(groups, jobs, balanced);
+                    servedGram[lane] = applyToken;
+                }
+                const auto task=CurrentPair(applyCursor[lane],nb,jobs,balanced,compact,anti);
+                const int job=task.job, round=task.round;
+                const int currentEpoch=begin+round;
                 const auto scratch = ScratchFor(balanced, worker, applyToken, job, currentEpoch);
                 if (applyRequest > 0) {
 #if SVD_PROFILE_STAGE3
                     const int64_t applyStart = profileEnabled ? GetSystemCycle() : 0;
 #endif
-                    cube.ApplyBJob(job, round, scratch);
+                    cube.ApplyBJob(task, scratch);
 #if SVD_PROFILE_STAGE3
                     if (profileEnabled) { profile[2] += GetSystemCycle() - applyStart; ++profile[7]; ++profile[12]; }
 #endif
@@ -325,12 +407,33 @@ __aicore__ inline void CubeSweep(Cube& cube, CoreSignals& signals,
                     if (profileEnabled) ++profile[13];
 #endif
                 }
-                const int m = job / np, pair = job % np;
-                const int epoch = sweep * (nb - 1) + round + 1;
-                // Q has its own producer-side version.  This publication only
-                // certifies the B rows after the Cube FIX phase.
-                signals.Publish(signals.Version(m * nb + PairBlock(pair, 0, round, nb)), epoch);
-                signals.Publish(signals.Version(m * nb + PairBlock(pair, 1, round, nb)), epoch);
+                const int base=job/np*nb, epoch=currentEpoch+1;
+                // In joint mode both rows' Q and B share one epoch. No
+                // successor can consume this pair before both FIX_S events.
+                // This also advances both versions for identity rotations.
+                if (joinQ) {
+                    if (applyRequest > 0) {
+#if SVD_PROFILE_STAGE3
+                        const int64_t qStart = profileEnabled ? GetSystemCycle() : 0;
+#endif
+                        cube.UpdateQJob(task,scratch);
+#if SVD_PROFILE_STAGE3
+                        if (profileEnabled) { profile[3] += GetSystemCycle() - qStart; ++profile[8]; }
+#endif
+                    }
+#if SVD_PROFILE_STAGE3
+                    if (profileEnabled) ++profile[11];
+#endif
+                }
+                // Deferred Q retains its independent version and is
+                // ordered separately from the B release below.
+                const int firstRow=base+task.a, secondRow=base+task.b;
+                if (!ValidRowPublication(firstRow,secondRow,currentEpoch,begin,rounds,jobs)) {
+                    signals.Abort();
+                    return;
+                }
+                signals.Publish(signals.Version(firstRow),PublishedRow(epoch,applyRequest,false,linked));
+                signals.Publish(signals.Version(secondRow),PublishedRow(epoch,applyRequest,true,linked));
                 applyCursor[lane].Advance(groups, jobs, balanced);
                 signals.Publish(signals.ApplyAck(worker), applyToken);
                 servedApply[lane] = applyToken;
@@ -339,12 +442,14 @@ __aicore__ inline void CubeSweep(Cube& cube, CoreSignals& signals,
                     // now completed. The Q consumer owns this slot until
                     // its stage release, independently of ApplyAck.
                     signals.Publish(signals.RotationReady(job,round),currentEpoch+1);
-                } else if (cube.ComputesQ()) {
+                } else if (cube.ComputesQ() && !joinQ) {
                     // Inactive updates still advance Q in dependency order.
                     // Keep them as queued tasks to avoid skipping an epoch.
                     pendingQ[lane] = true;
-                    qJob[lane] = job; qRound[lane] = round; qEpoch[lane] = currentEpoch;
-                    qScratch[lane] = scratch;
+                    qJob[lane]=job;
+                    qA[lane]=firstRow;
+                    qB[lane]=secondRow;
+                    qEpoch[lane]=currentEpoch;
                     qChanged[lane] = applyRequest > 0;
                     qEnqueued[lane] = GetSystemCycle();
                 }

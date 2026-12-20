@@ -6,6 +6,7 @@
 #include "rotation_angles.hpp"
 #include "half_balance.hpp"
 #include "sparse_gram_refinement.hpp"
+#include "gram_diagonal_vector.hpp"
 
 namespace blocked_jacobi {
 using namespace AscendC;
@@ -52,7 +53,7 @@ public:
                                int32_t sweeps, float tol, bool crossOnly, bool requireIdentity = true,
                                int32_t rotationSlot = 0, int32_t rotationSlots = 1,
                                SparseGramRefinement* refinement = nullptr,int blockA = 0,int blockB = 0,
-                               HalfBalance balance = {0.0f,0.0f})
+                               HalfBalance balance = {0.0f,0.0f}, int diagonalPlane = 0)
     {
         if constexpr (sizeof(ROT_T) == sizeof(half)) {
             return RunHalf(gram, rotations, flags, job, sweeps, tol, crossOnly,
@@ -60,20 +61,21 @@ public:
         } else {
             if (!prepared_ || preparedCrossOnly_ != crossOnly) Prepare(crossOnly, false);
             SetFlag<HardEvent::V_MTE2>(v2m2_); WaitFlag<HardEvent::V_MTE2>(v2m2_);
-            DataCopy(g_, gram[static_cast<int64_t>(job) * 16384], 16384);
+            LoadPairGram(g_,gram,job,128,diagonalPlane,blockA,blockB);
             SetFlag<HardEvent::MTE2_V>(m2v_); WaitFlag<HardEvent::MTE2_V>(m2v_);
             if (balance.Enabled()) balance.RestoreGram(g_, 128);
             bool skip = crossOnly && !CrossActive(tol,refinement);
 #ifdef __DAV_C220_VEC__
             if (!crossOnly && refinement)
-                skip = !refinement->DiagonalActive(job,blockA,blockB,tol,g_);
+                skip = !refinement->DiagonalActive(job,blockA,blockB,tol,g_,aIdx_,bIdx_);
             if (!skip && crossOnly && refinement && crossCount_<=kGramCandidateLimit &&
-                refinement->RunLoaded(job,blockA,blockB,g_,r_,r_[4096])) {
+                refinement->RunLoaded(job,blockA,blockB,g_,r_,r_[4096],r_[8192].ReinterpretCast<uint8_t>())) {
                 SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
                 skip = !CrossActive(tol);
             }
 #endif
             if (skip && !requireIdentity) return false;
+            if (SVD_REUSE_GRAM_DIAGONAL && diagonalPlane && !skip) MirrorPairGram(g_,r_,tmp_,128);
             Duplicate(r_, 1.0f, 16384);
             Select(r_, identityMask_, r_, 0.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE, 16384);
             bool initialActive = false;

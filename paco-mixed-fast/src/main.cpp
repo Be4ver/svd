@@ -16,7 +16,13 @@
 #include "gram_refinement_options.hpp"
 #include "precision_tolerance.hpp"
 #include "qr_auto_policy.hpp"
+#include "qr_shape_policy.hpp"
+#include "tsqr_policy.hpp"
+#include "square_tile_policy.hpp"
+#include "projection_contract.hpp"
 #include "pair_version_cache.hpp"
+#include "rank_output_policy.hpp"
+#include "band_start.hpp"
 #include "pair_schedule_policy.hpp"
 #include "mixed_final_q_policy.hpp"
 #include "mp_pipeline_policy.hpp"
@@ -62,10 +68,24 @@ static int Integer(const char* value) {
 }
 struct Config {
     int device, rows, cols, batch, cores = 0, sweeps = 100, block = 0, local = 1, repeat = 1, pipelineJobs = 0;
+    blocked_jacobi::BandStart band{0,0};
+    blocked_jacobi::PairOrder pairOrder=blocked_jacobi::PairOrder::Auto;
     float tol = std::numeric_limits<float>::epsilon();
     bool fixed = false, overlap = true, computeU = false, gramL0c = true, rAccumulate = false;
     std::string input = "../input", output = "../output";
     std::string qr = "auto";
+    triangular::RowOrder rowOrder=triangular::RowOrder::Auto;
+    triangular::QForm qrForm=triangular::QForm::Auto;
+    std::string leftBasis="auto";
+    std::string tallSeed="auto";
+    std::string tallFinal="auto";
+    std::string tallProduct="auto";
+    std::string tallQr="auto";
+    std::string preset="default";
+    std::string micro="auto";
+    bool useMicro=false;
+    bool useMicroFinish=false;
+    bool traceQr=false;
     std::string precision = "fp32";
     float fp16Tol = 1e-3f;
     std::string initQFile;
@@ -78,6 +98,7 @@ struct Config {
     int projectionSteps=0;
     bool omitSeed=false, accurateTail=false, noRefresh=false;
     int refreshAfter=0;
+    int tsqrLeafRows=0,squareTiles=0,squareStripes=0;
     bool IsIteration() const { return precision=="mixed" || precision=="fp32-iter"; }
     std::string mpStage1Stop="plateau";
     bool mpFp16BlockAuto=true,mpFp32BlockAuto=true;
@@ -85,10 +106,46 @@ struct Config {
     bool skipUnchangedPairs=false;
     bool profileStage3=false;
     blocked_jacobi::PairSchedule pairSchedule=blocked_jacobi::PairSchedule::Auto;
+    bool pairScheduleSpecified=false;
     std::string mpFinalQNormalize="auto";
 };
 
 #include "block_selection.hpp"
+
+// Opt-in policy. It is a function of shape and caller options only.
+// No matrix inspection, host timing, case indices or benchmark condition
+// numbers may decide the dispatch. Explicit hand-tuning takes precedence.
+static void AspectDefaults(Config& c,int order) {
+    if(!c.accurateTail)
+        throw std::runtime_error("--preset aspect requires mixed with compensated refresh");
+    if(c.rows!=c.cols) {
+        const bool automaticSeed=c.tallSeed=="auto" && !c.lowCapSpecified && !c.fixed &&
+            !c.block && !c.mpFp16Block && c.mpFp16Tol==1e-2f && c.mpStage1Stop=="plateau";
+        if(c.tallProduct=="auto" && c.tallFinal!="direct" &&
+           (order==64 || order==320) && projection_contract::PackedRightSupported(order))
+            c.tallProduct="packed";
+        if(order==64 && c.refreshAfter<=1) {
+            if(automaticSeed) c.tallSeed="qr";
+            if(c.tallQr=="auto" && c.tallFinal!="direct" && c.tallProduct!="columns" && c.tallProduct!="packed-columns" &&
+               triangular::UseSinglePanel(std::max(c.rows,c.cols),order,c.qrForm,false))
+                c.tallQr="guarded";
+        }
+        if(order==320 && !c.projectionSteps && c.refreshAfter<=1 &&
+           (c.tallFinal=="auto" || c.tallFinal=="qr" || c.tallFinal=="factor") && !c.fixed) {
+            c.projectionSteps=2;
+            // The QR seed skips the FP16 sweep. Preserve V across the
+            // second step so Jacobi can consume R directly. Restrict the
+            // automatic change to the measured, packed, aligned shape.
+            if(automaticSeed && !c.emitB && c.tallFinal=="auto" && c.tallProduct=="packed" &&
+               std::max(c.rows,c.cols)%64==0) {
+                c.tallSeed="qr";
+                c.tallFinal="factor";
+            }
+        }
+    }
+    if(order>=320 && c.pairOrder==blocked_jacobi::PairOrder::Auto)
+        c.pairOrder=blocked_jacobi::PairOrder::Anti;
+}
 
 static Config Parse(int argc, char** argv) {
     if (argc < 5) throw std::runtime_error(
@@ -102,8 +159,20 @@ static Config Parse(int argc, char** argv) {
         "[--diag-local-sweeps 1|2|3|4] [--mp-diag-local-sweeps 1|2|3|4] "
         "[--skip-unchanged-pairs] [--mp-skip-unchanged-pairs on|off] "
         "[--mp-final-q-normalize auto|on|off] [--profile-stage3] [--pair-schedule auto|static|sweep|balanced] "
-        "[--qr auto|on|off] [--input-dir ../input] [--output-dir ../output]");
-    Config c{Integer(argv[1]), Integer(argv[2]), Integer(argv[3]), Integer(argv[4])};
+        "[--preset default|aspect] [--qr auto|on|off] [--qr-row-order auto|norm|none] [--qr-q auto|thin|full] "
+        "[--left-basis auto|compact|direct] [--tall-seed auto|fp16|qr] [--tall-final auto|qr|factor|polish|direct] "
+        "[--tall-product auto|packed|layered|stacked|columns|packed-columns] [--tall-qr auto|householder|guarded] [--trace-qr] [--micro auto|on|off] [--tsqr-leaf-rows M] "
+#if SVD_TILED_SQUARE
+        "[--square-tiles 3|4] [--square-stripes 8] "
+#endif
+        "[--pair-order auto|circle|anti|finish] [--band-sweeps 0..8] [--band-width blocks] [--band-layout scan|compact|grow] "
+        "[--input-dir ../input] [--output-dir ../output]");
+    Config c{};
+    bool bandSpecified=false,layoutSpecified=false;
+    c.device=Integer(argv[1]);
+    c.rows=Integer(argv[2]);
+    c.cols=Integer(argv[3]);
+    c.batch=Integer(argv[4]);
     // The cap is not a target. Stop at the first inactive sweep unless fixed.
     // An explicitly supplied maxSweeps below still takes precedence.
     if (std::max(c.rows, c.cols) > 4096) c.sweeps = 200;
@@ -132,6 +201,7 @@ static Config Parse(int argc, char** argv) {
         if (flag == "--preserve-small-vt") { c.preserveSmallVt = true; continue; }
         if (flag == "--skip-unchanged-pairs") { c.skipUnchangedPairs = true; continue; }
         if (flag == "--profile-stage3") { c.profileStage3 = true; continue; }
+        if (flag == "--trace-qr") { c.traceQr = true; continue; }
         if (flag == "--gram-l0c") { c.gramL0c = true; continue; }
         if (flag == "--gram-partials") { c.gramL0c = false; continue; }
         if (i == argc) throw std::runtime_error("missing value for " + flag);
@@ -142,7 +212,22 @@ static Config Parse(int argc, char** argv) {
                 throw std::runtime_error("--block must be auto, 16, 32 or 64");
         }
         else if (flag == "--local-sweeps") c.local = Integer(value);
+        else if (flag == "--preset") {
+            c.preset=value;
+            if(c.preset!="default" && c.preset!="aspect")
+                throw std::runtime_error("--preset expects default or aspect");
+        }
+        else if (flag == "--pair-order") {
+            using blocked_jacobi::PairOrder;
+            const std::string name(value);
+            if (name=="auto") c.pairOrder=PairOrder::Auto;
+            else if (name=="circle") c.pairOrder=PairOrder::Circle;
+            else if (name=="anti") c.pairOrder=PairOrder::Anti;
+            else if (name=="finish") c.pairOrder=PairOrder::Finish;
+            else throw std::runtime_error("--pair-order requires auto|circle|anti|finish");
+        }
         else if (flag == "--pair-schedule") {
+            c.pairScheduleSpecified=true;
             using blocked_jacobi::PairSchedule;
             const std::string name(value);
             if (name=="auto") c.pairSchedule=PairSchedule::Auto;
@@ -156,6 +241,66 @@ static Config Parse(int argc, char** argv) {
         else if (flag == "--tol" || flag == "--precision" || flag == "--fp16-tol")
             toleranceOptions.Parse(flag, value);
         else if (flag == "--qr") c.qr = value;
+        else if (flag == "--square-stripes") {
+            c.squareStripes=Integer(value);
+            if(!SVD_TILED_SQUARE || c.squareStripes!=8)
+                throw std::runtime_error("--square-stripes 8 requires a tiled square build");
+        }
+        else if (flag == "--square-tiles") {
+            c.squareTiles=Integer(value);
+            if(!SVD_TILED_SQUARE || (c.squareTiles!=3 && c.squareTiles!=4))
+                throw std::runtime_error("--square-tiles 3|4 requires a tiled square build");
+        }
+        else if (flag == "--tsqr-leaf-rows") {
+            c.tsqrLeafRows=Integer(value);
+            if(c.tsqrLeafRows<1) throw std::runtime_error("--tsqr-leaf-rows expects a positive row limit");
+        }
+        else if (flag == "--micro") {
+            c.micro=value;
+            if(c.micro!="auto" && c.micro!="on" && c.micro!="off")
+                throw std::runtime_error("--micro requires auto|on|off");
+        }
+        else if (flag == "--tall-seed") {
+            c.tallSeed=value;
+            if(c.tallSeed!="auto" && c.tallSeed!="fp16" && c.tallSeed!="qr")
+                throw std::runtime_error("--tall-seed requires auto|fp16|qr");
+        }
+        else if (flag == "--tall-final") {
+            c.tallFinal=value;
+            if(c.tallFinal!="auto" && c.tallFinal!="qr" && c.tallFinal!="factor" &&
+               c.tallFinal!="polish" && c.tallFinal!="direct")
+                throw std::runtime_error("--tall-final requires auto|qr|factor|polish|direct");
+        }
+        else if (flag == "--tall-qr") {
+            c.tallQr=value;
+            if(c.tallQr!="auto" && c.tallQr!="householder" && c.tallQr!="guarded")
+                throw std::runtime_error("--tall-qr requires auto|householder|guarded");
+        }
+        else if (flag == "--tall-product") {
+            c.tallProduct=value;
+            if(c.tallProduct!="auto" && c.tallProduct!="packed" && c.tallProduct!="layered" &&
+               c.tallProduct!="stacked" && c.tallProduct!="columns" && c.tallProduct!="packed-columns")
+                throw std::runtime_error("--tall-product requires auto|packed|layered|stacked|columns|packed-columns");
+        }
+        else if (flag == "--qr-row-order") {
+            const std::string name(value);
+            if(name=="auto") c.rowOrder=triangular::RowOrder::Auto;
+            else if(name=="norm") c.rowOrder=triangular::RowOrder::Norm;
+            else if(name=="none") c.rowOrder=triangular::RowOrder::None;
+            else throw std::runtime_error("--qr-row-order requires auto|norm|none");
+        }
+        else if (flag == "--qr-q") {
+            const std::string name(value);
+            if(name=="auto") c.qrForm=triangular::QForm::Auto;
+            else if(name=="thin") c.qrForm=triangular::QForm::Thin;
+            else if(name=="full") c.qrForm=triangular::QForm::Full;
+            else throw std::runtime_error("--qr-q requires auto|thin|full");
+        }
+        else if (flag == "--left-basis") {
+            c.leftBasis=value;
+            if(c.leftBasis!="auto" && c.leftBasis!="compact" && c.leftBasis!="direct")
+                throw std::runtime_error("--left-basis requires auto|compact|direct");
+        }
         else if (flag == "--input-dir") c.input = value;
         else if (flag == "--output-dir") c.output = value;
         else if (flag == "--init-q") c.initQFile = value;
@@ -170,6 +315,22 @@ static Config Parse(int argc, char** argv) {
             c.refreshAfter=Integer(value);
             if (c.refreshAfter<1 || c.refreshAfter>8) throw std::runtime_error("--refresh-after expects 1..8");
             c.accurateTail=true;
+        } else if (flag == "--band-sweeps") {
+            bandSpecified=true;
+            c.band.passes=Integer(value);
+            if(c.band.passes<0 || c.band.passes>8)
+                throw std::runtime_error("--band-sweeps expects 0..8");
+        } else if (flag == "--band-layout") {
+            layoutSpecified=true;
+            const std::string layout=value;
+            if(layout!="scan" && layout!="compact" && layout!="grow")
+                throw std::runtime_error("--band-layout expects scan, compact or grow");
+            c.band.compact=layout!="scan";
+            c.band.growing=layout=="grow";
+        } else if (flag == "--band-width") {
+            c.band.width=Integer(value);
+            if(c.band.width<1 || c.band.width>254)
+                throw std::runtime_error("--band-width expects a positive number of row blocks (1..254)");
         } else if (flag == "--projection-steps") {
             c.projectionSteps=Integer(value);
             if(c.projectionSteps<1 || c.projectionSteps>8)
@@ -217,8 +378,8 @@ static Config Parse(int argc, char** argv) {
     if(!c.balanceHalf && c.precision!="fp16")
         throw std::runtime_error("--fp16-plain requires --precision fp16");
     if (!c.computeVt) c.emitB=false;
-    if (!c.emitB && !c.IsIteration())
-        throw std::runtime_error("optional Vt/B_rot requires mixed or fp32-iter");
+    if (!c.emitB && c.precision=="mixed-toms25")
+        throw std::runtime_error("mixed-toms25 requires Vt and B_rot");
     if(c.projectionSteps && !c.IsIteration())
         throw std::runtime_error("--projection-steps requires --precision mixed or fp32-iter");
     if(c.IsIteration() || c.precision=="fp32") {
@@ -231,8 +392,68 @@ static Config Parse(int argc, char** argv) {
     if(c.accurateTail && c.noRefresh)
         throw std::runtime_error("--no-refresh conflicts with --refresh-after or --accurate-tail");
     c.accurateTail = c.precision=="mixed" && !c.noRefresh;
+    const bool wide=c.precision=="mixed" && c.rows<c.cols;
+    const int order=wide?c.rows:c.cols;
+    if(c.squareTiles) {
+        const triangular::SquareTilePlan plan{order,c.squareTiles};
+        if(!plan.Valid() || c.rows!=c.cols || c.tsqrLeafRows || c.preset!="aspect" ||
+           c.batch!=1 || !c.accurateTail || c.emitB || c.rowOrder==triangular::RowOrder::Norm ||
+           c.qrForm!=triangular::QForm::Auto)
+            throw std::runtime_error("tiled QR needs a square mixed aspect solve, batch 1, no B, unsorted aligned tiles");
+    }
+    if(!c.squareTiles && !c.tsqrLeafRows && c.rows>8192 && c.preset=="aspect")
+        c.tsqrLeafRows=triangular::TallQrPartition::kMaxLeafRows;
+    if(c.tsqrLeafRows) {
+        const triangular::TallQrPartition part{c.rows,c.cols,c.tsqrLeafRows};
+        if(!part.Valid() || c.preset!="aspect" || !c.accurateTail || c.batch!=1 ||
+           c.emitB || c.rowOrder==triangular::RowOrder::Norm || c.qrForm==triangular::QForm::Full ||
+           c.tallQr=="guarded" || c.tallFinal=="direct" || !projection_contract::PackedRightSupported(order) ||
+           (c.tallProduct!="auto" && c.tallProduct!="packed"))
+            throw std::runtime_error("TSQR requires tall aspect mixed --no-b-rot, packed AV, unsorted thin QR, 2..4 aligned leaves and 128..512 aligned columns");
+        c.tallProduct="packed";
+        if(!c.projectionSteps) c.projectionSteps=std::max(2,c.refreshAfter);
+        if(c.tallFinal=="auto") c.tallFinal="factor";
+        if(c.tallSeed=="auto" && c.refreshAfter<=1 && !c.fixed && !c.lowCapSpecified &&
+           !c.block && !c.mpFp16Block && c.mpFp16Tol==1e-2f && c.mpStage1Stop=="plateau")
+            c.tallSeed="qr";
+    }
+    if(c.preset=="aspect") AspectDefaults(c,order);
+    const bool presetBand=c.preset=="aspect" && order>=320 && !bandSpecified && !c.fixed &&
+        (!c.skipSpecified || c.skipUnchangedPairs) && c.sweeps>4;
+    const bool explicitOrder=c.pairOrder!=blocked_jacobi::PairOrder::Auto;
+    if(explicitOrder && (!c.IsIteration() || c.micro=="on"))
+        throw std::runtime_error("--pair-order requires a blocked mixed or fp32-iter solve");
+    if((c.band.width || c.band.compact) && !c.band.passes && !presetBand)
+        throw std::runtime_error("band width and compact layout require --band-sweeps");
+    if(c.band.passes && (!c.IsIteration() || c.fixed || c.micro=="on"))
+        throw std::runtime_error("--band-sweeps requires a converged blocked mixed or fp32-iter solve");
+    if(!c.IsIteration() && (c.rowOrder!=triangular::RowOrder::Auto ||
+       c.qrForm!=triangular::QForm::Auto || c.leftBasis!="auto"))
+        throw std::runtime_error("QR shape options require mixed or fp32-iter");
     if(c.omitSeed && c.precision!="fp32-iter")
         throw std::runtime_error("--omit-seed is available with --precision fp32-iter");
+    // Keep the general implementation for non-default algorithm controls
+    // and for B_rot. A single AIV cannot report inter-core pair diagnostics.
+    const bool microEligible=c.accurateTail && c.rows==c.cols &&
+        triangular::MicroOrder(c.cols) && !c.emitB && !c.fixed && !c.profileStage3 &&
+        !c.block && !c.mpFp16Block && !c.mpFp32Block && !c.projectionSteps &&
+        !c.lowCapSpecified && !c.skipSpecified && !c.refreshAfter && c.mpDiagLocalSweeps==1 &&
+        !c.pairScheduleSpecified && !explicitOrder && !c.band.passes && c.mpFinalQNormalize!="off" &&
+        c.qrForm==triangular::QForm::Auto && c.leftBasis=="auto" &&
+        c.mpFp16Tol==1e-2f && c.mpStage1Stop=="plateau";
+    // Order 64 uses the single-AIV kernel for the last stage only. The
+    // existing QR and compensated refresh still run in the mixed pipeline.
+    const bool finishEligible=c.accurateTail && order==64 && !c.emitB && !c.fixed &&
+        !c.profileStage3 && !c.block && !c.mpFp32Block && !c.pairScheduleSpecified &&
+        !c.skipSpecified && c.mpDiagLocalSweeps==1 && c.mpFinalQNormalize!="off" &&
+        c.projectionSteps<=1 && c.refreshAfter<=1 && c.tallFinal!="direct";
+    if(c.micro=="on" && !microEligible && !finishEligible)
+        throw std::runtime_error("--micro on requires an unblocked 8/16/24/32 square or a one-step 64-order mixed finish without B_rot");
+    c.useMicro=microEligible && c.micro!="off";
+    const bool aspectPanel=c.preset=="aspect" && c.rows!=c.cols && order==64 &&
+                           !explicitOrder && !c.band.passes && !c.mpFp16Block && !c.lowCapSpecified;
+    c.useMicroFinish=finishEligible && (c.micro=="on" || (aspectPanel && c.micro=="auto"));
+    if(c.useMicroFinish && aspectPanel && c.tallFinal=="auto") c.tallFinal="polish";
     if(c.IsIteration()) {
         if(c.qr=="off")
             throw std::runtime_error("iterated preconditioning requires QR");
@@ -242,10 +463,43 @@ static Config Parse(int argc, char** argv) {
         }
         if(!c.lowCapSpecified) c.mpFp16MaxSweeps=1;
         c.mpQr1Precision=blocked_jacobi::MpQr1Precision::Fp32;
+        if(!c.projectionSteps && c.tallFinal=="direct")
+            c.projectionSteps=std::max(1,c.refreshAfter);
         if(!c.projectionSteps)
-            c.projectionSteps=c.cols<512 ? 1 : (c.cols<2048 || c.cols>=8192 ? 3 : 4);
+            c.projectionSteps=order<512 ? 1 : (order<2048 || order>=8192 ? 3 : 4);
     }
     if(c.accurateTail && !c.refreshAfter) c.refreshAfter=1;
+    if(c.squareStripes && (c.squareTiles!=4 || c.refreshAfter!=1 || order%256 ||
+       c.leftBasis=="compact" || !SVD_REUSE_STAGE_STORAGE))
+        throw std::runtime_error("striped projection needs four tiles, refresh after step 1, direct basis and stage reuse");
+    if(c.tallSeed!="auto" && (!c.accurateTail || c.rows==c.cols || c.refreshAfter!=1))
+        throw std::runtime_error("--tall-seed requires rectangular mixed and refresh after step 1");
+    if(c.tallSeed=="qr" && c.lowCapSpecified)
+        throw std::runtime_error("--tall-seed qr has no FP16 sweeps");
+    if(c.tallFinal!="auto" && (!c.accurateTail || c.rows==c.cols))
+        throw std::runtime_error("--tall-final requires rectangular mixed with compensated refresh");
+    if(c.tallProduct!="auto" && (!c.accurateTail || c.rows==c.cols))
+        throw std::runtime_error("--tall-product requires rectangular mixed with compensated refresh");
+    if(c.tallQr!="auto" && (!c.accurateTail || c.rows==c.cols || c.tallFinal=="direct"))
+        throw std::runtime_error("--tall-qr requires rectangular QR after compensated projection");
+    if(c.tallQr=="guarded" && !triangular::UseSinglePanel(std::max(c.rows,c.cols),order,c.qrForm,false))
+        throw std::runtime_error("--tall-qr guarded requires SVD_SINGLE_PANEL_QR, short side 64, aligned long side, thin Q");
+    if(c.tallProduct=="packed" && (!projection_contract::PackedRightSupported(order) || c.tallFinal=="direct"))
+        throw std::runtime_error("packed product requires INT8, QR finish and a short side divisible by 32 up to 512");
+    if(c.tallProduct=="columns" && (c.rows%64 || c.cols%64 || c.tallFinal=="direct" || c.tallQr=="guarded"))
+        throw std::runtime_error("columns product requires a 64-aligned rectangle with Householder QR");
+    if(c.tallProduct=="packed-columns" && (!projection_contract::PackedRightSupported(order)
+       || c.rows%64 || c.cols%64 || c.tallQr=="guarded"))
+        throw std::runtime_error("packed-columns requires INT8, 64-aligned sides, short side up to 512 and no guarded QR");
+    if(c.tallFinal=="polish" && !c.useMicroFinish)
+        throw std::runtime_error("--tall-final polish requires --micro on and a short side of 64");
+    if((c.tallFinal=="factor" || c.tallFinal=="polish") && c.emitB)
+        throw std::runtime_error("--tall-final factor or polish requires no B_rot");
+    if(c.tallFinal=="direct" && (c.emitB || c.refreshAfter!=c.projectionSteps ||
+       c.qrForm!=triangular::QForm::Auto || c.leftBasis!="auto"))
+        throw std::runtime_error("--tall-final direct requires no B_rot and refresh at the last step without Q overrides");
+    if(c.traceQr && (!c.accurateTail || c.rows==c.cols))
+        throw std::runtime_error("--trace-qr requires mixed with a rectangular refresh");
     if(c.refreshAfter>c.projectionSteps) throw std::runtime_error("refresh beyond final projection step");
     if (c.local != 1) throw std::runtime_error("--local-sweeps must be 1: each pair is visited once per global sweep");
     if(c.mpDiagLocalSweeps<1||c.mpDiagLocalSweeps>4)
@@ -254,7 +508,7 @@ static Config Parse(int argc, char** argv) {
        (c.batch!=1 || (c.cores!=0 && c.cores!=40) || !c.overlap || c.pipelineJobs || c.rAccumulate ||
         c.precision=="fp16"))
         throw std::runtime_error("unchanged-pair skipping requires one matrix, 40 AIVs, core-local scheduling, and FP32-capable non-R-accumulation mode");
-    if (c.rows < 1 || c.rows > 8192 || c.cols < 1 || c.cols > 8192 || c.batch < 1 || c.batch > 1000000 ||
+    if (c.rows < 1 || (c.rows > 8192 && !c.tsqrLeafRows && !c.squareTiles) || c.cols < 1 || (c.cols > 8192 && !c.squareTiles) || c.batch < 1 || c.batch > 1000000 ||
         (c.block != 0 && c.block != 16 && c.block != 32 && c.block != 64) || c.sweeps < 1 || c.sweeps > 200 ||
         c.repeat < 1 || c.repeat > 100 || c.cores < 0 || c.pipelineJobs < 0 ||
         (!c.overlap && c.pipelineJobs != 0) || !std::isfinite(c.tol) || c.tol < 1e-8f || c.tol > 1e-2f ||
@@ -277,13 +531,15 @@ static Config Parse(int argc, char** argv) {
     if(c.mpQr1PrecisionExplicit && c.precision!="mixed-toms25")
         throw std::runtime_error("--mp-qr1-precision applies only to --precision mixed-toms25");
     if(c.precision=="mixed-toms25" || c.IsIteration()) {
-        if(!blocked_jacobi::IsMixedPipelineShapeSupported(c.rows,c.cols))
-            throw std::runtime_error("V_low requires 1 <= cols <= rows <= 8192");
-        if(c.device!=1 || c.batch!=1 || (c.cores!=0 && c.cores!=40) ||
+        if(!c.squareTiles && !c.tsqrLeafRows && !blocked_jacobi::IsMixedPipelineShapeSupported(wide?c.cols:c.rows,order))
+            throw std::runtime_error("mixed-toms25 and fp32-iter require 1 <= cols <= rows <= 8192");
+        if(c.batch!=1 && !(c.useMicro && (c.preset=="aspect" || c.micro=="on")))
+            throw std::runtime_error("batch>1 requires mixed --preset aspect or --micro on, an 8/16/24/32 square and --no-b-rot");
+        if(c.device!=1 || (c.cores!=0 && c.cores!=40) ||
            c.rAccumulate || !c.overlap || c.pipelineJobs || !c.initQFile.empty())
-            throw std::runtime_error("V_low requires device 1, batch 1 and automatic 20 AIC / 40 AIV");
-        if(c.mpFinalQNormalize=="on" && !c.computeU)
-            throw std::runtime_error("--mp-final-q-normalize on requires --compute-u");
+            throw std::runtime_error("V_low requires device 1 and automatic 20 AIC / 40 AIV");
+        if(c.mpFinalQNormalize=="on" && !(wide?c.computeVt:c.computeU))
+            throw std::runtime_error("--mp-final-q-normalize on requires the long-side factor");
         auto validBlock=[](int b){return b==0||b==16||b==32||b==64;};
         if(!validBlock(c.mpFp16Block)||!validBlock(c.mpFp32Block)||
            c.mpFp16MaxSweeps<1||c.mpFp16MaxSweeps>200||
@@ -291,10 +547,26 @@ static Config Parse(int argc, char** argv) {
             throw std::runtime_error("invalid V_low tuning argument");
         if(!c.skipSpecified || c.precision=="mixed-toms25") c.skipUnchangedPairs=true;
         c.preserveSmallVt=true;
-        const auto blocks=SelectMixedBlockSizes(c.cols,c.batch,c.mpFp16Block,c.mpFp32Block);
+        const auto blocks=SelectMixedBlockSizes(order,c.batch,c.mpFp16Block,c.mpFp32Block);
         c.mpFp16Block=blocks.fp16Block; c.mpFp32Block=blocks.fp32Block;
         c.mpFp16BlockAuto=!blocks.fp16Explicit; c.mpFp32BlockAuto=!blocks.fp32Explicit;
-        const int nb=std::max(2,((c.cols+c.mpFp32Block-1)/c.mpFp32Block+1)/2*2);
+        if(c.squareTiles && (order%(2*c.mpFp16Block) || order%(2*c.mpFp32Block) ||
+           (order>8192 && (c.mpFp16Block!=64 || c.mpFp32Block!=64))))
+            throw std::runtime_error("tiled QR needs full row block pairs, block64 above 8192");
+        const int nb=std::max(2,((order+c.mpFp32Block-1)/c.mpFp32Block+1)/2*2);
+        if(presetBand) {
+            const int divisor=c.rows!=c.cols && order==320 ? 8 : 16;
+            c.band.passes=4;
+            if(!c.band.width) c.band.width=std::max(1,nb/divisor);
+            if(!layoutSpecified) c.band.compact=true;
+        }
+        if(c.band.passes) {
+            if(!c.band.width) c.band.width=std::max(1,nb/8);
+            if(c.band.compact && 2*c.band.width>=nb)
+                throw std::runtime_error("compact band width must be less than half the block count");
+            if(!c.skipUnchangedPairs || !c.band.Valid(nb,c.sweeps))
+                throw std::runtime_error("initial band requires pair caching, 4..256 blocks, width <= blocks-2 and at least one unrestricted sweep");
+        }
         if(c.skipUnchangedPairs && nb>256) throw std::runtime_error("unchanged-pair skipping supports at most 256 row blocks");
     }
     return c;
@@ -336,8 +608,8 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
     c.block = SelectBlockSize(effectiveK, requested.batch, requested.block);
     if (useQr) {
         c.rows = c.cols = k;
-        // Wide recovery needs J even if the caller requests only sigma/Vt.
-        c.computeU = requested.computeU || requested.rows < requested.cols;
+        // A wide right factor is recovered from J*A. Values alone need no J.
+        c.computeU = requested.computeU || (requested.computeVt && requested.rows < requested.cols);
     }
     if(c.skipUnchangedPairs) {
         const int skipNb=std::max(2,((c.rows+c.block-1)/c.block+1)/2*2);
@@ -390,9 +662,11 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
         flags(static_cast<size_t>(scratchCount) * 8 * sizeof(float)),
         scales(static_cast<size_t>(c.batch) * (allAiv + 1 + (balanceHalf ? nb + (c.computeU ? rp : 0) : 0)) * 8 * sizeof(float)),
         status((aiv + 1) * 8 * sizeof(int32_t)),
-        sync(syncLines * 64), bout(input.bytes),
+        sync(syncLines * 64),
+        // Norms always occupy batch*rows FP32 elements until the final sort.
+        bout(c.emitB?input.bytes:static_cast<size_t>(c.batch)*c.rows*sizeof(float)),
         sout(static_cast<size_t>(c.batch) * rank * sizeof(float)),
-        vtout(static_cast<size_t>(c.batch) * rank * c.cols * sizeof(float));
+        vtout(c.computeVt?static_cast<size_t>(c.batch) * rank * c.cols * sizeof(float):0);
     // AIVs construct Q's identity rows directly in UB on every invocation.
     const size_t identityBytes = c.computeU ? static_cast<size_t>(rp) * rp * storageElementBytes : 0;
     DeviceBuffer identity(c.initQFile.empty()?0:static_cast<size_t>(c.batch)*c.rows*c.rows*sizeof(float)), q(identityBytes * c.batch),
@@ -455,7 +729,8 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
             c.computeU ? 1 : 0, c.gramL0c ? 1 : 0, c.rAccumulate ? 1 : 0,
             blocked_jacobi::Stage3ProfilePrecision(
                 (c.precision == "fp16" ? (balanceHalf ? 33 : 1) : c.preserveSmallVt ? 2 : 0) |
-                (c.skipUnchangedPairs ? 4 : 0) | blocked_jacobi::PairScheduleFlags(pairPlan),c.profileStage3),
+                (c.skipUnchangedPairs ? 4 : 0) | (c.emitB ? 0 : blocked_jacobi::kSkipRotatedOutput) |
+                blocked_jacobi::PairScheduleFlags(pairPlan),c.profileStage3),
             rect ? rect->descriptor.ptr : nullptr, aic));
         ACL(aclrtRecordEvent(end, runtime.stream));
         ACL(aclrtSynchronizeStream(runtime.stream));
@@ -489,6 +764,7 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
         }
         const double hostMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         float deviceMs = 0; ACL(aclrtEventElapsedTime(&deviceMs, begin, end));
+#ifndef SVD_CAMODEL_GRAPH
         if (rect) {
             // ACL 8.2 returns event timestamps quantized to microseconds;
             // SYS_CNT retains raw ticks. Recover and validate their integer
@@ -518,6 +794,7 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
             jacobiTimes.push_back((stamps[6]-stamps[5])/ticksPerMs);
             recoveryTimes.push_back((stamps[7]-stamps[6])/ticksPerMs);
         }
+#endif
         status.Download(state.data());
         std::vector<int64_t> signals;
         if (split < 0) {
@@ -571,14 +848,20 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
     auto& finalS = rect ? rect->sout : sout;
     auto& finalV = rect ? rect->vtout : vtout;
     auto& outputQ = rect ? rect->qout : qout;
-    std::vector<float> bt(original.size()), sigma(finalS.bytes / sizeof(float)), vt(finalV.bytes / sizeof(float));
-    finalB.Download(bt.data()); finalS.Download(sigma.data()); finalV.Download(vt.data());
+    std::vector<float> bt(c.emitB?original.size():0), sigma(finalS.bytes / sizeof(float)), vt(finalV.bytes / sizeof(float));
+    if (c.emitB) finalB.Download(bt.data());
+    finalS.Download(sigma.data());
+    if (c.computeVt) finalV.Download(vt.data());
     if (!std::all_of(sigma.begin(), sigma.end(), [](float x){ return std::isfinite(x); }) ||
         !std::all_of(bt.begin(), bt.end(), [](float x){ return std::isfinite(x); }) ||
         !std::all_of(vt.begin(), vt.end(), [](float x){ return std::isfinite(x); }))
         throw std::runtime_error("SVD result exceeds FP32 output range or nonfinite device output");
     std::filesystem::create_directories(c.output);
-    Write(c.output + "/B_rot.bin", bt); Write(c.output + "/sigma.bin", sigma); Write(c.output + "/Vt.bin", vt);
+    Write(c.output + "/sigma.bin", sigma);
+    if (c.emitB) Write(c.output + "/B_rot.bin", bt);
+    else std::filesystem::remove(c.output + "/B_rot.bin");
+    if (c.computeVt) Write(c.output + "/Vt.bin", vt);
+    else std::filesystem::remove(c.output + "/Vt.bin");
     if (requested.computeU) {
         std::vector<float> qhost(outputQ.bytes / sizeof(float));
         std::vector<int32_t> order(qorder.bytes / sizeof(int32_t));
@@ -605,6 +888,8 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
             << ", \"qr_mode\": \"" << requested.qr << "\""
             << ", \"precision\": \"" << c.precision << "\""
             << ", \"preserve_small_vt\": " << (c.preserveSmallVt ? "true" : "false")
+            << ", \"compute_vt\": " << (requested.computeVt ? "true" : "false")
+            << ", \"b_rows\": " << (requested.emitB ? requested.rows : 0)
             << ", \"jacobi_rows\": " << c.rows << ", \"jacobi_cols\": " << c.cols
             << ", \"qr_workspace_bytes\": " << (rect ? rect->WorkspaceBytes() : 0)
             << ", \"qr_aic\": " << (useQr ? 20 : 0) << ", \"qr_aiv\": " << (useQr ? 40 : 0)
@@ -643,6 +928,8 @@ static int Run(const Config& requested,const std::vector<float>* loadedInput=nul
             << ",\n  \"phase_overlap\": " << (split > 0 ? "true" : "false")
             << ", \"core_local_pipeline\": " << (split < 0 ? "true" : "false")
             << ", \"stage3_pair_schedule\": \"" << blocked_jacobi::PairScheduleName(pairPlan) << "\""
+            << ", \"stage3_joint_q\": " << (split<0 && blocked_jacobi::JoinShortQ(
+                jobs,aic,c.computeU,c.rAccumulate) ? "true" : "false")
             << ", \"identity_apply_elision\": " << (split < 0 ? "true" : "false")
             << ", \"synchronization\": \"" << (split < 0 ? "block_versions_two_slots" : "global_phases") << "\""
             << ", \"global_barriers_per_sweep\": " << (split < 0 ? 1 : (split > 0 ? 5 : 4) * rounds + 1)

@@ -2,8 +2,58 @@
 #include <cstdint>
 #include "pair_schedule_policy.hpp"
 
+#ifndef SVD_ROTATE_PAIR_SLOTS
+#define SVD_ROTATE_PAIR_SLOTS 0
+#endif
+
 namespace blocked_jacobi {
-__aicore__ inline int32_t PairBlock(int32_t pair, int32_t half, int32_t round, int32_t nb)
+// Short stages use a sweep-long physical assignment. Changing slot
+// ownership would race outstanding Gram/Apply/Q. Instead leave the queue
+// and scratch index intact and rotate the logical pairing by one per round.
+// The first endpoint in the circle order (second in the antidiagonal
+// order) then stays in the same slot except at the cyclic boundary.
+__aicore__ inline int32_t PermutePairSlot(int32_t slot, int32_t round, int32_t nb)
+{
+    if (!SVD_ROTATE_PAIR_SLOTS || nb>64 || !(nb&(nb-1))) return slot;
+    const int h=nb/2;
+    const int p=slot+round; // p < 3*h, with 0 <= round <= nb-2
+    return p>=nb ? p-nb : p>=h ? p-h : p;
+}
+
+__aicore__ inline int32_t PhysicalPairCoordinate(int32_t coord, int32_t round, int32_t nb)
+{
+    if (!SVD_ROTATE_PAIR_SLOTS || nb>64 || !(nb&(nb-1))) return coord;
+    const int p=(coord>>1)-round;
+    const int slot=p<-(nb/2) ? p+nb : p<0 ? p+nb/2 : p;
+    return 2*slot+(coord&1);
+}
+
+// 2 is invertible modulo the odd period. The two finite endpoints
+// (round +/- pair)/2 have sum round and difference pair modulo period.
+// The remaining endpoint round/2 plays the fixed block in pair zero.
+__aicore__ inline int32_t AntiPairBlock(int32_t pair, int32_t half, int32_t round, int32_t nb)
+{
+    if (pair==0 && half==0) return nb-1;
+    const int period=nb-1;
+    int pos=round+(half?-pair:pair);
+    if (pos<0) pos+=period;
+    else if (pos>=period) pos-=period;
+    return (pos+((pos&1)?period:0))>>1;
+}
+
+__aicore__ inline int32_t AntiPairCoordinate(int32_t block, int32_t round, int32_t nb)
+{
+    if (block==nb-1) return 0;
+    const int period=nb-1;
+    int delta=2*block-round;
+    if (delta<0) delta+=period;
+    else if (delta>=period) delta-=period;
+    if (delta==0) return 1;
+    return delta<nb/2?2*delta:2*(period-delta)+1;
+}
+
+__aicore__ inline int32_t PairBlock(int32_t pair, int32_t half, int32_t round, int32_t nb,
+                                    bool anti=kDefaultAnti)
 {
     // For a power-of-two field use the 1-factorization x <-> x XOR mask.
     // Insert a zero at mask's lowest set bit to enumerate exactly one endpoint.
@@ -13,12 +63,15 @@ __aicore__ inline int32_t PairBlock(int32_t pair, int32_t half, int32_t round, i
         const int x = pair + (pair & -bit);
         return half == 0 ? x : (x ^ mask);
     }
+    pair=PermutePairSlot(pair,round,nb);
+    if (anti) return AntiPairBlock(pair,half,round,nb);
     const int32_t pos = half == 0 ? pair : nb - 1 - pair;
     return pos == 0 ? 0 : 1 + (pos - 1 + nb - 1 - round) % (nb - 1);
 }
 
 // Inverse of the selected pairing. Returns 2*pair + half.
-__aicore__ inline int32_t PairCoordinate(int32_t block, int32_t round, int32_t nb)
+__aicore__ inline int32_t PairCoordinate(int32_t block, int32_t round, int32_t nb,
+                                         bool anti=kDefaultAnti)
 {
     if ((nb & (nb - 1)) == 0) {
         const int mask = round + 1;
@@ -27,8 +80,11 @@ __aicore__ inline int32_t PairCoordinate(int32_t block, int32_t round, int32_t n
         const int x = second ? (block ^ mask) : block;
         return 2 * ((x & (bit-1)) | ((x >> 1) & -bit)) + int(second);
     }
+    if (anti)
+        return PhysicalPairCoordinate(AntiPairCoordinate(block,round,nb),round,nb);
     const int pos = block == 0 ? 0 : 1 + (block - 1 + round) % (nb - 1);
-    return pos < nb / 2 ? 2 * pos : 2 * (nb - 1 - pos) + 1;
+    const int coord = pos < nb / 2 ? 2 * pos : 2 * (nb - 1 - pos) + 1;
+    return PhysicalPairCoordinate(coord,round,nb);
 }
 
 // Adjacent AIV IDs share an AIC. Distribute the first wave across all AICs
@@ -112,6 +168,61 @@ __aicore__ inline int64_t CorePairCount(int core, int groups, int jobs, int roun
     const int rank = (core + 2 * groups - offset) % groups;
     const int64_t owned = (count + groups - 1 - rank) / groups;
     return balanced ? owned : owned * rounds;
+}
+
+// The queue slot owns the scratch. Row numbers are local to the matrix.
+// Carry the chosen endpoints to the Gram, rotation, B and delayed Q work.
+// A stalled reader cannot distinguish an invalid publication from a late
+// producer. Check the rows and the zero-based epoch at the release site,
+// including identity rotations and launches which do not accumulate Q.
+__aicore__ inline bool ValidRowPublication(int a,int b,int epoch,int begin,int rounds,int jobs) {
+    const auto extent=static_cast<unsigned>(jobs)*2u;
+    const auto offset=static_cast<unsigned>(epoch)-static_cast<unsigned>(begin);
+    return static_cast<unsigned>(a)<extent && static_cast<unsigned>(b)<extent && a!=b &&
+           offset<static_cast<unsigned>(rounds);
+}
+
+struct PairTask {
+    int job,round,a,b;
+    bool padding;
+};
+
+__aicore__ inline PairTask FullPairTask(int job,int round,int nb,bool anti=kDefaultAnti) {
+    const int p=job%(nb/2);
+    return {job,round,PairBlock(p,0,round,nb,anti),PairBlock(p,1,round,nb,anti),false};
+}
+
+// Distance d is split into two matchings: chunks of d consecutive
+// endpoints starting at 0 or d, then every 2*d. Each (i,i+d) appears
+// once. Unmatched vertices occupy negative-request slots so every
+// row version still advances exactly once, including an uneven tail.
+__aicore__ inline PairTask CompactPairTask(int job,int round,int nb) {
+    const int d=round/2+1, start=(round&1)*d;
+    const int runs=(nb-start)/(2*d), rest=nb-start-runs*(2*d);
+    const int active=runs*d+(rest>d ? rest-d : 0);
+    const int raw=job+round, h=nb/2;
+    const int p=raw>=nb ? raw-nb : raw>=h ? raw-h : raw;
+    if (p<active) {
+        const int a=start+p+(p/d)*d;
+        return {job,round,a,a+d,false};
+    }
+    // Unmatched rows are the prefix [0,start) and the gap in the tail.
+    const int x=2*(p-active), gap=runs*d+active;
+    return {job,round,x<start ? x : x+gap,x+1<start ? x+1 : x+1+gap,true};
+}
+
+__aicore__ inline PairTask CurrentPair(PairCursor cursor,int nb,int jobs,bool balanced,bool compact,
+                                       bool anti=kDefaultAnti) {
+    if (compact) return CompactPairTask(cursor.job,cursor.round,nb);
+    if (InterleaveLongPairs(nb,jobs,balanced,anti)) {
+        // Slots 2*i and 2*i+1 own i and jobs-1-i. Swap the two on
+        // alternate groups of 40 so one AIV sees both ends of the
+        // distance range. A final unpaired slot maps to the midpoint.
+        const int i=cursor.job/2;
+        const bool far=((cursor.job ^ (cursor.job/40))&1)!=0;
+        return FullPairTask(far?jobs-1-i:i,cursor.round,nb,anti);
+    }
+    return FullPairTask(cursor.LogicalJob(nb,jobs,balanced),cursor.round,nb,anti);
 }
 
 // Logical pairs move between queues while other rounds are still live.

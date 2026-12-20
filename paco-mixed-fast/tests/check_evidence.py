@@ -422,7 +422,9 @@ def main():
     assert all(r['status']=='passed' or r['case']=='clustered_8192'
                for r in strict_rows if r['mode']!='original')
     variant=read(DATA/'extended/broad_variant.json')
-    header=HERE/'src/gram_refinement_options.hpp'
+    # Recreate the archived 32/128 trial with its exact compiler input.
+    # The current header is checked independently by verify_package().
+    header=HERE/'evidence/aspect/baseline/gram_refinement_options.hpp'
     assert digest(header)==variant['baseline_header']
     before,after=variant['replacement']
     assert (before,after)==('kGramCandidateLimit = 32;','kGramCandidateLimit = 128;')

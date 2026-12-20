@@ -35,6 +35,11 @@ int main() {
 #if defined(SVD_FLOAT_PROJECTION)
     static_assert(projection_contract::kFinalExponent==-53);
     static_assert(projection_contract::kDigits==10 && projection_contract::kActive==6);
+#elif defined(SVD_RADIX256_PROJECTION)
+    static_assert(projection_contract::kDigits==6 && projection_contract::kRadix==256);
+    static_assert(projection_contract::DigitScale(false)==64 && projection_contract::ResultExponent(false)==-52);
+    static_assert(projection_contract::DigitScale(true)==32 && projection_contract::ResultExponent(true)==-50);
+    static_assert(projection_contract::PackedRightSupported(320));
 #else
     static_assert(projection_contract::kFinalExponent==-52);
     static_assert(projection_contract::kDigits==7 && projection_contract::kDigitBytes==1);
@@ -46,13 +51,20 @@ int main() {
             coverage[(i/kTile)%kLanes]+=std::min(kTile,count-i);
         for (int lane=0; lane<kLanes; ++lane)
             assert(ExpectedElements(count,lane)==coverage[lane]);
+        const int stride=PlaneStride(count);
+        assert(stride>=count && stride-count<128 && stride%128==0);
+        std::fill(coverage.begin(),coverage.end(),0);
+        for(int i=0;i<count;i+=kMergeTile)
+            coverage[(i/kMergeTile)%kLanes]+=std::min(kMergeTile,count-i);
+        for(int lane=0;lane<kLanes;++lane)
+            assert(ExpectedElements(count,lane,kMergeTile)==coverage[lane]);
     }
     // Every admissible even block count, including n=8192, b=16.
     for (int nb=2; nb<=512; nb+=2) {
-        std::vector<unsigned char> seen(nb*nb);
+        std::vector<unsigned char> seen(nb*nb), anti(nb*nb);
         std::vector<int> last(nb,-1);
         for (int r=0; r<nb-1; ++r) {
-            std::vector<bool> queued(nb/2);
+            std::vector<bool> queued(nb/2), interleaved(nb/2);
             for (int j=0; j<nb/2; ++j) {
                 PairCursor cursor{j,r,j};
                 const int assigned=cursor.LogicalJob(nb,nb/2,true);
@@ -61,7 +73,48 @@ int main() {
                 if (nb & (nb-1)) assert(assigned==j);
                 assert(cursor.LogicalJob(nb,nb/2,false)==j);
                 assert(cursor.LogicalJob(nb,nb,true)==j);
+                const int h=nb/2;
+                const bool mix=SVD_INTERLEAVE_LONG_PAIRS && h>=60 && h%2;
+                assert(InterleaveLongPairs(nb,h,true,true)==mix);
+                assert(!InterleaveLongPairs(nb,h,true,false));
+                assert(!InterleaveLongPairs(nb,h,false,true));
+                assert(!InterleaveLongPairs(nb,2*h,true,true));
+                const int permuted=j%2==j/40%2?j/2:h-1-j/2;
+                const int expected=mix ? permuted : assigned;
+                const auto task=CurrentPair(cursor,nb,h,true,false,true);
+                assert(task.job==expected && !interleaved[expected]);
+                interleaved[expected]=true;
+                assert(task.round==r && !task.padding);
+                assert(task.a==PairBlock(expected,0,r,nb,true));
+                assert(task.b==PairBlock(expected,1,r,nb,true));
+                assert(CurrentPair(cursor,nb,h,true,false,false).job==assigned);
+                assert(CurrentPair(cursor,nb,h,false,false,true).job==j);
+                assert(CurrentPair(cursor,nb,2*h,true,false,true).job==j);
                 int a=PairBlock(j,0,r,nb), b=PairBlock(j,1,r,nb);
+                const int x=AntiPairBlock(j,0,r,nb), y=AntiPairBlock(j,1,r,nb);
+                assert(x>=0 && x<nb && y>=0 && y<nb && x!=y);
+                assert(AntiPairCoordinate(x,r,nb)==2*j && AntiPairCoordinate(y,r,nb)==2*j+1);
+                if (j) assert((x+y)%(nb-1)==r);
+                else assert(x==nb-1 && (2*y)%(nb-1)==r);
+                const bool rotate=SVD_ROTATE_PAIR_SLOTS && nb<=64 && (nb&(nb-1));
+                const int p=rotate ? (j+r)%(nb/2) : j;
+                assert(PermutePairSlot(j,r,nb)==p);
+                for(int side=0;side<2;++side)
+                    assert(PhysicalPairCoordinate(2*p+side,r,nb)==2*j+side);
+                if (nb&(nb-1)) {
+                    for(int side=0;side<2;++side) {
+                        int pos=side ? nb-1-p : p;
+                        int circle=pos==0 ? 0 : 1+(pos-1+nb-1-r)%(nb-1);
+                        const int logical=SVD_ANTIDIAGONAL_PAIRS ? AntiPairBlock(p,side,r,nb) : circle;
+                        assert((side?b:a)==logical);
+                        for(bool useAnti:{false,true}) {
+                            const int v=PairBlock(j,side,r,nb,useAnti);
+                            assert(v==(useAnti?AntiPairBlock(p,side,r,nb):circle));
+                            assert(PairCoordinate(v,r,nb,useAnti)==2*j+side);
+                        }
+                    }
+                }
+                assert(!anti[std::min(x,y)*nb+std::max(x,y)]++);
                 assert(a>=0 && a<nb && b>=0 && b<nb && a!=b);
                 assert(last[a]!=r && last[b]!=r);
                 last[a]=last[b]=r;
@@ -72,7 +125,7 @@ int main() {
             }
         }
         for (int a=0; a<nb; ++a)
-            for (int b=a+1; b<nb; ++b) assert(seen[a*nb+b]==1);
+            for (int b=a+1; b<nb; ++b) assert(seen[a*nb+b]==1 && anti[a*nb+b]==1);
     }
     // Verify both the queue enumeration used by the consumer and the
     // independent flattened ownership formula. Include initially idle lanes,

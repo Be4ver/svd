@@ -6,6 +6,7 @@
 
 #include <kernel_operator.h>
 #include "paco_gemm_tile_policy.hpp"
+#include "gram_diagonal_policy.hpp"
 
 __aicore__ inline constexpr int ceil_div(int x, int y)
 {
@@ -483,12 +484,15 @@ public:
     // tile; the second slot prefetches the next same-shaped tile over MMAD.
     static constexpr int PAIRED_GRAM_L1_K = 256;
     __aicore__ inline void CopyPairedGramL1Tile(
-        AscendC::LocalTensor<B_T> dst, int k, int nk, int da) {
+        AscendC::LocalTensor<B_T> dst, int k, int nk, int da, bool cross=false) {
         AscendC::Nd2NzParams copy;
         copy.ndNum = 1; copy.nValue = pairBlock; copy.dValue = nk;
         copy.srcDValue = K; copy.dstNzC0Stride = da; copy.dstNzNStride = 1;
         AscendC::DataCopy(dst, b_global_tensor[pairRow0 * K + k], copy);
-        AscendC::DataCopy(dst[pairBlock * C0], b_global_tensor[pairRow1 * K + k], copy);
+        // In a cross-only tile, X and Y each occupy a separate compact
+        // NZ panel. nk is padded to a multiple of 32 by the caller.
+        const int second=(SVD_REUSE_GRAM_DIAGONAL && cross) ? pairBlock*nk : pairBlock*C0;
+        AscendC::DataCopy(dst[second], b_global_tensor[pairRow1 * K + k], copy);
     }
 
     __aicore__ inline void EnqueuePairedGramL0Pair(
@@ -517,8 +521,10 @@ public:
     // consumed by MTE1 while the next slot is filled by MTE2; each slot is
     // released only after its last L0B load. L0 K chunks and the one final
     // Fixpipe keep FP32 accumulation resident until publication.
-    __aicore__ inline void ProcessResidentPairedGramFp32(int d, int width) {
-        const int da = ceil_round(d, 16);
+    __aicore__ inline void ProcessResidentPairedGramFp32(int d, int width, int plane=0, bool reuse=false) {
+        const bool cross=SVD_REUSE_GRAM_DIAGONAL && reuse;
+        const int side=cross ? pairBlock : d;
+        const int da = ceil_round(side, 16);
         static constexpr uint8_t pad[4]{};
         auto out = co1_t_que.AllocTensor<C_T>();
         // At d=64 each L0 operand fits 128 K values per row in its 32 KiB slot.
@@ -537,7 +543,7 @@ public:
                 AscendC::SetFmatrix(1, ceil_round(nk, C0), pad, AscendC::FmatrixMode::FMATRIX_RIGHT);
                 AscendC::SetFmatrix(1, da, pad, AscendC::FmatrixMode::FMATRIX_LEFT);
                 auto current = b1_t_que.AllocTensor<B_T>();
-                CopyPairedGramL1Tile(current, k, nk, da);
+                CopyPairedGramL1Tile(current, k, nk, da, cross);
                 b1_t_que.EnQue(current);
                 x1 = b1_t_que.DeQue<B_T>();
             }
@@ -549,7 +555,7 @@ public:
                 // Fmatrix shape stays fixed while current MMAD consumes x1.
                 if (nextNk == nk) {
                     auto next = b1_t_que.AllocTensor<B_T>();
-                    CopyPairedGramL1Tile(next, nextK, nextNk, da);
+                    CopyPairedGramL1Tile(next, nextK, nextNk, da, cross);
                     b1_t_que.EnQue(next);
                     prefetched = true;
                 }
@@ -567,22 +573,32 @@ public:
                 AscendC::LoadData2dParams bt;
                 bt.startIndex = da * o * chunkK / (16 * C0);
                 bt.repeatTimes = da / 16 * (ka / C0); bt.srcStride = 1;
-                AscendC::LoadData(bx, x1, bt);
+                const int yBase=cross ? nk*pairBlock : 0;
+                AscendC::LoadData(bx, x1[yBase], bt);
                 b2_t_que.EnQue(bx);
                 ax = a2_t_que.DeQue<A_T>(); bx = b2_t_que.DeQue<B_T>();
                 AscendC::MmadParams mm;
-                mm.m = max(d, 2); mm.n = d; mm.k = kc;
+                mm.m = max(side, 2); mm.n = side; mm.k = kc;
                 mm.cmatrixInitVal = tile == 0 && o == 0;
                 AscendC::Mmad(out, ax, bx, mm);
-                if (d * d < 2560) AscendC::PipeBarrier<PIPE_M>();
+                if (side * side < 2560) AscendC::PipeBarrier<PIPE_M>();
                 a2_t_que.FreeTensor(ax); b2_t_que.FreeTensor(bx);
             }
             b1_t_que.FreeTensor(x1);
         }
         co1_t_que.EnQue(out); out = co1_t_que.DeQue<C_T>();
         AscendC::FixpipeParamsV220 fix;
-        fix.nSize = d; fix.mSize = d; fix.srcStride = da; fix.dstStride = N;
+        fix.nSize = side; fix.mSize = side; fix.srcStride = da; fix.dstStride = cross ? side : N;
         StoreOutput(0, out, fix);
+        if (SVD_REUSE_GRAM_DIAGONAL && plane && !cross) {
+            // L0C is NZ with m stride da and 16 columns per fractal.
+            // Both extra FIX writes precede the same GramAck publication.
+            fix.nSize=pairBlock;
+            fix.mSize=pairBlock;
+            fix.dstStride=pairBlock;
+            StoreOutput(plane+pairRow0*pairBlock, out, fix);
+            StoreOutput(plane+pairRow1*pairBlock, out[pairBlock*(da+16)], fix);
+        }
         co1_t_que.FreeTensor(out);
     }
 
@@ -663,9 +679,9 @@ public:
         co1_t_que.FreeTensor(out);
     }
 
-    __aicore__ inline void ProcessResidentPairedGram(int d, int width) {
+    __aicore__ inline void ProcessResidentPairedGram(int d, int width, int plane=0, bool cross=false) {
         if constexpr (sizeof(A_T) == 2) ProcessResidentPairedGramFp16(d, width);
-        else ProcessResidentPairedGramFp32(d, width);
+        else ProcessResidentPairedGramFp32(d, width, plane, cross);
     }
 
     __aicore__ inline void Process(int offsetA, int offsetB, int offsetC, int blockM, int blockN, int blockK, bool isTransposeB, bool if_atomicadd) {

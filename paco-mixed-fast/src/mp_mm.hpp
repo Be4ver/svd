@@ -18,11 +18,15 @@ public:
     void* ptr=nullptr; size_t bytes;
     // Only pass reuse for non-overlapping lifetimes on the same ACL stream.
     // Every view has its own logical extent, including disabled (null) outputs.
-    explicit Buffer(size_t n, const Buffer* reuse=nullptr):bytes(n) {
+    explicit Buffer(size_t n, const Buffer* reuse=nullptr, size_t offset=0):bytes(n) {
+        // Explicit slices are never silently reallocated. A nested view
+        // is relative to its parent's pointer, not the allocation origin.
+        if(offset && (!reuse || offset%64 || offset>reuse->bytes || n>reuse->bytes-offset))
+            throw std::logic_error("invalid stage buffer slice");
         if(!n) return;
         if(reuse && reuse->bytes>=n) {
             allocation=reuse->allocation;
-            ptr=allocation.get();
+            ptr=static_cast<unsigned char*>(reuse->ptr)+offset;
         } else {
             Check(aclrtMalloc(&ptr,n,ACL_MEM_MALLOC_HUGE_FIRST),"malloc");
             allocation.reset(ptr,[](void* p){ aclrtFree(p); });
@@ -83,7 +87,8 @@ inline std::vector<float> Read(const std::string& path,size_t count) {
     std::ifstream f(path,std::ios::binary|std::ios::ate);
     if(!f || f.tellg()!=static_cast<std::streamoff>(count*4)) throw std::runtime_error("input size: "+path);
     std::vector<float> v(count); f.seekg(0); f.read(reinterpret_cast<char*>(v.data()),count*4);
-    if(!f) throw std::runtime_error("read: "+path); return v;
+    if(!f) throw std::runtime_error("read: "+path);
+    return v;
 }
 inline void Save(const std::string& path,const Buffer& b) {
     std::vector<float> v(b.bytes/4); b.Download(v.data());

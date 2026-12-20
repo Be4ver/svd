@@ -45,5 +45,7 @@ int main(){
 }
 '''
     (out/name).write_text(text)
-cmd=[link[0],*sum(flags,[]),str(out/'main.cpp'),'-o',str(out/'worker'),*link[link.index('-o')+2:]]
+# Prefer headers from this project even if a host-only rebuild reuses
+# device objects and include flags from a different checkout.
+cmd=[link[0],'-I'+str((a.project/'src').resolve()),*sum(flags,[]),str(out/'main.cpp'),'-o',str(out/'worker'),*link[link.index('-o')+2:]]
 subprocess.run(cmd,cwd=b,check=True)

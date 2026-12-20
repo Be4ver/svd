@@ -1,6 +1,7 @@
 #pragma once
 #include "fused_common.hpp"
 #include "pair_version_cache.hpp"
+#include "gram_diagonal_policy.hpp"
 #include "stage3_profile_layout.hpp"
 #include "stage3_profile_options.hpp"
 
@@ -31,11 +32,12 @@ public:
         if (qAccumJobs) total_ = qRelease_ + 1;
         initLines_ = total_;
         pairCacheEnabled_ = skipUnchangedPairs;
+        rowGenerations_ = UseRowGenerations(skipUnchangedPairs,blocks,maxSweeps);
         modEpochBase_ = total_;
         checkedEpochABase_ = modEpochBase_ + blocks;
         checkedEpochBBase_ = checkedEpochABase_ + blocks * blocks;
         pairModeBase_ = checkedEpochBBase_ + blocks * blocks;
-        skipStatsBase_ = pairModeBase_ + blocks * blocks;
+        skipStatsBase_ = modEpochBase_ + PairCacheWorkspaceLayout::PairCacheLines(blocks);
         skipStatsSweeps_ = maxSweeps;
         if (pairCacheEnabled_) total_ = skipStatsBase_ + workers * maxSweeps;
 #if SVD_PROFILE_STAGE3
@@ -78,27 +80,57 @@ public:
         DataSyncBarrier<MemDsbT::DDR>();
     }
 #endif
-    __aicore__ inline bool ShouldSkipPair(int job, int round, int sweep, int nb)
+    __aicore__ inline void SetDiagonalPlane(int base) { diagonalPlane_ = base; }
+    __aicore__ inline int DiagonalPlane() const { return diagonalPlane_; }
+    __aicore__ inline bool LinkedRows() const { return kRowGenerations && rowGenerations_; }
+    __aicore__ inline bool ShouldSkipPair(PairTask task, int sweep, int nb, int epoch, bool& cross,
+                                        int64_t rowA, int64_t rowB)
     {
+        cross=false;
         if (!pairCacheEnabled_ || sweep == 0) return false;
-        const int m = job / (nb / 2), pair = job % (nb / 2);
-        const int a = m * nb + PairBlock(pair, 0, round, nb);
-        const int b = m * nb + PairBlock(pair, 1, round, nb);
+        const int base = task.job / (nb / 2) * nb;
+        const int a = base + task.a, b = base + task.b;
+#if SVD_COMPACT_PAIR_CACHE
+        const int64_t stamp = Read(checkedEpochABase_ + PairCheckIndex(a,b));
+        // A mode mismatch needs no row reads unless the diagonal path
+        // can independently reuse a previously computed self product.
+        if ((stamp & 3) != PairCheckMode(task.round) &&
+            !(SVD_REUSE_GRAM_DIAGONAL && diagonalPlane_)) return false;
+        const int64_t epochA = LinkedRows() ? RowGeneration(rowA) : Read(modEpochBase_ + a);
+        const int64_t epochB = LinkedRows() ? RowGeneration(rowB) : Read(modEpochBase_ + b);
+        const bool skip = CanSkipStampedPair(sweep,task.round,stamp,epochA,epochB);
+#else
         const int lo = a < b ? a : b, hi = a < b ? b : a;
         const int cache = lo * blocks_ + hi;
         const int mode = static_cast<int>(Read(pairModeBase_ + cache));
-        const int64_t epochA = Read(modEpochBase_ + a);
-        const int64_t epochB = Read(modEpochBase_ + b);
+        const int64_t epochA = Read(modEpochBase_ + lo);
+        const int64_t epochB = Read(modEpochBase_ + hi);
         const int64_t checkedA = Read(checkedEpochABase_ + cache);
         const int64_t checkedB = Read(checkedEpochBBase_ + cache);
-        return CanSkipUnchangedPair(sweep, round, mode, epochA, checkedA, epochB, checkedB);
+        const bool skip=CanSkipUnchangedPair(sweep, task.round, mode, epochA, checkedA, epochB, checkedB);
+#endif
+        if (SVD_REUSE_GRAM_DIAGONAL && diagonalPlane_ && !skip)
+            cross=CanReuseGramDiagonal(sweep,task.round,epoch,epochA,epochB);
+        return skip;
     }
-    __aicore__ inline void RecordPairResult(int job, int round, int nb, int epoch, bool changed)
+    __aicore__ inline void RecordPairResult(PairTask task, int nb, int epoch, bool changed)
     {
         if (!pairCacheEnabled_) return;
-        const int m = job / (nb / 2), pair = job % (nb / 2);
-        const int a = m * nb + PairBlock(pair, 0, round, nb);
-        const int b = m * nb + PairBlock(pair, 1, round, nb);
+        const int base = task.job / (nb / 2) * nb;
+        const int a = base + task.a, b = base + task.b;
+#if SVD_COMPACT_PAIR_CACHE
+        // Every previous check predates this matching. Advancing both
+        // row generations also invalidates this pair's previous stamp.
+        // In linked mode the AIC publishes both last writes together
+        // with the new B versions after FIX. Otherwise publish them here.
+        if (changed) {
+            if (LinkedRows()) return;
+            Publish(modEpochBase_ + a, epoch + 1);
+            Publish(modEpochBase_ + b, epoch + 1);
+        } else {
+            Publish(checkedEpochABase_ + PairCheckIndex(a,b), PairCheckStamp(task.round,epoch));
+        }
+#else
         const int lo = a < b ? a : b, hi = a < b ? b : a;
         const int cache = lo * blocks_ + hi;
         const int modeLine = pairModeBase_ + cache;
@@ -110,9 +142,10 @@ public:
             Publish(modEpochBase_ + b, epoch + 1);
             return;
         }
-        Publish(checkedEpochABase_ + cache, Read(modEpochBase_ + a));
-        Publish(checkedEpochBBase_ + cache, Read(modEpochBase_ + b));
-        Publish(modeLine, PairCheckMode(round));
+        Publish(checkedEpochABase_ + cache, Read(modEpochBase_ + lo));
+        Publish(checkedEpochBBase_ + cache, Read(modEpochBase_ + hi));
+        Publish(modeLine, PairCheckMode(task.round));
+#endif
     }
     __aicore__ inline void RecordSkipCount(int worker, int sweep, int count)
     {
@@ -136,11 +169,14 @@ public:
     }
     __aicore__ inline bool Aborted() { return Read(abort_) != 0; }
     __aicore__ inline void Abort() { Publish(abort_, 1); }
-    __aicore__ inline bool Wait(int line, int64_t value)
+    template<bool row>
+    __aicore__ inline bool WaitFor(int line, int64_t value, int64_t& observed)
     {
         const int64_t start = GetSystemCycle();
         int polls = 0;
-        while (Read(line) != value) {
+        for (;;) {
+            observed=Read(line);
+            if ((row ? RowEpoch(observed) : observed)==value) break;
             if ((++polls & 1023) == 0) {
                 if (Aborted()) return false;
                 // SYS_CNT watchdog, deliberately far above one task's latency.
@@ -148,6 +184,15 @@ public:
             }
         }
         return !Aborted();
+    }
+    __aicore__ inline bool Wait(int line, int64_t value)
+    {
+        int64_t ignored;
+        return WaitFor<false>(line,value,ignored);
+    }
+    __aicore__ inline bool WaitRow(int line, int epoch, int64_t& observed)
+    {
+        return WaitFor<true>(line,epoch,observed);
     }
     // A release may already be ahead when a slow AIV reaches this slot.
     __aicore__ inline bool WaitAtLeast(int line, int64_t value)
@@ -182,6 +227,7 @@ private:
     int profileBase_;
     bool profileEnabled_;
 #endif
-    bool pairCacheEnabled_;
+    bool pairCacheEnabled_, rowGenerations_;
+    int diagonalPlane_=0;
 };
 }

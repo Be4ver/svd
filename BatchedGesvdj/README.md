@@ -1,6 +1,6 @@
 # BatchedGesvdj
 
-FP32 batched SVD for Ascend 910B3, supporting `1 <= m,n <= 32` and arbitrary positive batch sizes. The implementation targets CANN 8.2.RC1. It returns singular values and `Vt`, and optionally `Q` and `Q_order`.
+FP32 batched SVD for Ascend 910B3, supporting `1 <= m,n <= 32` and arbitrary positive batch sizes. The implementation targets CANN 8.2.RC1. Default outputs include singular values, `Vt` and the rotated matrix. Use `--compute-q` for the left transformation and `Q_order`. Use `--values-only` for singular values alone. This option omits the final right-vector normalization and the transfers for `Vt` and the rotated matrix. It cannot be combined with `--compute-q` or `--compute-u`.
 
 ## Build and validate
 
@@ -15,6 +15,49 @@ python3 -m unittest discover -s BatchedGesvdj/tests -p 'test_*.py'
 python3 BatchedGesvdj/tests/square_validation.py --candidate BatchedGesvdj/build/batched_gesvdj_main --artifacts /tmp/bgesvdj_square --device 0
 python3 BatchedGesvdj/tests/npu_edge_cases.py --candidate BatchedGesvdj/build/batched_gesvdj_main --artifacts /tmp/bgesvdj_edge_check --device 0
 python3 BatchedGesvdj/tests/validate_high_kappa.py --candidate BatchedGesvdj/build/batched_gesvdj_main --artifacts /tmp/bgesvdj_highk --device 0 --batch 16
+```
+
+## Checking the values-only option
+
+[The paired test](tests/check_values_only.py) runs on logical device 1 (physical 7) with a separate idle check. Pass `--binary`, `--csv`, `--generator`, `--guard` and `--out`. Add `--with-u` to include the left transformation. It checks the singular values against the default output and FP64 references for the actual FP32 input. Each case uses a temporary directory. Timing covers the device work between ACL events. The historical noU measurement includes right-vector work.
+
+## Checking all rows of the right factor
+
+The output reports `vt_normalization=positive_norm` when it writes Vt.
+Rows of the rotated matrix are scaled by their own positive computed
+norms, including norms below 1e-6 times the largest one. A zero norm uses
+a zero scale with a safe denominator. Its Vt row stays zero. The routine
+does not construct a basis for an exact null space. With `--values-only`
+the field is `off`. This change affects the final normalization only.
+An FP32 norm can still underflow, and positive norms may already contain
+errors from QR and the rotations.
+
+For square inputs [right_vectors.py](tests/right_vectors.py) checks the
+number of missing positive rows, unit lengths and the full Frobenius error
+of Vt times its transpose, divided by the square root of the order. It
+also compares the rotated rows in Q_order with sigma times Vt. The older
+active-row check can miss lost directions below 1e-5 of the largest value.
+
+The following runs CAModel without an NPU. Source the CANN environment,
+build the Release executable above, and run from the repository root.
+Use a fresh output directory for each build. Each case contains three
+permuted diagonal matrices at different scales, a rank-deficient matrix
+and a zero matrix. Add `--full-rank` to check just the three invertible
+matrices. The simulator does not report device timings.
+
+```bash
+(
+  cd BatchedGesvdj
+  bash tests/build_camodel_tail.sh build panelprobe
+)
+out=$(mktemp -d)
+for route in resident queue; do
+  orders="8 16 24 32"
+  if [ "$route" = queue ]; then orders=32; fi
+  PYTHONPATH=paco-mixed-fast/tests python3 BatchedGesvdj/tests/check_vt_model.py \
+    --binary BatchedGesvdj/panelprobe --out "$out" --route "$route" \
+    --orders $orders --corrected
+done
 ```
 
 ## GPU comparison CSV

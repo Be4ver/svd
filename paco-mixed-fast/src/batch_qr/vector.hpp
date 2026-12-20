@@ -84,7 +84,10 @@ namespace AscendC
             shapesBatch = false;
         }
 
-        __aicore__ inline void SetComputeQ(bool enabled) { computeQ_ = enabled; }
+        __aicore__ inline void SetComputeQ(bool enabled,bool thin=false) {
+            computeQ_ = enabled;
+            thinQ_ = thin;
+        }
 
         // 单矩阵、已知 m/n 时直接指定 shapes，避免读 host 的 P 数组。
         __aicore__ inline void SetDims(int mm, int nn)
@@ -293,6 +296,9 @@ namespace AscendC
                 CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
                 CrossCoreWaitFlag(0x0);
                 BuildPlanFast(offset, panel_size, planS, planE, planNum);
+                // Batch-one thin Q replays Y in reverse order after QR.
+                // The original Y index adds flag*panelYSize, T still ping-pongs.
+                if (thinQ_) yOff[0]=(offset-flag*panel_size)*max_M;
                 const bool rOnlyLast = !implicitIdentity && !computeQ_ && offset + panel_size == maxK;
 
                 if (blockIdx < align_blockdim) {
@@ -336,15 +342,17 @@ namespace AscendC
                 CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
                 CrossCoreWaitFlag(0x0);
                 BuildPlan(offset, panel_size, columns, planS, planE, planNum);
+                if (thinQ_) yOff[0]=(offset-flag*panel_size)*max_M;
 
+                const bool rOnlyLast = !implicitIdentity && !computeQ_ && offset + panel_size == maxK;
                 if (blockIdx < align_blockdim) {
                     ComputeBatchLarge<implicitIdentity, columns>(align_blockdim, blockIdx, offset, flag,
-                                 planS, planE, planNum);
+                                 planS, planE, planNum, rOnlyLast);
                 }
                 else {
                     // 空转核：每个“批”都要陪计算核走完一轮 (blockDim + 2) 次同步
                     for (int c = 0; c < planNum; ++c) {
-                        syn_all(align_blockdim, 0);
+                        syn_all(align_blockdim, 0, rOnlyLast);
                     }
                 }
 
@@ -1001,7 +1009,7 @@ namespace AscendC
 
         template<bool implicitIdentity, int columns>
         __aicore__ inline void ComputeBatchLarge(int blockDim, int blockIdx, int offsetM, int flag,
-                                            int *planS, int *planE, int nPlan)
+                                            int *planS, int *planE, int nPlan, bool rOnlyLast)
         {
             const int kSpan      = columns == 1 ? 2 * chunkSize : chunkSize;
             const int WStride    = 2048;                            // ★ W 中每矩阵占用（host 需 batch*WStride）
@@ -1064,7 +1072,7 @@ namespace AscendC
                     degFlag[gi] = 0;
                     Duplicate<float>(tauLocal[gi * 8], 0.0f, 8);
                 }
-                Duplicate<float>(hvW, 0.0f, scratchG * columns * 8);
+                if (!rOnlyLast) Duplicate<float>(hvW, 0.0f, scratchG * columns * 8);
 
                 if constexpr (implicitIdentity) {
 
@@ -1377,6 +1385,8 @@ namespace AscendC
                             }
                         }
 
+                        // The last reflector has no consumer on an R-only panel.
+                        if (rOnlyLast && blockIdx + 1 == blockDim && i + 1 == columns) continue;
                         // --- hv：复用 b，= a 本列，前 m0 个清 0；退化矩阵整段清 0 ---
                         CopyUbContiguousFloat(b, a[kSpan * i], totallen);
                         if (m0 > 0) {
@@ -1392,7 +1402,7 @@ namespace AscendC
                         }
                         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventIDVToMTE3);
                         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(eventIDVToMTE3);
-                        for (int bidx = chunkStart; bidx < chunkEnd; ++bidx) {
+                        if (!rOnlyLast || blockIdx + 1 < blockDim) for (int bidx = chunkStart; bidx < chunkEnd; ++bidx) {
                             const int curM = m[bidx] - offsetM;
                             int offsetY = flag * panelYSize + yOff[bidx];
                             DataCopy(Y[offsetY + m[bidx] * (blockIdx * columns + i)],
@@ -1428,7 +1438,7 @@ namespace AscendC
                     // between AIVs owning adjacent tau values.
                     AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventIDVToMTE3);
                     AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(eventIDVToMTE3);
-                    for (int bidx = chunkStart; bidx < chunkEnd; ++bidx) {
+                    if (!rOnlyLast || blockIdx + 1 < blockDim) for (int bidx = chunkStart; bidx < chunkEnd; ++bidx) {
                         const int gi = bidx - chunkStart;
                         DataCopyParams cpTauOut{1, static_cast<uint16_t>(columns * sizeof(float)), 0, 0};
                         DataCopyPad(tau[tauOff[bidx] + blockIdx * columns + offsetM],
@@ -1439,6 +1449,7 @@ namespace AscendC
                     CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
                     CrossCoreWaitFlag(0x0);
 
+                    if (!rOnlyLast) {
                     // ========== Phase 4a: 本核 w_ij 计算 + 写 W（批量 Mul）==========
                     for (int i = columns - 1; i >= 0; i--) {
                         for (int j = i - 1; j >= 0; j--) {
@@ -1467,8 +1478,10 @@ namespace AscendC
                     CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
                     CrossCoreWaitFlag(0x0);
 
+                    }
                 }
 
+                if (!rOnlyLast) {
                 // ============ Phase 4b: T 初始化（逐矩阵，标量为主）============
                 for (int bidx = chunkStart; bidx < chunkEnd; ++bidx) {
                     const int gi = bidx - chunkStart;
@@ -1589,6 +1602,13 @@ namespace AscendC
                         }
                     }
                 }
+                } else {
+                    // Match the 32 reflector publications on the short-panel path.
+                    for (int k = blockIdx + 1; k < blockDim; ++k) {
+                        CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
+                        CrossCoreWaitFlag(0x0);
+                    }
+                }
 
                 // R column belongs to this AIV. Y/T preserve the reflectors;
                 // APad is never read again for a completed column.
@@ -1612,7 +1632,7 @@ namespace AscendC
                     }
                 }
                 // ============ Phase 5: T 写回（逐矩阵）============
-                for (int bidx = chunkStart; bidx < chunkEnd; ++bidx) {
+                if (!rOnlyLast) for (int bidx = chunkStart; bidx < chunkEnd; ++bidx) {
                     const int gi = bidx - chunkStart;
                     DataCopy(T[columns * columns * blockDim * blockIdx + flag * panelTSize + bidx * 256 * 128],
                              T_local[gi * TStride], blockDim * columns * columns);
@@ -1632,7 +1652,7 @@ namespace AscendC
         int forcedM = 0, forcedN = 0;
         bool shapesForced = false;
         bool shapesBatch = false;      // SetDimsBatch 已就位（InitShapes 直接返回）
-        bool computeQ_ = true;
+        bool computeQ_ = true, thinQ_ = false;
         const int chunkSize = kQrChunkSize;  // 8192：见 fused_batch_cfg.hpp
         // Historical UB allocation unit. Actual panel occupancy is computed
         // from the sizes of the T, Householder, and work buffers.

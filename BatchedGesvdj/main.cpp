@@ -76,7 +76,7 @@ struct Config {
     int deRijkSweeps = 0, earlyThreshold = 0;
     int microPolicy = 0;
     bool sweepDiagnostics = false;
-    bool legacySquare = false;
+    bool legacySquare = false, valuesOnly = false;
     float tol = std::numeric_limits<float>::epsilon();
     bool q = false, sort = true, fixed = false, planOnly = false;
     bool rowPermutation = true;
@@ -94,7 +94,7 @@ static int Integer(const char* value)
 static Config Parse(int argc, char** argv)
 {
     if (argc < 4) throw std::runtime_error(
-        "usage: batched_gesvdj_main m n batch [--device 0] [--compute-q] "
+        "usage: batched_gesvdj_main m n batch [--device 0] [--compute-q|--values-only] "
         "[--sort|--no-sort] [--no-row-permutation] "
         "[--resident-row-reorder 0|1|2] "
         "[--order32-route direct|queue|auto (default direct)] "
@@ -112,6 +112,7 @@ static Config Parse(int argc, char** argv)
     for (int i = 4; i < argc;) {
         const std::string option = argv[i++];
         if (option == "--compute-q" || option == "--compute-u") { c.q = true; continue; }
+        if (option == "--values-only") { c.valuesOnly = true; continue; }
         if (option == "--sort") { c.sort = true; continue; }
         if (option == "--no-sort") { c.sort = false; continue; }
         if (option == "--no-row-permutation") { c.rowPermutation = false; continue; }
@@ -166,6 +167,8 @@ static Config Parse(int argc, char** argv)
         c.sweeps < 1 || c.sweeps > 200 || c.repeat < 1 || c.repeat > 100 ||
         !std::isfinite(c.tol) || c.tol < 1e-8f || c.tol > 1e-2f)
         throw std::runtime_error("only finite 1..32 by 1..32 batches are supported");
+    if (c.valuesOnly && c.q)
+        throw std::runtime_error("--values-only cannot be combined with --compute-q or --compute-u");
     return c;
 }
 
@@ -251,7 +254,8 @@ static void Run(const Config& c)
     DeviceBuffer matrix(matrixBytes), gram(gramBytes), rotations(rotationBytes),
         scales(square ? 0 : static_cast<size_t>(c.batch) * 8 * sizeof(float)),
         sigma(static_cast<size_t>(c.batch) * c.rows * sizeof(float)),
-        vt(input.size() * sizeof(float)), bout(input.size() * sizeof(float)),
+        vt(c.valuesOnly ? 0 : input.size() * sizeof(float)),
+        bout(c.valuesOnly ? 0 : input.size() * sizeof(float)),
         q(qBytes), qout(c.q ? static_cast<size_t>(c.batch) * c.rows * c.rows * sizeof(float) : 0),
         status((40 + (c.sweepDiagnostics ? static_cast<size_t>(c.batch) : 0)) * 8 * sizeof(int32_t)), sync(static_cast<size_t>(syncLines) * 64),
         profile(static_cast<size_t>(kSmallProfileEndpointCount) * kSmallProfileLineBytes);
@@ -338,14 +342,23 @@ static void Run(const Config& c)
 
     std::filesystem::create_directories(c.output);
     std::vector<float> rawSigma(static_cast<size_t>(c.batch) * c.rows);
-    std::vector<float> rawVt(input.size());
-    std::vector<float> rotated(input.size());
-    sigma.Download(rawSigma.data()); vt.Download(rawVt.data()); bout.Download(rotated.data());
+    std::vector<float> rawVt(vt.bytes / sizeof(float));
+    std::vector<float> rotated(bout.bytes / sizeof(float));
+    sigma.Download(rawSigma.data());
+    if (!c.valuesOnly) {
+        vt.Download(rawVt.data());
+        bout.Download(rotated.data());
+    }
     HostSvdRows output = PostprocessSvdRows(rawSigma, rawVt,
-        c.rows, c.cols, c.batch, c.sort);
-    Write(std::filesystem::path(c.output) / "B_rot.bin", rotated);
+        c.rows, c.cols, c.batch, c.sort, c.valuesOnly);
     Write(std::filesystem::path(c.output) / "sigma.bin", output.sigma);
-    Write(std::filesystem::path(c.output) / "Vt.bin", output.vt);
+    if (c.valuesOnly) {
+        std::filesystem::remove(std::filesystem::path(c.output) / "B_rot.bin");
+        std::filesystem::remove(std::filesystem::path(c.output) / "Vt.bin");
+    } else {
+        Write(std::filesystem::path(c.output) / "B_rot.bin", rotated);
+        Write(std::filesystem::path(c.output) / "Vt.bin", output.vt);
+    }
     if (c.q) {
         std::vector<float> qoutHost(static_cast<size_t>(c.batch) * c.rows * c.rows);
         qout.Download(qoutHost.data());
@@ -375,6 +388,10 @@ static void Run(const Config& c)
     std::ofstream metrics(std::filesystem::path(c.output) / "metrics.json");
     metrics << std::setprecision(9) << "{\"rows\":" << c.rows << ",\"cols\":" << c.cols
         << ",\"batch\":" << c.batch << ",\"compute_q\":" << (c.q ? "true" : "false")
+        << ",\"values_only\":" << (c.valuesOnly ? "true" : "false")
+        << ",\"compute_vt\":" << (c.valuesOnly ? "false" : "true")
+        << ",\"vt_normalization\":\"" << (c.valuesOnly ? "off" : "positive_norm") << "\""
+        << ",\"emit_b_rot\":" << (c.valuesOnly ? "false" : "true")
         << ",\"sort_enabled\":" << (c.sort ? "true" : "false")
         << ",\"row_permutation_enabled\":" << (rowPermutation ? "true" : "false")
         << ",\"converged\":" << (converged ? "true" : "false")

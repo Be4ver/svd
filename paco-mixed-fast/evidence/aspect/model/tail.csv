@@ -1,0 +1,11 @@
+reference,candidate,refined,fixed_outputs,side,residual_before,residual_after,orth_before,orth_after,ticks_before,ticks_after
+graph_polish/gen2_320_64_4_factor_withU_b0,graph_polish/gen2_320_64_4_polish_withU_b0,0,sigma+Q.bin,AV,3.65901641e-05,3.65901641e-05,6.98924434e-07,6.98924434e-07,1460794,1461459
+graph_polish/gen8_320_64_7_factor_withU_b0,graph_polish/gen8_320_64_7_polish_withU_b0,8,sigma+Q.bin,AV,12.1998432,0.630765674,8.1197855e-07,7.34006931e-07,1289039,1356944
+graph_polish/gen8_64_320_412_factor_withU_b0,graph_polish/gen8_64_320_412_polish_withU_b0,8,sigma+Vt.bin,AtU,9.29564839,0.531913148,8.36721375e-07,7.41283853e-07,1278029,1346503
+graph_polish/gen8_8000_64_1987_factor_withU_b0,graph_polish/gen8_8000_64_1987_polish_withU_b0,8,sigma+Q.bin,AV,4.63007302,1.21253517,8.69847871e-07,7.89247453e-07,2052664,2119385
+tail_stage/1987_factor64_0_1_1_16_normalized,tail_stage/1987_polish64_0_1_1_16_normalized,8,sigma+Q.bin,AV,1.07540108,0.420430858,5.69038909e-07,5.27037709e-07,674971,739491
+tail_stage/315_factor64_0_1_1_16_normalized,tail_stage/315_polish64_0_1_1_16_normalized,8,sigma+Q.bin,AV,0.894490001,0.650725085,5.87076187e-07,5.50810563e-07,674610,739050
+tail_stage/4_factor64_0_1_1_16_normalized,tail_stage/4_polish64_0_1_1_16_normalized,0,sigma+Q.bin,AV,3.75848127e-05,3.75848127e-05,6.15049442e-07,6.15049442e-07,822612,823317
+tail_stage/5_factor64_0_1_1_16_normalized,tail_stage/5_polish64_0_1_1_16_normalized,8,sigma+Q.bin,AV,0.00216894431,0.000119165505,6.67108732e-07,6.03771942e-07,698981,758059
+tail_stage/6_factor64_0_1_1_16_normalized,tail_stage/6_polish64_0_1_1_16_normalized,8,sigma+Q.bin,AV,0.00930207175,0.0139331843,6.62477599e-07,6.10555759e-07,675005,737782
+tail_stage/7_factor64_0_1_1_16_normalized,tail_stage/7_polish64_0_1_1_16_normalized,8,sigma+Q.bin,AV,1.18823739,0.602352622,5.9719192e-07,5.63020025e-07,674913,739443

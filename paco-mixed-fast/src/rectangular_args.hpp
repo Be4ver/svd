@@ -2,7 +2,8 @@
 #include <cstdint>
 
 // Immutable per-call descriptor, uploaded before the sole kernel launch.
-// All addresses refer to disjoint device allocations owned by the host object.
+// All addresses refer to host-owned device allocations. A transposed
+// square basis may bind raw=qrA and qout=qrQ when no padding is needed.
 struct RectangularArgs {
     uint64_t raw, packed, qrA, qrQ, scale, tau, t, w, y, eye, work, finalQ;
     uint64_t bout, sout, vtout, qout, ticks;
@@ -13,9 +14,20 @@ struct RectangularArgs {
 constexpr uint32_t kRectangularArgsAbiVersion = 2;
 // Optional internal prepare-only launch; legacy reserved encodings are unchanged.
 constexpr uint32_t kRectangularPrepareOnly = 0x8u;
-// Standalone QR receives already scaled/permuted data; no SVD preparation.
+// Native QR receives scaled data. Optional row sorting is restricted to QR1.
 constexpr uint32_t kRectangularNativeQr = 0x10u;
 constexpr uint32_t kRectangularNativeQrPadded32 = 0x20u;
+constexpr uint32_t kRectangularNativeQrSort = 0x40u;
+constexpr uint32_t kRectangularNativeQrThin = 0x80u;
+constexpr uint32_t kRectangularNativeQrInputT = 0x100u;
+constexpr uint32_t kRectangularNativeQrAligned = 0x200u;
+// Only the standalone single-panel kernel accepts this flag. The lane
+// completion array has one extra 64-byte decision line after lane 39.
+constexpr uint32_t kRectangularGuardedQr = 0x400u;
+// AV was materialized in column-major order. Only the private, disposable
+// projection buffer may be overwritten by the native Householder QR.
+constexpr uint32_t kRectangularProjectedColumns = 0x800u;
+constexpr int64_t kPanelAccepted=1, kPanelSmallPivot=2, kPanelLargeInverse=3;
 static_assert(sizeof(RectangularArgs) == 184, "host/device descriptor ABI");
 
 #if defined(__CCE_AICORE__)

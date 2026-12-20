@@ -85,31 +85,34 @@ public:
         }
     }
     __aicore__ inline void RowNorms(GlobalTensor<float> input,GlobalTensor<float> scale,
-        GlobalTensor<float> rowNorms,int m,int n,int batch,int np) {
+        GlobalTensor<float> rowNorms,int m,int n,int batch,int np,bool scaled=false) {
         const int cid=GetBlockIdx(),cores=(GetBlockNum() * 2);
         const blocked_jacobi::RectRowRange own=blocked_jacobi::RectRowPartition(m,cid,cores);
         auto normOutput=row[40960];
         // Stage 0 publishes one maximum partial per AIV and matrix. Each AIV
         // independently derives the same safe scale after the phase barrier.
         for(int b=0;b<batch;++b) {
-            Load(scale,(static_cast<int64_t>(batch)+b*cores)*8,cores*8,cores*8);
-            ReduceMax(tmp,row,work,cores*8,false);
-            SetFlag<HardEvent::V_S>(v2s); WaitFlag<HardEvent::V_S>(v2s);
-            float s=tmp.GetValue(0);
-            if(s==0.0f) s=1.0f;
-            SetFlag<HardEvent::S_V>(s2v); WaitFlag<HardEvent::S_V>(s2v);
-            if(cid==0) { Duplicate(row,s,8); Store(scale,b*8,8); }
+            float s=1.0f;
+            if(!scaled) {
+                Load(scale,(static_cast<int64_t>(batch)+b*cores)*8,cores*8,cores*8);
+                ReduceMax(tmp,row,work,cores*8,false);
+                SetFlag<HardEvent::V_S>(v2s); WaitFlag<HardEvent::V_S>(v2s);
+                s=tmp.GetValue(0);
+                if(s==0.0f) s=1.0f;
+                SetFlag<HardEvent::S_V>(s2v); WaitFlag<HardEvent::S_V>(s2v);
+                if(cid==0) { Duplicate(row,s,8); Store(scale,b*8,8); }
+            }
             const float pre=s<1e-20f?18446744073709551616.0f:(s>1e20f?5.421010862427522e-20f:1.0f);
             const float inv=1.0f/(s*pre);
             int count=0;
             for(int r=own.begin;r<own.end;++r) {
                 Load(input,(static_cast<int64_t>(b)*m+r)*n,n,np);
-                Muls(row,row,pre,np); Muls(row,row,inv,np);
+                if(!scaled) { Muls(row,row,pre,np); Muls(row,row,inv,np); }
                 Mul(work,row,row,np);
                 ReduceSum(tmp,work,row,np);
                 SetFlag<HardEvent::V_S>(v2s); WaitFlag<HardEvent::V_S>(v2s);
                 const float sum=tmp.GetValue(0);
-                normOutput.SetValue(count++,sqrt(sum>0.0f?sum:0.0f));
+                normOutput.SetValue(count++,scaled?sum:sqrt(sum>0.0f?sum:0.0f));
             }
             if(count>0) {
                 SetFlag<HardEvent::S_MTE3>(s2m3); WaitFlag<HardEvent::S_MTE3>(s2m3);
@@ -122,12 +125,17 @@ public:
     }
     __aicore__ inline void SortRows(GlobalTensor<float> rowNorms,
         GlobalTensor<uint32_t> rowOrder,GlobalTensor<uint32_t> inverseRowOrder,
-        GlobalTensor<float> packed,int m,int batch,int mp,int np) {
+        GlobalTensor<float> packed,int m,int batch,int mp,int np,bool saveInverse=true) {
         const int cid=GetBlockIdx(),cores=GetBlockNum()*2;
         auto sortValues=row;
         auto sortIndices=row.ReinterpretCast<uint32_t>()[2048];
         auto sortRecords=row[4096];
         auto sortScratch=row[8192];
+        // After merging, the sorted records occupy at most [0, 4*m_pad).
+        // The inverse fits in the next 8192 uint32_t slots. Each sort
+        // owner publishes its entire inverse with one DMA, so readers on
+        // other AIVs do not depend on a producer's scalar GM cache.
+        auto inverse=row.ReinterpretCast<uint32_t>()[32768];
         auto extractedValues=row[40960];
         auto extractedIndices=row.ReinterpretCast<uint32_t>()[40960+32];
 
@@ -207,13 +215,20 @@ public:
                 ::Extract<float>(extractedValues,extractedIndices,
                     sortedRecords[GetSortOffset<float>(base)],1);
                 SetFlag<HardEvent::V_S>(v2s); WaitFlag<HardEvent::V_S>(v2s);
-                for(int lane=0;lane<count;++lane) {
+                if(saveInverse) for(int lane=0;lane<count;++lane) {
                     const uint32_t original=extractedIndices.GetValue(lane);
-                    inverseRowOrder[static_cast<int64_t>(b)*mp+original].SetValue(0,base+lane);
+                    inverse.SetValue(original,static_cast<uint32_t>(base+lane));
                 }
                 SetFlag<HardEvent::S_MTE3>(s2m3); WaitFlag<HardEvent::S_MTE3>(s2m3);
                 DataCopyExtParams out{1,static_cast<uint32_t>(count*4),0,0,0};
                 DataCopyPad(rowOrder[static_cast<int64_t>(b)*mp+base],extractedIndices,out);
+                SetFlag<HardEvent::MTE3_V>(m3v); WaitFlag<HardEvent::MTE3_V>(m3v);
+                SetFlag<HardEvent::MTE3_S>(m3s); WaitFlag<HardEvent::MTE3_S>(m3s);
+            }
+            if(saveInverse) {
+                SetFlag<HardEvent::S_MTE3>(s2m3); WaitFlag<HardEvent::S_MTE3>(s2m3);
+                DataCopyExtParams out{1,static_cast<uint32_t>(m*4),0,0,0};
+                DataCopyPad(inverseRowOrder[static_cast<int64_t>(b)*mp],inverse,out);
                 SetFlag<HardEvent::MTE3_S>(m3s); WaitFlag<HardEvent::MTE3_S>(m3s);
             }
         }
@@ -270,15 +285,48 @@ public:
             Store(qvT,static_cast<int64_t>(r)*n,n);
         }
     }
+    __aicore__ inline LocalTensor<uint32_t> NativeOrder(GlobalTensor<uint32_t> indices,int mp,bool sorted) {
+        auto map=row.ReinterpretCast<uint32_t>()[24576];
+        if(sorted) {
+            DataCopy(map,indices,mp);
+            SetFlag<HardEvent::MTE2_S>(m2s); WaitFlag<HardEvent::MTE2_S>(m2s);
+        }
+        return map;
+    }
+    __aicore__ inline void Identity(GlobalTensor<float> eye,int size) {
+        const int lane=GetBlockIdx(),workers=GetBlockNum()*2;
+        // Device-generated transpose identity; host never constructs a matrix.
+        for(int r=lane;r<size;r+=workers) {
+            Duplicate(row,0.0f,size);
+            SetFlag<HardEvent::V_S>(v2s); WaitFlag<HardEvent::V_S>(v2s);
+            row.SetValue(r,1.0f);
+            SetFlag<HardEvent::S_V>(s2v); WaitFlag<HardEvent::S_V>(s2v);
+            Store(eye,static_cast<int64_t>(r)*size,size);
+        }
+    }
+    __aicore__ inline void ExtractNativeR(GlobalTensor<float> transposedR,
+        GlobalTensor<float> rOut,int n,int np) {
+        const int lane=GetBlockIdx(),workers=GetBlockNum()*2;
+        for(int r=lane;r<n;r+=workers) {
+            Load(transposedR,static_cast<int64_t>(r)*np,n,(n+7)/8*8);
+            if(r) Duplicate(row,0.0f,r);
+            Store(rOut,static_cast<int64_t>(r)*n,n);
+        }
+    }
     __aicore__ inline void PrepareNativeQr(GlobalTensor<float> input,
         GlobalTensor<float> packed,GlobalTensor<float> qrQ,GlobalTensor<float> eye,
-        int m,int n,int mp,int np,int inputLd,bool wantQ) {
+        int m,int n,int mp,int np,int inputLd,bool wantQ,GlobalTensor<uint32_t> order,
+        bool sorted,bool thin,bool aligned) {
         const int lane=GetBlockIdx(),workers=GetBlockNum()*2;
-        for(int r=lane;r<mp;r+=workers) {
-            if(r<m) Load(input,static_cast<int64_t>(r)*inputLd,n,np);
-            else Duplicate(row,0.0f,np);
-            Store(packed,static_cast<int64_t>(r)*np,np);
-            if(wantQ) {
+        auto map=NativeOrder(order,mp,sorted);
+        const int end=aligned?(wantQ?(thin?np:mp):0):mp;
+        for(int r=lane;r<end;r+=workers) {
+            if(!aligned) {
+                if(r<m) Load(input,static_cast<int64_t>(sorted?map.GetValue(r):r)*inputLd,n,np);
+                else Duplicate(row,0.0f,np);
+                Store(packed,static_cast<int64_t>(r)*np,np);
+            }
+            if(wantQ && (!thin || r<np)) {
                 Duplicate(row,0.0f,mp);
                 SetFlag<HardEvent::V_S>(v2s); WaitFlag<HardEvent::V_S>(v2s);
                 row.SetValue(r,1.0f);
@@ -286,27 +334,28 @@ public:
                 Store(qrQ,static_cast<int64_t>(r)*mp,mp);
             }
         }
-        // Device-generated transpose identity; host never constructs a matrix.
-        for(int r=lane;r<128;r+=workers) {
-            Duplicate(row,0.0f,128);
-            SetFlag<HardEvent::V_S>(v2s); WaitFlag<HardEvent::V_S>(v2s);
-            row.SetValue(r,1.0f);
-            SetFlag<HardEvent::S_V>(s2v); WaitFlag<HardEvent::S_V>(s2v);
-            Store(eye,static_cast<int64_t>(r)*128,128);
-        }
+        Identity(eye,128);
     }
     __aicore__ inline void FinishNativeQr(GlobalTensor<float> transposedR,
         GlobalTensor<float> qrQ,GlobalTensor<float> rOut,GlobalTensor<float> qOut,
-        int m,int n,int mp,int np,bool wantQ) {
+        int m,int n,int mp,int np,bool wantQ,GlobalTensor<uint32_t> order,
+        bool sorted,bool thin,bool wantR,bool aligned) {
         const int lane=GetBlockIdx(),workers=GetBlockNum()*2;
-        for(int r=lane;r<n;r+=workers) {
-            Load(transposedR,static_cast<int64_t>(r)*np,n,(n+7)/8*8);
-            if(r) Duplicate(row,0.0f,r);
-            Store(rOut,static_cast<int64_t>(r)*n,n);
-        }
-        if(wantQ) for(int r=lane;r<m;r+=workers) {
-            Load(qrQ,static_cast<int64_t>(r)*mp,n,(n+7)/8*8);
-            Store(qOut,static_cast<int64_t>(r)*n,n);
+        auto map=NativeOrder(order,mp,sorted && wantQ);
+        if(wantR && aligned) {
+            // Stage 1 has published the upper triangle at the final stride.
+            // AIV r%workers owns only the prefix of row r, never its pivot.
+            Duplicate(row,0.f,n);
+            SetFlag<HardEvent::V_MTE3>(v2m3); WaitFlag<HardEvent::V_MTE3>(v2m3);
+            for(int r=lane;r<n;r+=workers) if(r) {
+                DataCopyExtParams cp{1,static_cast<uint32_t>(r*4),0,0,0};
+                DataCopyPad(rOut[static_cast<int64_t>(r)*n],row,cp);
+            }
+            SetFlag<HardEvent::MTE3_V>(m3v); WaitFlag<HardEvent::MTE3_V>(m3v);
+        } else if(wantR) ExtractNativeR(transposedR,rOut,n,np);
+        if(wantQ && !(aligned && (thin || m==n))) for(int r=lane;r<m;r+=workers) {
+            Load(qrQ,static_cast<int64_t>(r)*(thin?np:mp),n,(n+7)/8*8);
+            Store(qOut,static_cast<int64_t>(sorted?map.GetValue(r):r)*n,n);
         }
     }
     // QR2 reads physical row-major B0 as column-major B0^T. Only an odd
@@ -332,7 +381,8 @@ public:
         GlobalTensor<float> scale,GlobalTensor<float> wideB,GlobalTensor<float> finalQ,
         GlobalTensor<float> bout,GlobalTensor<float> sout,GlobalTensor<float> vtout,
         GlobalTensor<float> qout,GlobalTensor<uint32_t> inverseRowOrder,
-        int m,int n,int batch,int mp,int np,bool computeU,bool preserveSmallVt) {
+        int m,int n,int batch,int mp,int np,bool computeU,bool preserveSmallVt,
+                                   bool writeB,bool writeVt) {
         const int k=min(m,n),cid=GetBlockIdx(),cores=(GetBlockNum() * 2);
         const bool tall=m>=n;
         // Output owners are disjoint rows, not whole matrices: batch1 must
@@ -343,33 +393,37 @@ public:
             Muls(row,row,s,k); Store(sout,static_cast<int64_t>(b)*k,k);
         }
         for(int b=0;b<batch;++b) {
-            const float s=Scalar(scale,b*8);
-            for(int r=cid;r<(tall?k:m);r+=cores) {
-                Load(tall?smallB:wideB,tall?(static_cast<int64_t>(b)*k+r)*k:(static_cast<int64_t>(b)*mp+r)*np,n,(n+7)/8*8);
-                Muls(row,row,s,n); Store(bout,(static_cast<int64_t>(b)*m+r)*n,n);
-            }
-            if(tall) {
-                const int64_t tail=static_cast<int64_t>(m-k)*n;
-                for(int64_t off=cid*4096LL;off<tail;off+=cores*4096LL) {
-                    const int count=min(4096,static_cast<int>(tail-off));
-                    Duplicate(row,0.0f,(count+7)/8*8);
-                    Store(bout,static_cast<int64_t>(b)*m*n+k*n+off,count);
+            if(writeB) {
+                const float s=Scalar(scale,b*8);
+                for(int r=cid;r<(tall?k:m);r+=cores) {
+                    Load(tall?smallB:wideB,tall?(static_cast<int64_t>(b)*k+r)*k:(static_cast<int64_t>(b)*mp+r)*np,n,(n+7)/8*8);
+                    Muls(row,row,s,n); Store(bout,(static_cast<int64_t>(b)*m+r)*n,n);
+                }
+                if(tall) {
+                    const int64_t tail=static_cast<int64_t>(m-k)*n;
+                    for(int64_t off=cid*4096LL;off<tail;off+=cores*4096LL) {
+                        const int count=min(4096,static_cast<int>(tail-off));
+                        Duplicate(row,0.0f,(count+7)/8*8);
+                        Store(bout,static_cast<int64_t>(b)*m*n+k*n+off,count);
+                    }
                 }
             }
-            const float largest=tall?0.0f:Scalar(smallS,static_cast<int64_t>(b)*k);
-            for(int r=cid;r<k;r+=cores) {
-                if(tall) Load(smallV,(static_cast<int64_t>(b)*k+r)*k,n,(n+7)/8*8);
-                else {
-                    const float sigma=Scalar(smallS,static_cast<int64_t>(b)*k+r);
-                    // Q_order is compact INT32; scalar GM reads are immutable
-                    // and come from the completed Jacobi launch.
-                    const int sourceRow=order.GetValue(static_cast<int64_t>(b)*k+r);
-                    Load(wideB,(static_cast<int64_t>(b)*mp+sourceRow)*np,n,(n+7)/8*8);
-                    if(blocked_jacobi::ShouldNormalizeSmallVt(sigma,largest,preserveSmallVt))
-                        Muls(row,row,1.0f/sigma,n);
-                    else Duplicate(row,0.0f,n);
+            if(writeVt) {
+                const float largest=tall?0.0f:Scalar(smallS,static_cast<int64_t>(b)*k);
+                for(int r=cid;r<k;r+=cores) {
+                    if(tall) Load(smallV,(static_cast<int64_t>(b)*k+r)*k,n,(n+7)/8*8);
+                    else {
+                        const float sigma=Scalar(smallS,static_cast<int64_t>(b)*k+r);
+                        // Q_order is compact INT32; scalar GM reads are immutable
+                        // and come from the completed Jacobi launch.
+                        const int sourceRow=order.GetValue(static_cast<int64_t>(b)*k+r);
+                        Load(wideB,(static_cast<int64_t>(b)*mp+sourceRow)*np,n,(n+7)/8*8);
+                        if(blocked_jacobi::ShouldNormalizeSmallVt(sigma,largest,preserveSmallVt))
+                            Muls(row,row,1.0f/sigma,n);
+                        else Duplicate(row,0.0f,n);
+                    }
+                    Store(vtout,(static_cast<int64_t>(b)*k+r)*n,n);
                 }
-                Store(vtout,(static_cast<int64_t>(b)*k+r)*n,n);
             }
             if(computeU) {
                 // Pad source and indices to the aligned matrix width. C220
@@ -408,7 +462,7 @@ __aicore__ inline void RectangularVectorStage(
     GM_ADDR smallInput,GM_ADDR smallB,GM_ADDR smallS,GM_ADDR smallV,GM_ADDR smallQ,GM_ADDR order,
     GM_ADDR wideB,GM_ADDR finalQ,GM_ADDR bout,GM_ADDR sout,GM_ADDR vtout,GM_ADDR qout,
     int m,int n,int batch,int stage,int computeU,int preserveSmallVt,
-    GM_ADDR eye=nullptr,int inputLd=0)
+    GM_ADDR eye=nullptr,int inputLd=0,bool thin=false,bool aligned=false)
 {
 #ifdef __DAV_C220_VEC__
     GlobalTensor<float> a,p,h,z,s,rn,ri,b,sv,v,q,wb,fq,bo,so,vo,qo,e;
@@ -431,14 +485,15 @@ __aicore__ inline void RectangularVectorStage(
     RectVector op; op.Init(max(m,n));
     if(stage==0) op.Prepare(a,p,h,s,z,m,n,batch,mp,np,computeU!=0);
     else if(stage==3) op.RowNorms(a,s,rn,m,n,batch,np);
-    else if(stage==4) op.SortRows(rn,ro,iro,p,m,batch,mp,np);
+    else if(stage==4) op.SortRows(rn,ro,iro,p,m,batch,mp,np,inverseRowOrder!=nullptr);
     else if(stage==5) op.PermuteRows(a,p,h,z,s,ro,m,n,batch,mp,np,m>=n,computeU!=0);
     else if(stage==1) op.Extract(m>=n?wb:h,ri,min(m,n),batch,np,m>=n?np*np:mp*np);
     else if(stage==6) op.PrepareQr2(a,h,z,n,np);
     else if(stage==7) op.FinishQr2(wb,z,bo,qo,n,np);
-    else if(stage==8) op.PrepareNativeQr(a,p,z,e,m,n,mp,np,inputLd,computeU!=0);
-    else if(stage==9) op.FinishNativeQr(wb,z,bo,qo,m,n,mp,np,computeU!=0);
+    else if(stage==8) op.PrepareNativeQr(a,p,z,e,m,n,mp,np,inputLd,computeU!=0,ro,rowOrder!=nullptr,thin,aligned);
+    else if(stage==9) op.FinishNativeQr(wb,thin?p:z,bo,qo,m,n,mp,np,computeU!=0,ro,rowOrder!=nullptr,thin,bout!=nullptr,aligned);
+    else if(stage==10) op.RowNorms(a,s,rn,m,n,batch,np,true);
     else op.Finish(b,sv,v,q,oi,s,wb,fq,bo,so,vo,qo,iro,m,n,batch,mp,np,
-                   computeU!=0,preserveSmallVt!=0);
+                   computeU!=0,preserveSmallVt!=0,bout!=nullptr,vtout!=nullptr);
 #endif
 }

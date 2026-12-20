@@ -3,6 +3,7 @@
 #include "fused_cube.hpp"
 #include "core_local_pipeline.hpp"
 #include "rectangular_device.hpp"
+#include "rank_output_policy.hpp"
 using namespace AscendC;
 using namespace blocked_jacobi;
 
@@ -16,7 +17,8 @@ __aicore__ inline void RunJacobi(
     int32_t localSweeps, float tol, int32_t fixed, int32_t split, int32_t computeU, int32_t gramL0c,
     int32_t rAccumulate, int32_t logicalAic, bool preserveSmallVt = false,
     bool skipUnchangedPairs = false, bool profileStage3 = false, bool mixedStage1Stop = false,
-    bool balanceHalf = false, PairSchedule schedule = PairSchedule::Static)
+    bool balanceHalf = false, PairSchedule schedule = PairSchedule::Static, bool gramStorage = false,
+    bool reuseOutputNorms = false, int taskFlags = 0)
 {
     const int workers = logicalAic * 2;
 #ifdef __DAV_C220_VEC__
@@ -38,11 +40,24 @@ __aicore__ inline void RunJacobi(
     CoreSignals signals;
     signals.Init(sync, workers, batch * nb, rAccumulate ? jobs : 0,
                  skipUnchangedPairs, maxSweeps, profileStage3);
+    // Explicit pair order is only supported for core-local single solves.
+    // Legacy global scheduling and accumulated-Q inverse maps stay paired.
+    const bool anti=DecodeAntiOrder(split<0 && !rAccumulate && batch==1 ? taskFlags : 0);
+    BandStart band=BandStart::Decode(taskFlags);
+    if (!band.Valid(nb,maxSweeps) || !skipUnchangedPairs || sizeof(T)!=4 ||
+        fixed || split>=0 || batch!=1 || rAccumulate || !gramL0c) band={0,0};
+    int diagonalPlane=0;
+    if (gramStorage && batch==1 && split<0 && gramL0c && !rAccumulate &&
+        UseGramDiagonal(skipUnchangedPairs,sizeof(T)!=4,block,cp,nb)) {
+        const int count=PairScratchCount(jobs,logicalAic,schedule==PairSchedule::Balanced);
+        diagonalPlane=count*4*block*block;
+    }
 #ifdef __DAV_C220_VEC__
     FusedVector<T> vec;
     if (prepost) vec.Init(&pipe, input, matrix, panels, gram, rotations, flags, scales, status,
              bout, sigma, vt, identity, q, qpanels, qout, qorder, rows, cols, batch, block,
-             computeU != 0, rAccumulate != 0, workers, prepostWorkers, preserveSmallVt, balanceHalf);
+             computeU != 0, rAccumulate != 0, workers, prepostWorkers, preserveSmallVt, balanceHalf,
+             reuseOutputNorms);
     if (prepost) vec.InitializeScalePartials();
     int64_t sequence = 0;
     if (resident && split < 0) {
@@ -63,15 +78,20 @@ __aicore__ inline void RunJacobi(
 #endif
     DeviceBarrier();
     for (int sweep = 0; sweep < maxSweeps; ++sweep) {
+        // A deferred pair cannot refill a changed diagonal. Enable reuse
+        // only after the first unrestricted round visits every row block.
+        if (sweep==band.passes) signals.SetDiagonalPlane(diagonalPlane);
 #ifdef __DAV_C220_VEC__
         bool active = false;
         if(resident) vec.BeginMixedStage1Sweep(mixedStage1Stop);
 #endif
         if (split < 0) {
 #ifdef __DAV_C220_VEC__
-            if (resident) active = VectorSweep(vec, signals, nb, jobs, sweep, localSweeps, tol, sequence, rAccumulate != 0, logicalAic, schedule);
+            if (resident) active = VectorSweep(vec, signals, nb, jobs, sweep, localSweeps, tol, sequence,
+                                               rAccumulate != 0, logicalAic, schedule,band,anti);
 #else
-            if (resident) CubeSweep(cube, signals, nb, jobs, sweep, servedGram, servedApply, rAccumulate != 0, logicalAic, schedule);
+            if (resident) CubeSweep(cube, signals, nb, jobs, sweep, servedGram, servedApply,
+                                    rAccumulate != 0, logicalAic, schedule,band,anti);
 #endif
         } else for (int round = 0; round < nb - 1; ++round) {
 #ifdef __DAV_C220_VEC__
@@ -148,7 +168,7 @@ __aicore__ inline void RunJacobi(
     // all AIV output ranges wait until both records are visible.
     DeviceBarrier();
 #ifdef __DAV_C220_VEC__
-    if (resident && finalize) vec.FinalizeOutputs();
+    if (resident && finalize) vec.FinalizeOutputs((taskFlags & kSkipRotatedOutput)!=0);
 #endif
     // FINALIZE_OUTPUTS: drain parallel Vt/Bout/Qout and completion publication.
     DeviceBarrier();
@@ -184,16 +204,19 @@ extern "C" __global__ __aicore__ void blocked_jacobi_fused(
         (precision & kSweepPairs) ? PairSchedule::Sweep : PairSchedule::Static;
     const bool profileStage3 = Stage3ProfileRequested(precision);
     const int precisionMode=precision & 3;
+    const bool reuseOutputNorms=ReuseOutputNorms(precision,batch,split,rectangular!=nullptr,rAccumulate!=0);
     if (precisionMode == 1)
         RunJacobi<half>(jacobiInput,matrix,panels,gram,rotations,flags,scales,status,bout,sigma,vt,sync,
             identity,q,qpanels,qout,qorder,accum,rows,cols,batch,block,maxSweeps,
             localSweeps,tol,fixed,split,computeU,gramL0c,rAccumulate,logicalAic,false,false,profileStage3,
-            (precision & 16)!=0, (precision & 32)!=0 && split < 0, schedule);
+            (precision & 16)!=0, (precision & 32)!=0 && split < 0, schedule,false,reuseOutputNorms,
+            precision & (kSkipRotatedOutput | (rectangular ? 0 : kTogglePairOrder)));
     else
         RunJacobi<float>(jacobiInput,matrix,panels,gram,rotations,flags,scales,status,bout,sigma,vt,sync,
             identity,q,qpanels,qout,qorder,accum,rows,cols,batch,block,maxSweeps,
             localSweeps,tol,fixed,split,computeU,gramL0c,rAccumulate,logicalAic,precisionMode==2,
-            skipUnchangedPairs,profileStage3,false,false,schedule);
+            skipUnchangedPairs,profileStage3,false,false,schedule,(precision & kGramDiagonalStorage)!=0,
+            reuseOutputNorms,precisionMode==2 && !rectangular ? precision : (precision & kSkipRotatedOutput));
     if (rectangular && RectangularMode(
             reinterpret_cast<__gm__ RectangularArgs*>(rectangular)->reserved) != 1)
         FinishRectangular(reinterpret_cast<__gm__ RectangularArgs*>(rectangular),

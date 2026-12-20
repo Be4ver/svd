@@ -20,12 +20,13 @@ struct HostSvdRows {
 // disabled, tall matrices still need rank-row selection; selected rows retain
 // their original Jacobi row order instead of being value-sorted.
 inline HostSvdRows PostprocessSvdRows(const std::vector<float>& rawSigma,
-    const std::vector<float>& rawVt, int rows, int cols, int batch, bool sort)
+    const std::vector<float>& rawVt, int rows, int cols, int batch, bool sort,
+    bool valuesOnly=false)
 {
     if(rows<1 || cols<1 || batch<1)
         throw std::invalid_argument("rows, cols, and batch must be positive");
     const size_t expectedSigma=static_cast<size_t>(batch)*rows;
-    const size_t expectedVt=expectedSigma*cols;
+    const size_t expectedVt=valuesOnly?0:expectedSigma*cols;
     if(rawSigma.size()!=expectedSigma || rawVt.size()!=expectedVt)
         throw std::invalid_argument("raw sigma/Vt size does not match [batch,rows,(cols)]");
     if(!std::all_of(rawSigma.begin(),rawSigma.end(),[](float x){return std::isfinite(x);}) ||
@@ -35,8 +36,10 @@ inline HostSvdRows PostprocessSvdRows(const std::vector<float>& rawSigma,
     const int rank=std::min(rows,cols);
     HostSvdRows result;
     result.sigma.resize(static_cast<size_t>(batch)*rank);
-    result.vt.resize(static_cast<size_t>(batch)*rank*cols);
-    result.qOrder.resize(static_cast<size_t>(batch)*rank);
+    if(!valuesOnly) {
+        result.vt.resize(static_cast<size_t>(batch)*rank*cols);
+        result.qOrder.resize(static_cast<size_t>(batch)*rank);
+    }
     std::vector<int> selected(rows);
     for(int m=0;m<batch;++m) {
         std::iota(selected.begin(),selected.end(),0);
@@ -56,6 +59,7 @@ inline HostSvdRows PostprocessSvdRows(const std::vector<float>& rawSigma,
             const size_t out=static_cast<size_t>(m)*rank+k;
             const size_t in=static_cast<size_t>(m)*rows+source;
             result.sigma[out]=rawSigma[in];
+            if(valuesOnly) continue;
             result.qOrder[out]=source;
             std::copy_n(rawVt.begin()+in*cols,cols,result.vt.begin()+out*cols);
         }

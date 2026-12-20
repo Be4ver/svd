@@ -1,6 +1,24 @@
 # 复现测试和性能分析
 
-本页记录原始实验流程。复现当前块对分配的开关对照、逐核计数和 `msprof op` 实测，请使用[负载均衡报告](BALANCE.md)中的命令。复跑原策略时可显式指定 `--pair-schedule static`。
+本页记录原始实验流程。当前开发版的排序、长宽比、小方阵、模拟器和实机对照见[实验报告](ASPECT_REPORT.md)。复现已发布版本的块对分配开关、逐核计数和 `msprof op` 实测，请使用[负载均衡报告](BALANCE.md)中的命令。复跑原策略时可显式指定 `--pair-schedule static`。
+
+[实机验证摘要](DEVICE_VALIDATION.md)列出构建选项、输入校验和 CPU 参考误差。`msprof op` 的回放需先通过 [profile_aspect.py](../tests/profile_aspect.py) 的一致性检查。单次正确并不保证多次回放保留原位 QR 的输入。回放前后收敛轮数或因子校验和变化时，排除该次数据。批量核的计数器和时间线单独使用 [profile_batches.py](../tests/profile_batches.py) 采集。
+
+## 同机对照与输出开关
+
+使用 [独立路径输出测试](../tests/check_standalone_outputs.py) 检查 FP32 和 FP16 在矩形、方形、开关 QR 时的 U、Vᵀ 组合。它预置旧文件，检查禁用项被清理，并根据 Q_order 提取左向量。指定 `--simulator` 时只接受链接 CAModel 的探针，不报告设备时间。设备复测采用逻辑设备 1。
+
+同一归一化路径要求共有输出逐字节一致。默认 FP16 会利用累积 Q 的行长同时修正 Q 和旋转后的矩阵，宽矩阵执行 QR 并单独请求 Vᵀ 时也需要 Q。仅请求 σ 时不累积 Q，无法应用这项修正。测试据实际的 `fp16_block_scaled` 和 `jacobi_accumulates_q` 区分路径，要求迭代轮数一致。对于脚本生成的 κ=100 测试，跨路径逐项 σ 相对差限制为 1%，两条路径均额外按 FP64 参考独立验算。
+
+[同机基线](../tests/benchmark_same_npu.py)只接受 batch=1 的原始 matrixsize 输入，逐一检查旧版输入哈希。各分支都请求薄 U、σ、Vᵀ 或仅 σ，禁用 B_rot。独立 FP32 的 Q 为 m×m，故只在方阵比较独立 Jacobi 的开关 QR。高矩阵用省略种子的 FP32 迭代、普通 mixed 与 aspect 比较。相同容差、相同输入、相同输出、交替运行，留存一次预热和十次热事件。未收敛时保留轮次并留空比较。另列相对单值、符号对齐向量和重构误差。通过本地筛选条件也不足以证明两套算法达到逐位相同的精度。
+
+```bash
+python3 tests/check_standalone_outputs.py --binary build-aspect/jacobi_svd_main \
+  --generator ../gen_matrix_batch.py --out "$work/standalone"
+python3 tests/benchmark_same_npu.py --worker "$work/worker/worker" --csv "$csv" \
+  --previous evidence/balance/full/trials.jsonl.gz --generator ../gen_matrix_batch.py \
+  --out "$work/same-device" --case-ids 0 3 8 11 56 59 312 315
+```
 
 ## 环境与编译
 
@@ -27,7 +45,7 @@ cmake --build build-diag -j8
 ctest --test-dir build-diag --output-on-failure
 ```
 
-本页以下路径指向历史构建。当前均衡版本的正式和诊断程序位于 `/home/zhushengrui/project/svd-balance-910b3.VwsQe8/bin/`。可直接将下文的 `build/jacobi_svd_main`、`build-diag/jacobi_svd_main`、`build/refresh_probe` 替换为 `/home/zhushengrui/project/svd-fast.Nxfp0w/bin/` 下的 `jacobi_svd_main`、`jacobi_svd_main_diag` 和 `refresh_probe`。基准程序的输入输出会占用较多空间，8192 阶单个 FP32 方阵为 256 MiB。请使用有足够容量的工作目录，避免多个基准任务并发占用同一张卡。
+本页以下路径指向历史构建。已发布均衡版本的正式和诊断程序位于 `/home/zhushengrui/project/svd-balance-910b3.VwsQe8/bin/`。可直接将下文的 `build/jacobi_svd_main`、`build-diag/jacobi_svd_main`、`build/refresh_probe` 替换为 `/home/zhushengrui/project/svd-fast.Nxfp0w/bin/` 下的 `jacobi_svd_main`、`jacobi_svd_main_diag` 和 `refresh_probe`。基准程序的输入输出会占用较多空间，8192 阶单个 FP32 方阵为 256 MiB。请使用有足够容量的工作目录，避免多个基准任务并发占用同一张卡。
 
 ### 功能和边界
 

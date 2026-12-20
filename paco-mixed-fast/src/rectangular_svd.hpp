@@ -29,8 +29,8 @@ public:
           // MP-strided maps keep parallel matrix owners on separate cache lines.
           rowOrder(static_cast<size_t>(batch)*mp*4),
           inverseRowOrder(static_cast<size_t>(batch)*mp*4),
-          bout(raw.bytes),sout(static_cast<size_t>(batch)*std::min(m,n)*4),
-          vtout(static_cast<size_t>(batch)*std::min(m,n)*n*4),
+          bout(c.emitB?raw.bytes:0),sout(static_cast<size_t>(batch)*std::min(m,n)*4),
+          vtout(c.computeVt?static_cast<size_t>(batch)*std::min(m,n)*n*4:0),
           qout(computeU?static_cast<size_t>(batch)*m*m*4:0),descriptor(sizeof(RectangularArgs)),ticks(8*64) {
         raw.Upload(input.data());
         std::vector<float> identity(128*128,0.0f);

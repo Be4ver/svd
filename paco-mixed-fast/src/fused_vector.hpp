@@ -6,6 +6,7 @@
 #include "sort_partition.hpp"
 #include "small_vt_policy.hpp"
 #include "mixed_stage1_stop.hpp"
+#include "rank_output_policy.hpp"
 #ifndef SVD_ENABLE_GRAM_REFINEMENT
 #define SVD_ENABLE_GRAM_REFINEMENT 1
 #endif
@@ -20,7 +21,7 @@ public:
         GM_ADDR bout, GM_ADDR sigma, GM_ADDR vt, GM_ADDR identity, GM_ADDR q, GM_ADDR qpanels,
         GM_ADDR qout, GM_ADDR qorder, int rows, int cols, int batch, int block, bool computeU,
         bool accumulateR = false, int workers = 0, int prepostWorkers = 0,
-        bool preserveSmallVt = false, bool balanceHalf = false)
+        bool preserveSmallVt = false, bool balanceHalf = false, bool reuseOutputNorms = false)
     {
         rows_ = rows; cols_ = cols; batch_ = batch; block_ = block;
         nb_ = ((rows + block - 1) / block + 1) / 2 * 2;
@@ -41,6 +42,7 @@ public:
         bout_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(bout));
         sigma_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(sigma));
         computeVt_ = vt != nullptr;
+        reuseOutputNorms_ = SVD_REUSE_OUTPUT_NORMS && reuseOutputNorms;
         if (computeVt_) vt_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(vt));
         computeU_ = computeU;
         accumulateR_ = accumulateR;
@@ -63,13 +65,20 @@ public:
         // Parameters(). At <=4096 preserve the original layout. Larger rows
         // need only a 32-float reduction result, and Q DMA can reuse the dead
         // input row. The largest layout is (2*8192+48+3*8192)*4 = 164032 B.
-        const int ra = (rows_ + 7) / 8 * 8;
+        // Large square support is opt-in. Norm output and rank positions
+        // have identical lane ownership. Each of the three records needs
+        // ceil(N/40) entries, padded to eight, instead of N. The scalar
+        // heap sort temporarily borrows the two dead input rows.
+        const int ra = CompactRanks() ? ((rows_+39)/40+7)/8*8 : (rows_ + 7) / 8 * 8;
         ra_ = ra;
         row_ = rotation_.Scratch(); work_ = row_[cp_]; temp_ = row_[2 * cp_];
-        const bool large = cp_ > 4096 || rp_ > 4096;
+        const bool large = cp_ > 4096 || rp_ > 4096 || CompactRanks();
         const int normOffset = large ? 2 * cp_ + 48 : 3 * cp_;
         // ctrl is used during sweeps: unlike norms/sort it must stay below
-        // the immutable rotation maps at 128 KiB, for every block size.
+        // the immutable rotation maps. Beyond 8192 the host requires
+        // block64, whose first persistent map is at float 43200. Even
+        // at N=16384 the controls end at float 32816 and the three
+        // lane records end at float 34064, below this map.
         const int controlOffset = large ? 2 * cp_ + 32 : normOffset + 3 * ra;
         norms_ = row_[normOffset]; sorted_ = norms_[ra];
         perm_ = row_.ReinterpretCast<int32_t>()[normOffset + 2 * ra];
@@ -239,7 +248,7 @@ public:
     __aicore__ inline void PackMatrix(int round,
         GlobalTensor<T> matrix, GlobalTensor<T> panels, int width)
     {
-        const int packRows = width > 4096 ? 2 : 4;
+        const int packRows = width > 8192 ? 1 : width > 4096 ? 2 : 4;
         // Reuse the eigensolver's first 128 KiB as two DMA buffers.
         // All supported blocks are multiples of four, so a tile never crosses
         // a block boundary. No vector arithmetic is needed for this GM copy.
@@ -293,7 +302,7 @@ public:
     __aicore__ inline void PackMatrixJob(int job, int round,
         GlobalTensor<T> matrix, GlobalTensor<T> panels, int width)
     {
-        const int packRows = width > 4096 ? 2 : 4;
+        const int packRows = width > 8192 ? 1 : width > 4096 ? 2 : 4;
         SetFlag<HardEvent::V_MTE2>(v2m2_); WaitFlag<HardEvent::V_MTE2>(v2m2_);
         for (int slot = 0; slot < 2; ++slot)
             SetFlag<HardEvent::MTE3_MTE2>(packFree_[slot]);
@@ -313,12 +322,13 @@ public:
             WaitFlag<HardEvent::MTE3_MTE2>(packFree_[slot]);
     }
 
-    __aicore__ inline bool ParametersJob(int job, int localSweeps, float tol, bool crossOnly, int epoch,
-                                        PairScratch scratch, bool requireIdentity = false)
+    __aicore__ inline bool ParametersJob(PairTask task, int localSweeps, float tol, bool crossOnly, int epoch,
+                                          PairScratch scratch, int diagonalPlane, bool requireIdentity = false)
     {
         AcquireInputs();
         const int slots = accumulateR_ ? 4 : computeU_ ? 2 : 1;
-        const int slot = accumulateR_ ? (epoch % (nb_ - 1)) & 3 : computeU_ ? scratch.phase & 1 : 0;
+        const int slot = accumulateR_ ? task.round & 3 : computeU_ ? scratch.phase & 1 : 0;
+        const int job=task.job;
         if constexpr (sizeof(T) == sizeof(float)) {
             if (SVD_ENABLE_GRAM_REFINEMENT) refinement_.SelectMatrix(job / np_);
         }
@@ -326,26 +336,25 @@ public:
         if constexpr (sizeof(T) == sizeof(float))
             fused = SVD_ENABLE_GRAM_REFINEMENT && SVD_FUSE_GRAM_REFINEMENT &&
                 (block_!=64 || cp_>=1024) && (crossOnly || epoch>0) && !accumulateR_;
-        const int round=epoch%(nb_-1), pair=job%np_;
 #if SVD_PROFILE_GRAM_REFINEMENT
         uint64_t start=GetSystemCycle(),refineBefore=refinement_.TotalTicks(); ++solverCalls_;
 #endif
         bool active;
         if (balanceHalf_) {
             const int base = (job / np_) * nb_;
-            HalfBalance scales{ReadScale(base + PairBlock(pair,0,round,nb_)),
-                               ReadScale(base + PairBlock(pair,1,round,nb_))};
+            HalfBalance scales{ReadScale(base + task.a),ReadScale(base + task.b)};
             active = rotation_.Run(g_, packedR_, f_, scratch.index, d_, localSweeps, tol, crossOnly,
                                    requireIdentity, slot, slots, nullptr, 0, 0, scales);
         } else active = rotation_.Run(g_, r_, f_, scratch.index, d_, localSweeps, tol, crossOnly,
             requireIdentity || accumulateR_, slot, slots, fused ? &refinement_ : nullptr,
-            fused ? PairBlock(pair,0,round,nb_) : 0,fused ? PairBlock(pair,1,round,nb_) : 0);
+            fused ? task.a : 0,fused ? task.b : 0,
+            {0.0f,0.0f},diagonalPlane);
 #if SVD_PROFILE_GRAM_REFINEMENT
         ReleaseOutputs();
         solverTicks_+=GetSystemCycle()-start-(refinement_.TotalTicks()-refineBefore);
 #endif
         if constexpr (sizeof(T) == sizeof(float)) if (SVD_ENABLE_GRAM_REFINEMENT && !fused && active && crossOnly && !accumulateR_) {
-            if (refinement_.Run(scratch.index,PairBlock(pair,0,round,nb_),PairBlock(pair,1,round,nb_),tol)) {
+            if (refinement_.Run(scratch.index,task.a,task.b,tol)) {
 #if SVD_PROFILE_GRAM_REFINEMENT
                 start=GetSystemCycle(); ++solverCalls_;
 #endif
@@ -495,7 +504,15 @@ public:
         const int64_t scaleStride = static_cast<int64_t>(prepostCores_ + 1) * 8;
         for (int m = cid_; m < batch_; m += prepostCores_) {
             float largest = 0.0f;
-            if (rows_ <= 2048) {
+            const auto localNorms=norms_;
+            const auto localPermutation=perm_;
+            if (CompactRanks()) {
+                // All final norms have been published. No GEMM, copy or
+                // reduction still owns these two UB rows at FINALIZE_SORT.
+                norms_=row_;
+                perm_=work_.template ReinterpretCast<int32_t>();
+            }
+            if (rows_ <= 2048 || CompactRanks()) {
                 DataCopyExtParams normBytes{1, static_cast<uint32_t>(rows_ * sizeof(float)), 0, 0, 0};
                 DataCopyPadExtParams<float> normPad{
                     true, 0, static_cast<uint8_t>((8 - rows_ % 8) % 8), 0};
@@ -514,6 +531,10 @@ public:
                 DataCopyPad(qorder_[static_cast<int64_t>(m) * rank], perm_, indexBytes);
                 M3S();
                 largest = norms_.GetValue(perm_.GetValue(0));
+                if(CompactRanks()) {
+                    norms_=localNorms;
+                    perm_=localPermutation;
+                }
             } else {
                 const SortPartitionPlan plan = MakeSortPartitionPlan(rows_);
                 auto sortValues = row_;
@@ -614,8 +635,57 @@ public:
         }
     }
 
+    // Mixed, batch one. FINALIZE_NORMS published unscaled norms at the
+    // start of B_out. They remain read-only for all 40 AIVs until return.
+    // Each AIV first copies its own rank permutation (possibly stored in
+    // sigma), then overwrites exactly those sigma positions in one DMA.
+    __aicore__ inline void FinalizeFromNorms()
+    {
+        const int rank=rows_<cols_ ? rows_ : cols_;
+        const AivRange pos=MakeAivRange(rank,cid_,prepostCores_);
+        const int count=pos.end-pos.begin;
+        if(count<=0) return;
+        DataCopyExtParams rankBytes{1,static_cast<uint32_t>(count*4),0,0,0};
+        DataCopyExtParams normBytes{1,static_cast<uint32_t>(rows_*4),0,0,0};
+        M3M2();
+        SetFlag<HardEvent::S_MTE2>(s2m2_); WaitFlag<HardEvent::S_MTE2>(s2m2_);
+        SetFlag<HardEvent::V_MTE2>(v2m2_); WaitFlag<HardEvent::V_MTE2>(v2m2_);
+        DataCopyPad(perm_,qorder_[pos.begin],rankBytes,DataCopyPadExtParams<int32_t>{false,0,0,0});
+        // On the tiled path the source vector borrows the input row up
+        // to the first B load. Gather only the norms requested by this AIV.
+        auto allNorms=CompactRanks()?row_:norms_;
+        DataCopyPad(allNorms,bout_[0],normBytes,DataCopyPadExtParams<float>{false,0,0,0});
+        DataCopy(scaleBuf_,scales_[prepostCores_*8],8);
+        M2S();
+        const float scale=scaleBuf_.GetValue(0);
+        const float largest=scaleBuf_.GetValue(1);
+        if(CompactRanks()) {
+            for(int i=0;i<count;++i) norms_.SetValue(i,allNorms.GetValue(perm_.GetValue(i)));
+            SetFlag<HardEvent::S_MTE2>(s2m2_); WaitFlag<HardEvent::S_MTE2>(s2m2_);
+            S2V();
+        }
+        for(int i=0;i<count;++i) {
+            const int row=perm_.GetValue(i);
+            const float norm=norms_.GetValue(CompactRanks()?i:row);
+            sorted_.SetValue(i,norm*scale);
+            if(computeVt_) {
+                if(ShouldNormalizeSmallVt(norm,largest,preserveSmallVt_)) {
+                    LoadMatrix(b_,static_cast<int64_t>(row)*cp_);
+                    Muls(row_,row_,1.0f/norm,cp_);
+                } else {
+                    Duplicate(row_,0.0f,cp_);
+                }
+                Store(vt_,static_cast<int64_t>(pos.begin+i)*cols_,cols_);
+            }
+        }
+        S2M3();
+        DataCopyPad(sigma_[pos.begin],sorted_,rankBytes);
+        M3S();
+    }
+
     __aicore__ inline void FinalizeRankOutputs()
     {
+        if(reuseOutputNorms_) { FinalizeFromNorms(); return; }
         const int rank = rows_ < cols_ ? rows_ : cols_;
         const AivRange positions = MakeAivRange(rank, cid_, prepostCores_);
         const int count = positions.end - positions.begin;
@@ -661,7 +731,7 @@ public:
         }
     }
 
-    __aicore__ inline void FinalizeRows()
+    __aicore__ inline void FinalizeRows(bool discardB)
     {
         const AivRange rows = MakeAivRange(rows_, cid_, prepostCores_);
         const int count = rows.end - rows.begin;
@@ -672,8 +742,8 @@ public:
             DataCopy(scaleBuf_, scales_[scaleBase], 8);
             M2S();
             const float scale = scaleBuf_.GetValue(0);
-            if (!computeVt_) {
-                // B_rot is not requested. Q and completion still have to be published.
+            if (discardB || !computeVt_ || reuseOutputNorms_) {
+                // No B_rot. Leave the norm prefix untouched while peers read it.
             } else if (cols_ == cp_) {
                 if (count > 0)
                     ScaleMatrixToFloatAligned(b_, bout_, static_cast<int64_t>(m) * rp_ * cp_ +
@@ -700,10 +770,10 @@ public:
         }
     }
 
-    __aicore__ inline void FinalizeOutputs()
+    __aicore__ inline void FinalizeOutputs(bool discardB)
     {
         FinalizeRankOutputs();
-        FinalizeRows();
+        FinalizeRows(discardB);
     }
 
 private:
@@ -807,6 +877,14 @@ private:
             WaitFlag<HardEvent::MTE3_MTE2>(packFree_[slot]);
         M3V(); M3S();
     }
+    __aicore__ inline bool CompactRanks() const {
+#if SVD_TILED_SQUARE
+        return reuseOutputNorms_ && batch_==1 && prepostCores_==40 &&
+               rows_==cols_ && rows_==rp_ && rows_==cp_;
+#else
+        return false;
+#endif
+    }
     __aicore__ inline void SiftDown(int root, int count)
     {
         const int saved = perm_.GetValue(root);
@@ -853,7 +931,7 @@ private:
     bool balanceHalf_ = false;
     GlobalTensor<T> b_, x_, r_, q_, qx_;
     GlobalTensor<int32_t> status_, qorder_;
-    bool computeVt_, computeU_, accumulateR_, hasInitQ_, preserveSmallVt_;
+    bool computeVt_, computeU_, accumulateR_, hasInitQ_, preserveSmallVt_, reuseOutputNorms_;
     bool mixedStage1Stop_=false;
     int sweepActivePairs_=0;
     MixedStage1StopPolicy stage1StopPolicy_;

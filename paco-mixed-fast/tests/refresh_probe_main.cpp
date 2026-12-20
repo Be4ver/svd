@@ -1,6 +1,7 @@
 // Independent device check for digit packing, anti-diagonal dot products,
 // stream slot reuse and Horner updates. No Jacobi code is involved.
 #include "mp_projection.hpp"
+#include "packed_probe.hpp"
 #include <cmath>
 #include <iostream>
 #include <random>
@@ -65,9 +66,42 @@ void Probe(aclrtStream stream,int m,int n,bool cancel) {
     }
 }
 }
-int main() {
+int main(int argc,char** argv) {
     try {
         Session session;
+        if(argc==2 && std::string(argv[1])=="--packed-columns") {
+            std::cout<<"mode,m,n,cancel,relative_frobenius,layered_ms,packed_columns_ms,check\n";
+            for(bool cancel:{false,true}) {
+                ProbePackedRight(session.stream,320,64,cancel,false,true);
+                ProbePackedRight(session.stream,8000,64,cancel,false,true);
+                ProbePackedRight(session.stream,576,320,cancel,false,true);
+                ProbePackedRight(session.stream,576,512,cancel,false,true);
+            }
+            return 0;
+        }
+        if(argc==2 && std::string(argv[1])=="--packed") {
+            std::cout<<"mode,m,n,cancel,relative_frobenius,layered_ms,packed_ms,check\n";
+            for(bool cancel:{false,true}) {
+                ProbePackedRight(session.stream,33,32,cancel);
+                ProbePackedRight(session.stream,131,64,cancel);
+                ProbePackedRight(session.stream,8000,64,cancel);
+                ProbePackedRight(session.stream,321,320,cancel);
+                ProbePackedRight(session.stream,513,512,cancel);
+            }
+            return 0;
+        }
+        if(argc==2 && std::string(argv[1])=="--stacked") {
+            std::cout<<"mode,m,n,cancel,relative_frobenius,layered_ms,stacked_ms,check\n";
+            for(bool cancel:{false,true}) {
+                ProbePackedRight(session.stream,17,15,cancel,true);
+                ProbePackedRight(session.stream,131,63,cancel,true);
+                ProbePackedRight(session.stream,813,64,cancel,true);
+                ProbePackedRight(session.stream,2049,320,cancel,true);
+                ProbePackedRight(session.stream,1025,576,cancel,true);
+            }
+            return 0;
+        }
+        if(argc!=1) throw std::runtime_error("usage: refresh_probe [--packed|--stacked|--packed-columns]");
         std::cout<<"rows,cols,cancellation,rep,relative_frobenius,max_absolute\n";
         Probe(session.stream,127,63,false);
         Probe(session.stream,256,128,false);

@@ -66,7 +66,9 @@ def validate(data, output, want_q, sorted_output=True):
         diagonal = np.diag(np.diag(gram))
         errors["b_orth"] = max(errors["b_orth"],
             float(np.linalg.norm(gram - diagonal) / (spectral * spectral)))
-        active = ss > ss.max() * 1e-5
+        # Check every positive singular direction. Exclude only exact
+        # zero norms, for which the raw solver returns a zero row.
+        active = ss > 0.0
         if np.any(active):
             errors["vt_orth"] = max(errors["vt_orth"],
                 float(np.linalg.norm(vv[active] @ vv[active].T - np.eye(active.sum()))))

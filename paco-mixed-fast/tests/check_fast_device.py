@@ -143,7 +143,7 @@ def main():
     p.add_argument('--out',type=Path,required=True)
     p.add_argument('--repeat',type=int,default=3)
     p.add_argument('--cases',nargs='+',choices=[c[0] for c in CASES])
-    p.add_argument('--projection-digits',type=int,choices=[7,10],default=7)
+    p.add_argument('--projection-digits',type=int,choices=[6,7,10],default=7)
     p.add_argument('--keep-factors',action='store_true')
     args = p.parse_args()
     if not __debug__:

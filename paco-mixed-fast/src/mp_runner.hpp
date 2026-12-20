@@ -1,7 +1,11 @@
 #pragma once
 #include "mp_mm.hpp"
+#include "mp_stage_storage.hpp"
 #include "pair_version_cache.hpp"
 #include "pair_schedule_policy.hpp"
+#include "gram_diagonal_policy.hpp"
+#include "rank_output_policy.hpp"
+#include "band_start.hpp"
 #include "aclrtlaunch_mp_q_reorder.h"
 #include "aclrtlaunch_mp_vlow.h"
 #include "mp_native_qr.hpp"
@@ -15,30 +19,38 @@ struct JacobiStage {
     bool half,computeQ,skipUnchangedPairs,profileStage3;
     blocked_jacobi::PairSchedule pairPlan;
     int scratchCount;
+    bool reuseGram;
     std::shared_ptr<Buffer> matrix,gram,rotations,flags,scales,q;
     Buffer status,sync,bout,sigma,vt,qout,order;
-    static std::shared_ptr<Buffer> Scratch(size_t bytes,const std::shared_ptr<Buffer>& reuse={}) {
+    static std::shared_ptr<Buffer> Scratch(size_t bytes,const std::shared_ptr<Buffer>& reuse={},
+                                           const Buffer* shared=nullptr) {
         if(reuse && reuse->bytes>=bytes) return reuse;
-        return std::make_shared<Buffer>(bytes);
+        return std::make_shared<Buffer>(bytes,shared);
     }
     JacobiStage(int rows,int cols,int b,bool fp16,bool cq,JacobiStage* reuse=nullptr,bool reserveQ=false,
                 bool skipPairs=false,int skipStatsSweeps=0,bool profile=false,bool wantVt=true,
                 blocked_jacobi::PairSchedule schedule=blocked_jacobi::PairSchedule::Auto,
-                const Buffer* reuseB=nullptr,const Buffer* reuseVt=nullptr):
+                const Buffer* reuseB=nullptr,const Buffer* reuseVt=nullptr,
+                const triangular::StageStorage* storage=nullptr,bool normOnly=false):
         m(rows),n(cols),block(b),nb(std::max(2,((rows+b-1)/b+1)/2*2)),rp(nb*b),cp((cols+31)/32*32),profileSweeps(skipStatsSweeps),
         half(fp16),computeQ(cq),skipUnchangedPairs(skipPairs),profileStage3(profile),
         pairPlan(blocked_jacobi::ChoosePairSchedule(schedule,nb/2,20,true,fp16)),
         scratchCount(blocked_jacobi::PairScratchCount(nb/2,20,pairPlan==blocked_jacobi::PairSchedule::Balanced)),
-        matrix(Scratch(static_cast<size_t>(rp)*cp*(fp16?2:4),reuse?reuse->matrix:nullptr)),
-        gram(Scratch(static_cast<size_t>(scratchCount)*4*b*b*4,reuse?reuse->gram:nullptr)),
+        reuseGram(blocked_jacobi::UseGramDiagonal(skipPairs,fp16,b,cp,nb)),
+        matrix(Scratch(static_cast<size_t>(rp)*cp*(fp16?2:4),reuse?reuse->matrix:nullptr,
+                       storage?&storage->Matrix():nullptr)),
+        gram(Scratch(static_cast<size_t>(scratchCount*4+(reuseGram?nb:0))*b*b*4,reuse?reuse->gram:nullptr)),
         rotations(Scratch(static_cast<size_t>(scratchCount)*4*b*b*4*((cq||reserveQ)?2:1),reuse?reuse->rotations:nullptr)),
         flags(Scratch(static_cast<size_t>(scratchCount)*8*4,reuse?reuse->flags:nullptr)),
         scales(Scratch(41*8*4,reuse?reuse->scales:nullptr)),
-        q(Scratch((cq||reserveQ)?static_cast<size_t>(rp)*rp*(fp16?2:4):0,reuse?reuse->q:nullptr)),
+        q(Scratch((cq||reserveQ)?static_cast<size_t>(rp)*rp*(fp16?2:4):0,reuse?reuse->q:nullptr,
+                  storage?&storage->Basis():nullptr)),
         status(41*8*4),sync(blocked_jacobi::Stage3ProfileLayout::WorkspaceLines(
             40,nb,0,skipPairs,skipStatsSweeps,profile)*64),
-        bout(static_cast<size_t>(m)*n*4,reuseB),sigma(m*4),vt(wantVt?bout.bytes:0,reuseVt),
-        qout(cq?static_cast<size_t>(m)*m*4:0),order(cq?m*4:0) {}
+        bout(static_cast<size_t>(m)*(normOnly?1:n)*4,reuseB),sigma(m*4),
+        vt(wantVt?static_cast<size_t>(m)*n*4:0,reuseVt),
+        qout(cq?static_cast<size_t>(m)*m*4:0,storage?&storage->partial:nullptr),
+        order(cq?m*4:0) {}
     void Prepare() {
         Check(aclrtMemset(status.ptr,status.bytes,0xff,status.bytes),"status sentinel");
         if(skipUnchangedPairs) Check(aclrtMemset(sync.ptr,sync.bytes,0,sync.bytes),"pair-cache reset");
@@ -48,20 +60,29 @@ struct JacobiStage {
             Check(aclrtMemset(static_cast<char*>(sync.ptr)+base,sync.bytes-base,0xff,sync.bytes-base),"profile sentinel");
         }
     }
-    void Launch(aclrtStream stream,void* input,void* initQ,int sweeps,float tol,bool fixed=false,void* rect=nullptr,int diagLocalSweeps=1,bool skipPairs=false,bool stage1Stop=false) {
+    void Launch(aclrtStream stream,void* input,void* initQ,int sweeps,float tol,bool fixed=false,void* rect=nullptr,
+                int diagLocalSweeps=1,bool skipPairs=false,bool stage1Stop=false,bool discardB=false,
+                blocked_jacobi::BandStart band={0,0},bool anti=blocked_jacobi::kDefaultAnti) {
+        if(bout.bytes<size_t(m)*n*4 && (!SVD_REUSE_OUTPUT_NORMS || !discardB || rect))
+            throw std::logic_error("rank-only buffer requires cached output norms");
+        if(band.passes && (!band.Valid(nb,sweeps) || !skipPairs || !skipUnchangedPairs ||
+                           half || fixed || stage1Stop || rect))
+            throw std::runtime_error("invalid banded Jacobi start");
         Check(aclrtlaunch_blocked_jacobi_fused(20,stream,input,matrix->ptr,nullptr,gram->ptr,rotations->ptr,
               flags->ptr,scales->ptr,status.ptr,bout.ptr,sigma.ptr,vt.ptr,sync.ptr,initQ,q->ptr,nullptr,qout.ptr,
               order.ptr,nullptr,m,n,1,block,sweeps,diagLocalSweeps,tol,fixed?1:0,-1,computeQ?1:0,1,0,
               blocked_jacobi::Stage3ProfilePrecision((half?(1|(stage1Stop?16:0)):(2|(skipPairs?4:0))) |
-                  blocked_jacobi::PairScheduleFlags(pairPlan),profileStage3),rect,20),"Jacobi launch");
+            blocked_jacobi::PairScheduleFlags(pairPlan) | band.Flags() | blocked_jacobi::PairOrderFlags(anti) |
+              (SVD_REUSE_OUTPUT_NORMS && discardB && !rect ? blocked_jacobi::kReuseOutputNorms : 0) |
+            (reuseGram && skipPairs ? blocked_jacobi::kGramDiagonalStorage : 0),profileStage3),rect,20),"Jacobi launch");
     }
-    void Export(const std::string& path,int rep,int finished) const {
+    void Export(const std::string& path,int rep,int finished,blocked_jacobi::BandStart band={0,0}) const {
         if (!profileStage3) return;
         std::vector<int64_t> data(sync.bytes/sizeof(int64_t));
         sync.Download(data.data());
         std::ofstream out(path,rep?std::ios::app:std::ios::trunc);
         blocked_jacobi::ExportStage3Profile(out,rep==0,rep,data,40,nb,nb/2,nb-1,
-                                           0,profileSweeps,finished,skipUnchangedPairs);
+                                           0,profileSweeps,finished,skipUnchangedPairs,band);
     }
     std::pair<int,bool> Completion(std::vector<int64_t>* skipCounts=nullptr) const {
         std::vector<int32_t> st(status.bytes/4); status.Download(st.data()); const int32_t* p=st.data()+40*8;
@@ -135,11 +156,14 @@ static int RunVlowMixed(const Config& c,const std::vector<float>* loadedInput=nu
         throw std::runtime_error("mixed-toms25 requires 20 AIC / 40 AIV");
 
     const size_t inputElements=static_cast<size_t>(m)*np;
-    const size_t rankElements=static_cast<size_t>(n)*n;
-    Buffer sigma(static_cast<size_t>(n)*sizeof(float));
+    // This implementation also handles the zero input for either orientation
+    // of the mixed iteration. Its nonzero toms25 caller always has m >= n.
+    const int rank=std::min(m,n);
+    const size_t rankElements=static_cast<size_t>(rank)*n;
+    Buffer sigma(static_cast<size_t>(rank)*sizeof(float));
     Buffer vt(c.computeVt?rankElements*sizeof(float):0);
-    Buffer bout(static_cast<size_t>(c.IsIteration() && !c.computeU ? n : m)*n*sizeof(float));
-    Buffer outputU(c.computeU?static_cast<size_t>(m)*n*sizeof(float):0);
+    Buffer bout(static_cast<size_t>(c.IsIteration() && !c.computeU ? rank : m)*n*sizeof(float));
+    Buffer outputU(c.computeU?static_cast<size_t>(m)*rank*sizeof(float):0);
     if(inputScale==0.0f) {
         toms25::Check(aclrtMemset(sigma.ptr,sigma.bytes,0,sigma.bytes),"zero sigma");
         if(c.computeVt) toms25::Check(aclrtMemset(vt.ptr,vt.bytes,0,vt.bytes),"zero Vt");
@@ -152,7 +176,7 @@ static int RunVlowMixed(const Config& c,const std::vector<float>* loadedInput=nu
             nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,
             zeroCompletion.ptr,vt.ptr,outputU.ptr),"zero identity factors");
         toms25::Check(aclrtSynchronizeStream(runtime.stream),"zero factor synchronization");
-        CheckMpVlowCompletion(zeroCompletion,0x564c5a46,n,"zero factors");
+        CheckMpVlowCompletion(zeroCompletion,0x564c5a46,rank,"zero factors");
         Save(c.output+"/sigma.bin",sigma);
         if(c.computeVt) Save(c.output+"/Vt.bin",vt);
         else std::filesystem::remove(c.output+"/Vt.bin");
@@ -160,12 +184,14 @@ static int RunVlowMixed(const Config& c,const std::vector<float>* loadedInput=nu
         else std::filesystem::remove(c.output+"/B_rot.bin");
         if(c.computeU) Save(c.output+"/Q.bin",outputU);
         else std::filesystem::remove(c.output+"/Q.bin");
-        std::vector<int32_t> order(n); std::iota(order.begin(),order.end(),0);
+        std::vector<int32_t> order(rank); std::iota(order.begin(),order.end(),0);
         if(c.computeU || c.computeVt) Write(c.output+"/Q_order.bin",order);
         else std::filesystem::remove(c.output+"/Q_order.bin");
         std::ofstream metrics(c.output+"/metrics.json");
         metrics<<std::setprecision(9)<<"{\"precision\":\""<<c.precision<<"\",\"rows\":"<<m
+               <<",\"preset\":\""<<c.preset<<"\""
             <<",\"cols\":"<<n<<",\"batch\":1,\"input_scale\":0,\"zero_input\":true"
+            <<",\"qr_preprocess\":false,\"qr_row_norm_order\":false,\"qr_q_form\":\"none\""
             <<",\"compute_u\":"<<(c.computeU?"true":"false")<<",\"q_layout\":\"thin_u\""
             <<",\"qr1_precision\":\""<<blocked_jacobi::MpQr1PrecisionName(c.mpQr1Precision)
             <<"\",\"compute_vt\":"<<(c.computeVt?"true":"false")<<",\"b_rows\":"<<(c.emitB?bout.bytes/sizeof(float)/n:0)
@@ -232,6 +258,7 @@ static int RunVlowMixed(const Config& c,const std::vector<float>* loadedInput=nu
         <<",\"mp_final_q_normalize_requested\":\""<<c.mpFinalQNormalize<<"\""
         <<",\"final_q_column_normalize\":"<<(normalizeU?"true":"false")
         <<",\"qr1_backend\":\""<<(qr1Half?"aiv_panel64_fp16":"native_blocked_fp32")<<"\""
+        <<",\"qr_preprocess\":true,\"qr_row_norm_order\":true"
         <<",\"qr2_backend\":\"native_blocked_fp32\""
         <<",\"device_resident\":true,\"cubeMathType\":0,\"runs\":[";
 

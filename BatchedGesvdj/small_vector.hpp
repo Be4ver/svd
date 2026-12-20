@@ -34,9 +34,14 @@ public:
         rotations_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(rotations));
         scales_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(scales));
         sigma_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(sigma));
-        vt_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(vt));
+        // Both output pointers are null exactly for --values-only. Keep
+        // the public launch ABI and the norm reduction order unchanged.
+        valuesOnly_ = vt == nullptr && bout == nullptr && !computeQ;
+        if (!valuesOnly_) {
+            vt_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(vt));
+            bout_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(bout));
+        }
         status_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(status));
-        bout_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(bout));
         if (computeQ_) {
             q_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(q));
             qout_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(qout));
@@ -653,6 +658,17 @@ private:
         }
     }
 
+    // A conditional result may still execute a speculative scalar divide.
+    // Select BOTH operands first so exact zero rows execute 0 / 1.
+    // Positive norms come from FP32 square roots, hence the reciprocal
+    // stays finite even for the smallest positive squared norm.
+    __aicore__ inline float RightRowScale(float norm)
+    {
+        const float numerator = norm > 0.0f ? 1.0f : 0.0f;
+        const float denominator = norm > 0.0f ? norm : 1.0f;
+        return numerator / denominator;
+    }
+
     __aicore__ inline void FinalizeResidentTail(const int32_t* matrixIds,
         int32_t tailCount, bool directScales = false)
     {
@@ -692,21 +708,34 @@ private:
         Sqrt(normBuf, normBuf, totalRows);
 
         rotation_.V2S();
+        if (valuesOnly_) {
+            // Norms are interleaved by row and lane. Repack the same
+            // scaled values as the full path, without forming B or Vt.
+            for (int32_t k = 0; k < tailCount; ++k) {
+                const float scale = directScales
+                    ? residentScaleValues.GetValue(k) : tmp[k * 8].GetValue(0);
+                for (int32_t i = 0; i < rows_; ++i)
+                    sigmaBuf.SetValue(k * 32 + i, normBuf.GetValue(i * tailCount + k) * scale);
+            }
+            S2M3();
+            for (int32_t k = 0; k < tailCount; ++k)
+                DataCopyPad(sigma_[static_cast<int64_t>(matrixIds[k]) * rows_], sigmaBuf[k * 32],
+                    DataCopyExtParams{1, static_cast<uint32_t>(rows_ * sizeof(float)), 0, 0, 0});
+            M3V();
+            DrainWrites();
+            return;
+        }
         for (int32_t k = 0; k < tailCount; ++k) {
             const float scale = directScales
                 ? residentScaleValues.GetValue(k) : tmp[k * 8].GetValue(0);
-            float largest = 0.0f;
-            for (int32_t i = 0; i < rows_; ++i) {
-                const float norm = normBuf[i * tailCount + k].GetValue(0);
-                if (norm > largest) largest = norm;
-            }
-            const float threshold = 1e-6f * (largest > 1e-30f ? largest : 1e-30f);
+            // Emit a direction for every positive computed norm. A rank
+            // cutoff would drop nonzero Vt rows while still returning sigma.
             for (int32_t i = 0; i < rows_; ++i) {
                 const int32_t r = i * tailCount + k;
                 const float norm = normBuf[r].GetValue(0);
                 sigmaBuf[k * 32 + i].SetValue(0, norm * scale);
                 bScaleBuf[r].SetValue(0, scale);
-                vtScaleBuf[r].SetValue(0, norm > threshold ? (1.0f / norm) : 0.0f);
+                vtScaleBuf[r].SetValue(0, RightRowScale(norm));
             }
         }
         S2V();
@@ -777,13 +806,19 @@ private:
         }
         rotation_.V2S();
 
-        float largest = 0.0f;
-        for (int32_t i = 0; i < rows_; ++i) {
-            const float norm2 = scalar.GetValue(i);
-            const float norm = sqrt(norm2 > 0.0f ? norm2 : 0.0f);
-            if (norm > largest) largest = norm;
+        if (valuesOnly_) {
+            // This queue path holds one squared norm per Jacobi row.
+            for (int32_t i = 0; i < rows_; ++i) {
+                const float norm2 = scalar.GetValue(i);
+                scalar.SetValue(i, sqrt(norm2 > 0.0f ? norm2 : 0.0f) * scale);
+            }
+            S2M3();
+            DataCopyPad(sigma_[static_cast<int64_t>(m) * rows_], scalar,
+                DataCopyExtParams{1, static_cast<uint32_t>(rows_ * sizeof(float)), 0, 0, 0});
+            M3V();
+            DrainWrites();
+            return;
         }
-
         const auto bLayout = SmallFinalizeRowCopyLayout(cols_);
         const auto vtLayout = bLayout;
         for (int32_t i = 0; i < rows_; ++i) {
@@ -796,10 +831,7 @@ private:
 
             // B keeps the rotated magnitude; Vt stores the normalized row.
             Muls(b, src, scale, colsPad_);
-            if (norm > 1e-6f * (largest > 1e-30f ? largest : 1e-30f))
-                Muls(vt, src, 1.0f / norm, colsPad_);
-            else
-                Duplicate(vt, 0.0f, colsPad_);
+            Muls(vt, src, RightRowScale(norm), colsPad_);
         }
 
         // Skip the zero-padded UB columns while writing compact output rows.
@@ -858,7 +890,7 @@ private:
     bool sweepDiagnostics_ = false;
     bool batchInitialize_ = false;
     int32_t m2v_, m2s_, v2s_, s2v_, s2m3_, v2m3_, m3v_, m3s_, m3m2_;
-    bool computeQ_, rowPermutation_;
+    bool computeQ_, rowPermutation_, valuesOnly_;
 };
 
 }  // namespace batched_gesvdj

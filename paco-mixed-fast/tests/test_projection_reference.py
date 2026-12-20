@@ -44,7 +44,7 @@ class TestSignedProjection(unittest.TestCase):
         ref=q.astype('f8').T@a.astype('f8')
         self.assertLess(np.max(np.abs(project(a,q,10)-ref)),5e-11)
         with self.assertRaises(ValueError):
-            expand(x,6)
+            expand(x,5)
 
     def test_float_dot_bound_across_exponents(self):
         # A normalized binary32 value can contribute on at most six planes.
