@@ -1,0 +1,60 @@
+#pragma once
+#include "aclrtlaunch_mp_micro.h"
+
+
+// An entire solve fits in one AIV's UB. The single event interval includes
+// the row order (if requested), QR, compensated projection, sweeps and output.
+namespace triangular {
+inline std::pair<int,bool> MicroStatus(const int32_t* p,int n,int maxSweeps) {
+    if(p[0]!=0x4d535644 || p[1]!=n || p[2]<1 || p[2]>maxSweeps || (p[3]!=0 && p[3]!=1))
+        throw std::runtime_error("invalid small Jacobi completion");
+    return {p[2],p[3]!=0};
+}
+
+inline std::pair<int,bool> MicroCompletion(const toms25::Buffer& done,int maxSweeps,int& refined) {
+    int32_t status[8];
+    done.Download(status);
+    refined=status[4];
+    if(refined<0 || refined>8 || (refined && !status[3]))
+        throw std::runtime_error("invalid tail refinement count");
+    return MicroStatus(status,64,maxSweeps);
+}
+
+
+inline int RunSmall(const Config& c,const std::vector<float>& input,float scale,aclrtStream stream,bool sortRows) {
+    using toms25::Buffer;
+    using toms25::Check;
+    const int n=c.cols;
+    const size_t bytes=input.size()*sizeof(float);
+    Buffer a(bytes),sigma(n*4),left(c.computeU?bytes:0),vt(c.computeVt?bytes:0),done(32);
+    a.Upload(input.data());
+    std::ofstream out(c.output+"/metrics.json");
+    out<<std::setprecision(9)<<R"({"precision":"mixed","algorithm":"aiv_givens_compensated","compute_u":)"
+       <<(c.computeU?"true":"false")<<",\"compute_vt\":"<<(c.computeVt?"true":"false")<<",\"runs\":[";
+    std::vector<float> times;
+    bool ok=true;
+    for(int i=0;i<c.repeat && ok;++i){
+        Check(aclrtMemset(done.ptr,32,0xff,32),"small SVD sentinel");
+        toms25::Event start,end;
+        start.Record(stream);
+        Check(aclrtlaunch_mp_micro(1,stream,a.ptr,sigma.ptr,vt.ptr,left.ptr,done.ptr,n,scale,
+                                  c.tol,c.sweeps,sortRows,1,nullptr),"small Jacobi");
+        end.Record(stream);
+        Check(aclrtSynchronizeStream(stream),"small SVD completion");
+        int32_t status[8];
+        done.Download(status);
+        const auto result=MicroStatus(status,n,c.sweeps);
+        ok=result.second;
+        times.push_back(end.Since(start));
+        out<<(i?",":"")<<"{\"stage1_sweeps\":0,\"stage3_sweeps\":"<<result.first
+           <<",\"stage3_converged\":"<<(ok?"true":"false")<<",\"total_stream_ms\":"<<times.back()<<"}";
+    }
+    out<<"],\"stream_ms\":[";
+    for(size_t i=0;i<times.size();++i) out<<(i?",":"")<<times[i];
+    out<<"],\"converged\":"<<(ok?"true":"false");
+    SaveOutputs(c.output,sigma,c.computeVt?&vt:nullptr,c.computeU?&left:nullptr,n,n,n,false,stream,out);
+    out<<"}\n";
+    if(!out) throw std::runtime_error("small SVD metrics write failed");
+    return ok?0:2;
+}
+} // namespace triangular
