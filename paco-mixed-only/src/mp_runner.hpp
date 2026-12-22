@@ -76,7 +76,8 @@ struct JacobiStage {
               (SVD_REUSE_OUTPUT_NORMS && discardB && !rect ? blocked_jacobi::kReuseOutputNorms : 0) |
             (reuseGram && skipPairs ? blocked_jacobi::kGramDiagonalStorage : 0),profileStage3),rect,20),"Jacobi launch");
     }
-    std::pair<int,bool> Completion() const {
+    // Only the mixed seed publishes the last sweep's active pair count.
+    std::pair<int,bool> Completion(int* seedActivePairs=nullptr) const {
         std::vector<int32_t> st(status.bytes/4); status.Download(st.data()); const int32_t* p=st.data()+40*8;
         // Only the abort line belongs to completion. Reading the entire
         // per-pair cache here would cause O(nb^2) unnecessary D2H traffic.
@@ -86,6 +87,7 @@ struct JacobiStage {
                           ACL_MEMCPY_DEVICE_TO_HOST),"Jacobi watchdog status");
         if(abortFlag || p[2]!=0x424a5356 || p[0]<1 || p[0]>(profileSweeps ? profileSweeps : 200) || (p[1]!=0&&p[1]!=1))
             throw std::runtime_error("invalid Jacobi completion or dependency watchdog");
+        if(seedActivePairs) *seedActivePairs=p[3];
         return {p[0],p[1]!=0};
     }
 };

@@ -13,7 +13,7 @@ cmake --build build -j6
 ./build/jacobi_svd_main 1 4096 320 ./input ./output --compute-u on --compute-vt on --repeat 1
 ```
 
-位置参数依次为逻辑设备号、M、N、输入目录、输出目录。两个输出开关独立，默认 U 关闭、Vᵀ 开启。两者都关闭时只输出奇异值和指标。重复次数默认为 1。
+位置参数依次为逻辑设备号、M、N、输入目录、输出目录。两个输出开关独立，默认 U 关闭、Vᵀ 开启。两者都关闭时只输出奇异值和指标。重复次数默认为 1。可通过下文的 `--basis-product` 和 `--basis-steps` 独立试验选基乘法与正交迭代次数。
 
 输入文件为 `A_batch.bin`，按行连续存放 M×N 个 FP32 数，无文件头。请使用专用输出目录，程序会覆盖同名结果并清除已关闭的向量输出。令 K 为 M、N 中较小者。
 
@@ -27,21 +27,64 @@ cmake --build build -j6
 
 正常收敛返回 0，运行错误返回 1，未收敛返回 2。全零输入直接生成零谱及所需的单位矩阵列或行，设备计时数组为空。
 
+## 联合自适应发布候选
+
+默认使用 `--plan adaptive` 同时选择 FP16 预处理上限、选基步数和选基矩阵乘。适用于短边 K ≥ 512 且不走直接 QR 的通用路径。其余输入保留原流程。使用 `--plan legacy` 沿用原配置。两个计划均可单独指定 `--fp16-sweeps 0` 至 `4`、`--basis-steps 1` 至 `4` 和 `--basis-product`。手动设置只覆盖对应选项，选基次数仍受路径限制。
+
+```bash
+./build/jacobi_svd_main 1 4096 4096 ./input ./output --compute-u on --compute-vt on --plan adaptive
+```
+
+选轮使用输入较高方向的 16 个样本列。在近正交、明显分级、接近线性相关或相关性集中的输入上跳过 FP16。其他输入按短边选 1、2 或 4 轮上限，保留低精度早停。选基次数为 1 至 3 步。K ≥ 1024 且能被 128 整除时自动使用结构化 FP32，其余使用常规 FP32。规则和阈值见 [adaptive_plan.hpp](src/adaptive_plan.hpp)。FP32 收敛要求和补偿刷新保持不变。
+
+在通用路径的 `metrics.json` 中查看 `plan`、`plan_reason`、`sample_small`、`sample_max_cos`、`fp16_score`、`fp16_cap` 和各遍的 `stage1_sweeps`。决策时间 `fp16_policy_ms` 每次调用计一次，未包含在 `stream_ms` 中。固定次数覆盖时，`plan_reason` 仍描述输入特征，实际后端和轮数以各阶段记录为准。
+
+910B3 上 39 个通用路径合成输入的设备耗时按输入等权的几何平均降幅为 14.84%。加入主机选轮和向量补全的求解估算降低 13.09%。两轮常驻文件调用合并后，按每个输入各计一次的总耗时降低 1.67%。灰度前应按真实形状、谱分布和服务调用方式复测。回退时指定 `--plan legacy` 并去掉其他覆盖选项。详见[技术报告 PDF](ADAPTIVE_REPORT.pdf)、[交互报告](ADAPTIVE_REPORT.html)和[实测记录](evidence/adaptive/README.md)。
+
 ## 自动选择
 
 - 8、16、24、32 阶方阵优先使用单 AIV 专用内核，在片上完成 Givens QR、补偿投影、Jacobi 迭代和排序。此时 `metrics.json` 中的 `algorithm` 为 `aiv_givens_compensated`。
 - 令 H = max(M, N)。矩形且 32 ≤ K ≤ 512 时，直接通过 R₀ᵀ 的 QR 初始化右基，做一次七层补偿右投影，保留三角因子进行 FP32 Jacobi 精化。工作宽度为 32 的倍数时采用打包投影，其余采用逐层投影。
 - 其中 32 ≤ K ≤ 64 且 H > 64 时，工作宽度为 64。短边不足 64 时补零，按真实 K 修正最弱的八个方向并裁回原尺寸。只在请求短边向量时修正。仅原生 K = 64 且 H 按 64 对齐时，第二次矩形 QR 才尝试带数值检查的快速路径。
 - 矩形且 192 ≤ K ≤ 512 时，FP32 精化前四轮采用反对角紧凑扫描，带宽为 max(1, ⌊块数/8⌋)，随后完整检查。其余 K ≥ 320 的分块求解保留原有的 ⌊块数/16⌋ 下限为 1 的带宽。64×64、320×320 等方阵不进入矩形优化。
-- 其余通用流程先做 FP32 QR，最多一轮 FP16 初始迭代，再做投影、补偿刷新和 FP32 Jacobi 精化。K < 512 为 1 次投影，512 至 2047 为 3 次，2048 至 8191 为 4 次，8192 为 3 次。
+- 原计划（`--plan legacy`）的其余通用流程先做 FP32 QR，默认一轮 FP16 初始迭代，再做投影、补偿刷新和 FP32 Jacobi 精化。K < 512 为 1 次投影，512 至 2047 为 3 次，2048 至 8191 为 4 次，8192 为 3 次。
 
 可在 `metrics.json` 中核对 `logical_k`、`working_k`、`qr_seed`、`direct_factor`、`micro_finish`、`packed_projection` 及 `band_width`。全零输入和小方阵另有独立的指标格式。
 
-## 选基与零空间向量
+## FP16 预处理轮数
+
+通用流程可选 `--fp16-sweeps 0` 至 `--fp16-sweeps 4` 精确控制预处理次数。0 跳过 FP16 Jacobi，第一步用 R₀R₀ᵀ 选基。正数强制执行指定轮数，方便做对照。选基步数、补偿刷新和 FP32 收敛判据保持不变。全零、小方阵专用内核和直接 QR 初始化的矩形不执行这段预处理。
+
+`--fp16-sweeps auto` 在原计划下为独立实验选项。在 1024 ≤ K ≤ 4096、实际选基后端为 FP32 且使用常规投影步数时，根据形状和输入行的相关性选择 0、1 或 2 轮。其他通用路径保留原默认设置。原计划省略该参数时不取样。使用 `--plan adaptive` 时，无论省略该选项还是指定 `auto` 都使用上面的联合决策。
+
+通用路径在 `metrics.json` 中记录 `fp16_mode`、`fp16_sweeps`、`fp16_score`（未采样为 −1）和一次性的主机判断时间 `fp16_policy_ms`。每次求解的 `stage1_sweeps`、`stage1_active_pairs`、`stage1_fp16_ms` 分别为实测轮数、末轮活跃块对数和设备时间。无预处理时这三项为零，收敛以 FP32 阶段为准。
+
+详见[轮数与精度实测](FP16_SWEEPS.md)和[可离线打开的分段对比页](FP16_SWEEPS.html)。
+
+## 选基矩阵乘
 
 将工作矩阵写成 A ≈ LB，L 的列正交。通用流程先用 FP16 Jacobi 得到近似右奇异向量 V̂，乘出 W = BV̂，再通过 QR 分解 W = ZR 得到正交基 Z。这个生成 W 的乘法就是本文所说的「选基矩阵乘」。理想情况下，BV̂ 的各列已经沿着 B 的左奇异向量，后面的 Jacobi 需要消去的行间相关性就很少。后续选基可使用 W = BBᵀ。更新 L ← LZ 和 B ← ZᵀB 保持乘积不变，补偿刷新会从原始输入重新计算相应的因子。最终奇异值来自 FP32 Jacobi。
 
 矩形优化区间直接对 R₀ᵀ 做 QR 选右基，所以第一步 `w_ms` 是 0。此时仍需计算 AV，计时归入刷新阶段。
+
+| `--basis-product` | 计算 W 的方式 |
+|---|---|
+| `fp32`（原计划默认） | 原有 FP32 aclnnMm，保留原精度和调度。 |
+| `rot128` | 使用两个 FP16 分量和 FP32 累加。首轮跳过 R₀ 的零块，后续轮对 B 编码一次，计算 BBᵀ 的上三角块并镜像。 |
+| `structured-fp32` | 相同的三角和对称分块，直接读 FP32，作为区分精度和分块收益的对照。 |
+| `hybrid` | 前面各步使用 rot128，最后一步使用结构化 FP32。只有一步时全程结构化 FP32。仅供显式对照。 |
+
+三个分块后端用于有选基乘法且 K ≥ 512、K 能被 128 整除的输入。未对齐的尺寸沿用原 FP32 乘法。32 ≤ K ≤ 512 的矩形仍走直接 QR，方阵 K = 512 可手动指定分块后端。补偿刷新、正交基累积、最终回乘和零空间补全均沿用现有实现。
+
+通用求解路径在 K ≥ 512 时可指定 `--basis-steps 1` 至 `--basis-steps 4`，省略时沿用自动选择。减少次数可节省 QR 和更新开销，也可能增加最后的 Jacobi 轮数。先固定次数比较乘法后端，再在相同输入上比较次数。下例使用 4096 阶方阵，假定输入目录中已有对应的矩阵文件。
+
+```bash
+./build/jacobi_svd_main 0 4096 4096 ./input ./output --compute-u on --compute-vt on --repeat 5 --basis-product rot128 --basis-steps 4
+```
+
+通用路径的 `metrics.json` 用 `basis_requested`、`basis_product` 和 `basis_steps` 分别记录请求后端、实际后端和生成 W 的次数。直接 QR 的后端显示为 `none`。各步的 `projections[].product` 标明具体后端。分块乘法还记录 `reuse_pack`、`pack_ms`、`cube_ms` 和 `mirror_ms`，这些时间已计入 `w_ms`。小方阵和全零输入仍有各自的指标格式。详见[选基乘法对照实验](BASIS_PRODUCT.md)。
+
+## 零空间向量
 
 行 Jacobi 由正交旋转累积长边向量，短边向量由旋转后的行归一化得到。对非零秩亏输入，零行不能归一化，极小行也可能只包含舍入噪声。程序在计算旋转判据时给平方范数设置下限，避免乘积下溢。输出时先去掉工作区补零，再通过设备上的完整 Householder QR 补齐短边的正交基。高矩阵和方阵补 Vᵀ 的行，宽矩阵补 U 的列。只输出薄分解约定的 K 个方向。
 
@@ -51,13 +94,23 @@ cmake --build build -j6
 
 ## 实测和回归
 
-详见[短边优化、混合精度 GEMM 与秩亏实验](EXPERIMENTS.md)。默认构建保留原有 FP32 矩阵乘与七层补偿刷新。
+详见[短边优化、混合精度 GEMM 与秩亏实验](EXPERIMENTS.md)。默认采用自适应计划，保留七层补偿刷新。
 
 在已加载 CANN 环境且装有 NumPy 的服务器上可直接测试。将设备号改为实际使用的逻辑设备号。
 
 ```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPACO_BUILD_TESTS=ON
+cmake --build build -j6
+./build/check_triangular_gram 0
+OPENBLAS_NUM_THREADS=8 python3 tests/check_adaptive.py ./build/jacobi_svd_main --device 0 --csv edge.csv
+OPENBLAS_NUM_THREADS=8 python3 tests/benchmark_adaptive.py ./build/jacobi_svd_main --device 0 --cases 5 28 --output plans.csv
+OPENBLAS_NUM_THREADS=8 python3 tests/benchmark_adaptive.py ./build/jacobi_svd_main --device 0 --study matched --cases 5 28 --output matched.csv
 OPENBLAS_NUM_THREADS=4 python3 tests/check_rectangular.py ./build/jacobi_svd_main --device 0
 OPENBLAS_NUM_THREADS=4 python3 tests/check_rank_deficient.py ./build/jacobi_svd_main --device 0
+OPENBLAS_NUM_THREADS=4 python3 tests/check_basis_product.py ./build/jacobi_svd_main --device 0
+OPENBLAS_NUM_THREADS=4 python3 tests/check_fp16.py ./build/jacobi_svd_main --device 0
+OPENBLAS_NUM_THREADS=4 python3 tests/benchmark_fp16.py ./build/jacobi_svd_main --device 0 --shapes 2048x2048 --conditions 100 0 --settings 0 1 2 3 4 auto
+python3 tests/benchmark_basis.py ./build/jacobi_svd_main --device 0 --rows 4096 --cols 4096 --steps 3 > basis.csv
 ```
 
 `src/batch_qr` 中的底层 QR 组件由矩形求解复用。此工程没有批处理入口，也不依赖原工程目录。

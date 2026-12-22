@@ -16,6 +16,9 @@
 #include "gram_refinement_options.hpp"
 #include "qr_shape_policy.hpp"
 #include "rectangular_policy.hpp"
+#include "basis_policy.hpp"
+#include "fp16_policy.hpp"
+#include "adaptive_plan.hpp"
 #include "tsqr_policy.hpp"
 #include "square_tile_policy.hpp"
 #include "projection_contract.hpp"
@@ -57,6 +60,9 @@ static int Integer(const char* value) {
 
 struct Config {
     int device,rows,cols,sweeps=100,repeat=1;
+    bool adaptive=true,manualSteps=false,manualProduct=false;
+    bool fixedSeed=false,autoSeed=false;
+    triangular::BasisProduct basisProduct=triangular::BasisProduct::Fp32;
     int projectionSteps=1,refreshAfter=1,mpFp16MaxSweeps=1,mpFp16Block=0,mpFp32Block=0,mpDiagLocalSweeps=1;
     float tol=2.5f*std::numeric_limits<float>::epsilon(),mpFp16Tol=1e-2f;
     bool useMicroFinish=false,computeU=false,computeVt=true,fixed=false,skipUnchangedPairs=true,traceQr=false;
@@ -107,15 +113,36 @@ static int ZeroInput(const Config& c) {
 #include "triangular_mixed.hpp"
 
 int main(int argc,char** argv) try {
-    if(argc<6) throw std::runtime_error("usage: jacobi_svd_main DEVICE M N INPUT_DIR OUTPUT_DIR [--compute-u on|off] [--compute-vt on|off] [--repeat N]");
+    if(argc<6) throw std::runtime_error("usage: jacobi_svd_main DEVICE M N INPUT_DIR OUTPUT_DIR [--compute-u on|off] [--compute-vt on|off] [--repeat N] [--plan legacy|adaptive] [--fp16-sweeps auto|0..4] [--basis-product fp32|rot128|structured-fp32|hybrid] [--basis-steps N]");
     Config c;
+    int basisSteps=0;
     c.device=Integer(argv[1]); c.rows=Integer(argv[2]); c.cols=Integer(argv[3]);
     c.input=argv[4]; c.output=argv[5];
     for(int i=6;i<argc;i+=2){
         if(i+1>=argc) throw std::runtime_error("missing option value");
         std::string key=argv[i],v=argv[i+1];
         if(key=="--repeat") c.repeat=Integer(argv[i+1]);
-        else if(v!="on" && v!="off") throw std::runtime_error("expected on or off");
+        else if(key=="--plan") {
+            if(v!="legacy" && v!="adaptive") throw std::runtime_error("expected legacy or adaptive");
+            c.adaptive=v=="adaptive";
+        } else if(key=="--fp16-sweeps") {
+            c.autoSeed=(v=="auto");
+            c.fixedSeed=!c.autoSeed;
+            c.mpFp16MaxSweeps=c.autoSeed?1:Integer(argv[i+1]);
+            if(c.mpFp16MaxSweeps<0 || c.mpFp16MaxSweeps>4)
+                throw std::runtime_error("expected auto or 0..4 FP16 sweeps");
+        } else if(key=="--basis-steps") {
+            c.manualSteps=true;
+            basisSteps=Integer(argv[i+1]);
+            if(basisSteps<1 || basisSteps>4) throw std::runtime_error("expected 1..4 basis steps");
+        } else if(key=="--basis-product") {
+            c.manualProduct=true;
+            if(v=="fp32") c.basisProduct=triangular::BasisProduct::Fp32;
+            else if(v=="hybrid") c.basisProduct=triangular::BasisProduct::Hybrid;
+            else if(v=="rot128") c.basisProduct=triangular::BasisProduct::Rot128;
+            else if(v=="structured-fp32") c.basisProduct=triangular::BasisProduct::StructuredFp32;
+            else throw std::runtime_error("expected fp32, rot128, structured-fp32 or hybrid");
+        } else if(v!="on" && v!="off") throw std::runtime_error("expected on or off");
         else if(key=="--compute-u") c.computeU=v=="on";
         else if(key=="--compute-vt") c.computeVt=v=="on";
         else throw std::runtime_error("unknown option "+key);
@@ -125,6 +152,10 @@ int main(int argc,char** argv) try {
         throw std::runtime_error("invalid device, repeat count or mixed shape");
     c.projectionSteps=n<512?1:(n<2048 || n>=8192?3:4);
     const auto plan=triangular::PlanRectangular(m,n);
+    if(basisSteps) {
+        if(n<512 || plan.qrSeed) throw std::runtime_error("basis steps require a generic solve with K >= 512");
+        c.projectionSteps=basisSteps;
+    }
     if(plan.qrSeed){
         c.tallSeed="qr";
         c.tallFinal=plan.micro?"polish":"factor";
