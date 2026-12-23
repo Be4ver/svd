@@ -15,8 +15,9 @@ namespace triangular {
 #endif
 enum class QForm { Auto, Full, Thin };
 enum class RowOrder { Auto, None, Norm };
-constexpr bool MicroOrder(int n) {
-    return n==8 || n==16 || n==24 || n==32;
+constexpr int MicroOrder(int m,int n) {
+    const int h=m>n?m:n;
+    return h>0 && h<=32 ? (h+7)/8*8 : 0;
 }
 
 // The selected output is always thin. The policy chooses only the internal

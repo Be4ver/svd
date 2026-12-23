@@ -17,8 +17,7 @@
 #include "qr_shape_policy.hpp"
 #include "rectangular_policy.hpp"
 #include "basis_policy.hpp"
-#include "fp16_policy.hpp"
-#include "adaptive_plan.hpp"
+#include "input_contract.hpp"
 #include "tsqr_policy.hpp"
 #include "square_tile_policy.hpp"
 #include "projection_contract.hpp"
@@ -89,27 +88,6 @@ static int Cores(int device, aclrtDevAttr attr) {
 }
 
 
-static int ZeroInput(const Config& c) {
-    int k=std::min(c.rows,c.cols);
-    Write(c.output+"/sigma.bin",std::vector<float>(k));
-    auto identity=[&](int m,int n,const char* name){
-        std::vector<float> v(size_t(m)*n);
-        for(int i=0;i<k;++i) v[size_t(i)*n+i]=1;
-        Write(c.output+name,v);
-    };
-    if(c.computeU) identity(c.rows,k,"/Q.bin");
-    else std::filesystem::remove(c.output+"/Q.bin");
-    if(c.computeVt) identity(k,c.cols,"/Vt.bin");
-    else std::filesystem::remove(c.output+"/Vt.bin");
-    if(c.computeU || c.computeVt){
-        std::vector<int32_t> order(k);
-        std::iota(order.begin(),order.end(),0);
-        Write(c.output+"/Q_order.bin",order);
-    } else std::filesystem::remove(c.output+"/Q_order.bin");
-    std::ofstream out(c.output+"/metrics.json");
-    out<<R"({"algorithm":"zero","stream_ms":[],"converged":true})";
-    return out?0:1;
-}
 #include "triangular_mixed.hpp"
 
 int main(int argc,char** argv) try {

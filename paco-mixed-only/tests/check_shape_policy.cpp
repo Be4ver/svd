@@ -1,6 +1,8 @@
 // Host-only contract checks. They do not execute a decomposition.
 #include "adaptive_plan.hpp"
 #include "rectangular_policy.hpp"
+#include "qr_shape_policy.hpp"
+#include "input_contract.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
@@ -46,6 +48,8 @@ int main() try {
     for (int m = 1; m <= 8192; ++m) {
         for (int n = 1; n <= 8192; ++n) {
             const int k = std::min(m, n), h = std::max(m, n);
+            const int order = MicroOrder(m, n);
+            require(order == (h <= 32 ? ((h + 7) / 8) * 8 : 0), "micro dispatch");
             const auto plan = PlanRectangular(h, k);
             const bool qr = m != n && k >= 32 && k <= 512;
             require(plan.qrSeed == qr, "direct QR interval");
@@ -77,6 +81,15 @@ int main() try {
         ++orders;
     }
     check_sampling();
+    using namespace input_plan;
+    require(Choose(512, 4, .1f, 1.f).reason == Graded, "graded");
+    require(Choose(1024, 0, .999f, 1.f).reason == Graded, "dependent");
+    require(Choose(1024, 0, 1e-5f, 0.f).reason == Orthogonal, "orthogonal bound");
+    require(Choose(1024, 0, .3f, 1.8f).cap == 2, "score bound");
+    require(Choose(1024, 0, .3f, 1.81f).reason == Concentrated, "high score");
+    require(Choose(8192, 0, .1f, 1.f).cap == 4, "largest cap");
+    require(LegacyCap(8192, 2048, false, 1.f) == 0, "legacy aspect");
+    require(LegacyCap(4096, 4096, true, 1.f) == 2, "legacy cap");
     std::cout << "shapes,direct_qr,adaptive_eligible,auto_structured,aligned_orders,result\n"
               << shapes << ',' << direct << ',' << eligible << ',' << aligned
               << ',' << orders << ",PASS\n";

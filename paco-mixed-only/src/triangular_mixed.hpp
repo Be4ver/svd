@@ -71,17 +71,18 @@ inline void CheckSorted(const Buffer& completion, int n, bool normalize) {
 }
 // Both operands are 64-by-64 FP32 rows. The caller owns the disjoint
 // output and a fresh 40-line completion array for this stream submission.
-inline void RightProduct64(aclrtStream stream,void* left,void* right,void* out,void* done) {
-    toms25::Check(LaunchMpVlow(stream,11,64,64,64,0,1.f,left,right,nullptr,nullptr,
+inline void RightProduct64(aclrtStream stream,void* left,void* right,void* out,void* done,int k) {
+    toms25::Check(LaunchMpVlow(stream,11,64,64,k,0,1.f,left,right,nullptr,nullptr,
         nullptr,nullptr,nullptr,nullptr,done,nullptr,out),"short right product");
 }
 
-inline void CheckRight64(const Buffer& completion) {
+inline void CheckRight64(const Buffer& completion,int k) {
     std::vector<int32_t> records(40*16);
     completion.Download(records.data());
     for(int lane=0;lane<40;++lane) {
         const int32_t* p=records.data()+lane*16;
-        if(p[0]!=0x564c5236 || p[1]!=lane || p[2]!=(lane<24?2:1))
+        const int first=lane+std::min(24,lane);
+        if(p[0]!=0x564c5236 || p[1]!=lane || p[2]!=std::clamp(k-first,0,lane<24?2:1))
             throw std::runtime_error("missing short right product rows");
     }
 }
@@ -97,7 +98,7 @@ inline void ParallelTail64(aclrtStream stream,int k,void* r,void* wt,void* jt,vo
                   nullptr,nullptr,nullptr,done,r,sigma,raw,product),"parallel tail correction");
 }
 
-inline int CheckTail64(const Buffer& completion) {
+inline int CheckTail64(const Buffer& completion,int& weak) {
     int32_t records[9*16];
     completion.Download(records);
     int total=0;
@@ -107,12 +108,14 @@ inline int CheckTail64(const Buffer& completion) {
            (lane==8 ? p[2]!=64 : (p[2]!=0 && p[2]!=1)))
             throw std::runtime_error("invalid parallel tail completion");
         if(lane<8) total+=p[2];
+        else weak=p[3];
     }
     return total;
 }
 } // namespace triangular
 
 #include "mp_micro.hpp"
+#include "mp_prepare.hpp"
 
 static int RunTriangularSvd(const Config& requested) {
     using namespace triangular;
@@ -127,30 +130,32 @@ static int RunTriangularSvd(const Config& requested) {
     const int m=c.rows, k=c.cols;
     const auto layoutPlan=PlanRectangular(m,k);
     const int n=layoutPlan.width;
-    auto input=toms25::Read(c.input+"/A_batch.bin",size_t(m)*k);
-    float mag=0;
-    for(float v:input){
-        if(!std::isfinite(v)) throw std::runtime_error("nonfinite matrix input");
-        mag=std::max(mag,std::abs(v));
-    }
-    if(mag==0) return ZeroInput(requested);
-    const bool largeInput=mag>0x1p127f;
-    int exponent=0;
-    std::frexp(mag,&exponent);
-    const float scale=std::ldexp(1.f,std::min(127,exponent));
-    for(float& v:input) v/=scale;
-    double seedScore=-1,policyMs=0;
-    AdaptivePlan decision;
+    const auto input=toms25::Read(c.input+"/A_batch.bin",size_t(m)*k);
+    Runtime runtime(c.device);
+    const auto stream=runtime.stream;
+    if (Cores(c.device,ACL_DEV_ATTR_AICORE_CORE_NUM)!=20 ||
+        Cores(c.device,ACL_DEV_ATTR_VECTOR_CORE_NUM)!=40)
+        throw std::runtime_error("mixed requires 20 AIC / 40 AIV");
+    const bool sortRows=OrderInputRows(c.rowOrder);
+    if(const int order=MicroOrder(m,k)) return RunSmall(requested,input,order,stream,sortRows);
+
+    const size_t mn=static_cast<size_t>(m)*n, nn=static_cast<size_t>(n)*n;
     const bool tune=c.adaptive && k>=512 && !layoutPlan.qrSeed;
+    const bool legacy=!c.adaptive && c.autoSeed && !layoutPlan.qrSeed && k>=1024 && k<=4096 &&
+        PlanBasis(c.basisProduct,k,false)==BasisProduct::Fp32 && c.projectionSteps==(k<2048?3:4);
+    Buffer a(mn*4),original(m>n && !layoutPlan.packed?mn*4:0);
+    const auto prep=PrepareInput(c,requested,stream,n,
+        tune?input_plan::Adaptive:legacy?input_plan::Legacy:input_plan::None,input,a,original);
+    if(!prep.fields[input_plan::Magnitude]) return 0;
+    const bool largeInput=prep.fields[input_plan::Magnitude]>0x7f000000;
+    const float scale=prep.Value(input_plan::Scale);
     if(tune) {
-        const auto start=std::chrono::steady_clock::now();
-        decision=SelectAdaptive(input.data(),m,k,wide);
-        seedScore=decision.score;
-        if(!c.manualSteps) c.projectionSteps=decision.steps;
-        if(!c.manualProduct) c.basisProduct=decision.product;
-        if(!c.fixedSeed) c.mpFp16MaxSweeps=decision.cap;
-        policyMs=std::chrono::duration<double,std::milli>(
-            std::chrono::steady_clock::now()-start).count();
+        if(!c.manualSteps) c.projectionSteps=prep.fields[input_plan::Steps];
+        if(!c.manualProduct) c.basisProduct=k>=1024?BasisProduct::StructuredFp32:BasisProduct::Fp32;
+        if(!c.fixedSeed) c.mpFp16MaxSweeps=prep.fields[input_plan::Cap];
+    } else if(legacy) {
+        c.mpFp16MaxSweeps=prep.fields[input_plan::Cap];
+        c.fixedSeed=true;
     }
     const int steps=c.projectionSteps;
     const bool rightRefresh=m>n;
@@ -170,37 +175,11 @@ static int RunTriangularSvd(const Config& requested) {
     const bool accumulateQ=(c.computeU || polish);
     const bool qrSeed=rightRefresh && c.refreshAfter==1 && c.tallSeed=="qr";
     const auto product=PlanBasis(c.basisProduct,k,qrSeed);
-    const bool sortRows=OrderInputRows(c.rowOrder);
     const bool compact=CompactBasis(c.computeU,true,steps,c.refreshAfter,rightRefresh,
                                     c.leftBasis=="compact",c.leftBasis=="direct");
     const bool wantThin=(!rightRefresh || c.computeU)
         && UseThinQ(m,n,c.qrForm);
-    const size_t mn=static_cast<size_t>(m)*n, nn=static_cast<size_t>(n)*n;
-    if(!c.adaptive && c.autoSeed && !qrSeed && k>=1024 && k<=4096 &&
-       product==BasisProduct::Fp32 && steps==(k<2048?3:4)) {
-        const auto start=std::chrono::steady_clock::now();
-        c.mpFp16MaxSweeps=SeedSweeps(input.data(),m,k,wide,seedScore);
-        c.fixedSeed=true;
-        policyMs=std::chrono::duration<double,std::milli>(
-            std::chrono::steady_clock::now()-start).count();
-    }
-    if(k<n) {
-        // [A 0] for tall input, [A; 0] before the device transpose for
-        // wide input. Move back to front so unread rows remain intact.
-        input.resize(mn,0.f);
-        if(!wide) for(int i=m-1;i>=0;--i) {
-            auto row=input.begin()+size_t(i)*n;
-            if(i) std::copy_backward(input.begin()+size_t(i)*k,input.begin()+size_t(i+1)*k,row+k);
-            std::fill(row+k,row+n,0.f);
-        }
-    }
-    Runtime runtime(c.device);
-    const auto stream=runtime.stream;
-    if (Cores(c.device,ACL_DEV_ATTR_AICORE_CORE_NUM)!=20 ||
-        Cores(c.device,ACL_DEV_ATTR_VECTOR_CORE_NUM)!=40)
-        throw std::runtime_error("mixed requires 20 AIC / 40 AIV");
-    if(m==n && MicroOrder(n)) return RunSmall(c,input,scale,stream,sortRows);
-    Buffer a(mn*4), b0(nn*4), b1(nn*4);
+    Buffer b0(nn*4), b1(nn*4);
     const bool share=SVD_REUSE_STAGE_STORAGE && c.preset=="aspect";
     const auto layout=
                       share?StageStorageLayout::ForSolve(m,n,packed,stacked,columns,false)
@@ -217,7 +196,6 @@ static int RunTriangularSvd(const Config& requested) {
     // so retaining V costs no additional n-by-n allocation.
     Buffer savedV(persistV?nn*4:0);
     void* const rightBasis=persistV?savedV.ptr:q.ptr;
-    Buffer original(wide?mn*4:0);
     Buffer l0((c.computeU || (!rightRefresh))?mn*4:0,nullptr);
     Buffer l1(rightRefresh && (compact || steps==c.refreshAfter)?0:l0.bytes,nullptr);
     // The refresh consumes its R before Z accumulation. The row reordering
@@ -237,7 +215,6 @@ static int RunTriangularSvd(const Config& requested) {
     // input and the nine status lines survive to the extra AIV work.
     Buffer tailDone(parallelTail?9*64:0),rawSigma(parallelTail?64*4:0);
     Buffer scaleDone(c.useMicroFinish?0:40*64);
-    (wide?original:a).Upload(input.data());
     TallQr qr1(a.ptr,rightRefresh?nullptr:l0.ptr,b0.ptr,m,n,nullptr,sortRows,c.qrForm,0,
                false,false,0,storage);
     // QR1 has finished before any basis QR. Their completion records and
@@ -266,16 +243,18 @@ static int RunTriangularSvd(const Config& requested) {
                                           c.mpFp16MaxSweeps,false,true,c.pairSchedule,normStore,&q,nullptr,false);
     const bool normalize=accumulateQ && c.mpFinalQNormalize!="off";
     std::ofstream metrics(c.output+"/metrics.json");
-    metrics<<std::setprecision(9)<<"{\"precision\":\""<<c.precision<<"\",\"algorithm\":\"triangular_vlow\""
+    metrics<<std::setprecision(9)<<"{\"precision\":\""<<c.precision<<"\",\"algorithm\":\"triangular_vlow\"";
+    prep.Timings(metrics);
+    metrics
         <<",\"normalize_qj\":"<<(normalize?"true":"false")<<",\"q_layout\":\"thin_u\""
         <<",\"compute_vt\":"<<(requested.computeVt?"true":"false")
         <<",\"compute_u\":"<<(requested.computeU?"true":"false") <<",\"micro_finish\":"<<(c.useMicroFinish?"true":"false")
         <<",\"logical_k\":"<<k<<",\"working_k\":"<<n
         <<",\"plan\":\""<<(c.adaptive?"adaptive":"legacy")<<"\""
-        <<",\"plan_reason\":\""<<decision.reason<<"\""
-        <<",\"sample_max_cos\":"<<decision.maxCos<<",\"sample_small\":"<<decision.small
+        <<",\"plan_reason\":\""<<input_plan::Name(prep.fields[input_plan::ReasonId])<<"\""
+        <<",\"sample_max_cos\":"<<prep.Value(input_plan::MaxCos)<<",\"sample_small\":"<<prep.fields[input_plan::Small]
         <<",\"fp16_mode\":\""<<(tune && !c.fixedSeed?"adaptive":c.autoSeed?"auto":c.fixedSeed?"fixed":"default")<<"\""
-        <<",\"fp16_score\":"<<seedScore<<",\"fp16_policy_ms\":"<<policyMs
+        <<",\"fp16_score\":"<<prep.Value(input_plan::Score)<<",\"fp16_policy_ms\":0"
         <<",\"fp16_cap\":"<<(seed?c.mpFp16MaxSweeps:0)
         <<",\"basis_steps\":"<<(qrSeed?0:steps)
         <<",\"basis_requested\":\""<<BasisName(c.basisProduct)<<"\""
@@ -287,7 +266,7 @@ static int RunTriangularSvd(const Config& requested) {
         <<",\"fixed_sweeps\":"<<(c.fixed?"true":"false")<<",\"runs\":[";
     std::vector<float> times;
     bool converged=true;
-    int actualSeed=0;
+    int actualSeed=0,weak=0;
     for (int rep=0; rep<c.repeat; ++rep) {
         if(rep) {
             qr1.Replan();
@@ -340,7 +319,7 @@ static int RunTriangularSvd(const Config& requested) {
             }
         }
         std::unique_ptr<Mm> finish, rightVectors;
-        std::unique_ptr<TransposePlan> inputT,finishT;
+        std::unique_ptr<TransposePlan> finishT;
         if(factor && c.computeVt && !polish) {
             // Right QR leaves V in rightBasis. With R=J diag(s) W^T,
             // the short-side vectors are W^T V^T (or V W for wide A).
@@ -349,17 +328,17 @@ static int RunTriangularSvd(const Config& requested) {
             else rightVectors=std::make_unique<Mm>(high.vt.ptr,rightBasis,w.ptr,n,n,n,false,false,true,n,true);
             bytes=std::max(bytes,rightVectors->WorkspaceBytes());
         }
+        // Request only the K real vectors. The contraction still uses
+        // all N rows of the ordered Jacobi transform, including padding.
         if (wide) {
-            inputT=std::make_unique<TransposePlan>(original.ptr,a.ptr,n,m);
-            bytes=std::max(bytes,inputT->Workspace());
             if (requested.computeVt)
-                finish=std::make_unique<Mm>(ordered.ptr,left,u.ptr,n,m,n,false,false,true,n,true);
+                finish=std::make_unique<Mm>(ordered.ptr,left,u.ptr,k,m,n,false,false,true,n,true);
             if (requested.computeU && !factor) {
                 finishT=std::make_unique<TransposePlan>(high.vt.ptr,wideU.ptr,n,n);
                 bytes=std::max(bytes,finishT->Workspace());
             }
         } else if (c.computeU) {
-            finish=std::make_unique<Mm>(left,ordered.ptr,u.ptr,m,n,n,false,false,true,n,true);
+            finish=std::make_unique<Mm>(left,ordered.ptr,u.ptr,m,k,n,false,false,true,n,true);
         }
         if (finish) bytes=std::max(bytes,finish->WorkspaceBytes());
         Buffer workspace(std::max({bytes,qr1.Workspace(),basis.Workspace()}));
@@ -375,7 +354,6 @@ static int RunTriangularSvd(const Config& requested) {
         Event& lowEnd=seed?seedEnd:qrEnd;
         const auto start=std::chrono::steady_clock::now();
         begin.Record(stream);
-        if (inputT) inputT->Run(stream,workspace.ptr);
         qr1.Run(stream,workspace.ptr);
         qrEnd.Record(stream);
         if (seed) {
@@ -396,7 +374,7 @@ static int RunTriangularSvd(const Config& requested) {
             // I in UB and emits ordered Q^T directly for the final GEMM.
             Check(aclrtlaunch_mp_micro(1,stream,b,parallelTail?rawSigma.ptr:high.sigma.ptr,
                                        high.vt.ptr,ordered.ptr,microDone.ptr,64,parallelTail?1.f:scale,
-                    c.tol,c.sweeps,polish && !parallelTail?2:0,1,nullptr),"AIV Jacobi finish");
+                    c.tol,c.sweeps,polish && !parallelTail?2:0,64,64),"AIV Jacobi finish");
         } else {
             high.Launch(stream,b,accumulated,
                         c.sweeps,c.tol,c.fixed,nullptr,c.mpDiagLocalSweeps,c.skipUnchangedPairs,false,true,
@@ -418,7 +396,7 @@ static int RunTriangularSvd(const Config& requested) {
         // rows, and wideU can alias the R that supplied the corrections.
         if(polish && !fuseRight)
             RightProduct64(stream,wide?rightBasis:high.vt.ptr,wide?high.vt.ptr:rightBasis,
-                           wide?wideU.ptr:w.ptr,rightDone.ptr);
+                           wide?wideU.ptr:w.ptr,rightDone.ptr,k);
         if (finishT) finishT->Run(stream,workspace.ptr);
         if (scaleDone.bytes) {
             Check(LaunchMpVlow(stream,5,0,n,n,0,scale,nullptr,nullptr,nullptr,nullptr,
@@ -439,10 +417,10 @@ static int RunTriangularSvd(const Config& requested) {
         int refined=0;
         const auto s3=c.useMicroFinish?MicroCompletion(microDone,c.sweeps,refined):high.Completion();
         if(refined && (!polish || parallelTail)) throw std::runtime_error("unexpected tail refinement");
-        if(parallelTail) refined=CheckTail64(tailDone);
-        if(polish) CheckRight64(rightDone);
+        if(parallelTail) refined=CheckTail64(tailDone,weak);
+        if(polish) CheckRight64(rightDone,k);
         if(s3.first<=c.band.passes) throw std::runtime_error("missing unrestricted verification sweep");
-        if (scaleDone.bytes) CheckMpVlowCompletion(scaleDone,0x564c5343,0,"output scale");
+        if (scaleDone.bytes) weak=CheckMpVlowCompletion(scaleDone,0x564c5343,0,"output scale");
         if (sortedDone.bytes) {
             CheckSorted(sortedDone,n,normalize);
         }
@@ -489,7 +467,12 @@ static int RunTriangularSvd(const Config& requested) {
     metrics<<"],\"converged\":"<<(converged?"true":"false");
     const Buffer* shortSide=c.computeVt?(wide?&wideU:(factor?&w:&high.vt)):nullptr;
     metrics<<",\"fp16_sweeps\":"<<actualSeed;
-    SaveOutputs(c.output,high.sigma,shortSide,c.computeU?&u:nullptr,m,k,n,wide,stream,metrics);
+    if(weak<0 || weak>k) throw std::runtime_error("invalid weak spectrum count");
+    float completionMs=0.f;
+    if(shortSide && weak)
+        completionMs=CompleteShortBasis(*shortSide,high.sigma,a,k,wide,k-weak,stream);
+    SaveOutputs(c.output,high.sigma,shortSide,c.computeU?&u:nullptr,m,k,wide,metrics,
+                shortSide?weak:0,completionMs);
     metrics<<"}\n";
     if(!metrics) throw std::runtime_error("mixed metrics write failed");
     return converged || c.fixed ? 0 : 2;

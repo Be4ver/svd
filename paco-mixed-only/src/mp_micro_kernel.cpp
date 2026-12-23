@@ -1,5 +1,6 @@
 #include "kernel_operator.h"
 #include "jacobi_floor.hpp"
+#include "input_vector.hpp"
 
 // Single-AIV specialization of the row waves and Jacobi ring used by
 // BatchedGesvdj. At orders <=32 the default recomputes Q*A with
@@ -579,6 +580,114 @@ template<int N> class MicroJacobi {
     }
 
 
+    int height=N,rank=N;
+    bool wide=false;
+
+    // One AIV owns the entire solve, including non-finite detection and
+    // zero matrices. The original rectangle occupies the top left of UB.
+    __aicore__ inline float LoadSmall(GlobalTensor<float> a) {
+        auto tile=u[1024], scratch=u[3136];
+        const int rows=wide?rank:height, cols=wide?height:rank;
+        input_vector::Load(tile,a,rows,cols,cols,N,N);
+        SetFlag<HardEvent::MTE2_V>(m2v); WaitFlag<HardEvent::MTE2_V>(m2v);
+        if(wide) {
+            auto offsets=u[indexAt].template ReinterpretCast<uint32_t>();
+            for(int i=0;i<N;++i) offsets.SetValue(i,4*N*i);
+            VectorReads();
+            for(int i=0;i<N;++i) Gather(u[i*N],tile,offsets,4*i,N);
+        } else Copy(u,tile,uint64_t(N),N,{1,1,N/8,N/8});
+        VectorReady();
+        // 24x24 is the only non-power-of-two micro tile. Pad just
+        // the reduction so every halving starts on a 32-byte boundary.
+        if constexpr(N==24) {
+            Duplicate(u[nn],0.f,1024-nn);
+            VectorReady();
+        }
+        const int mag=input_vector::Magnitude<N==24?1024:nn>(u,scratch);
+        if(mag>=0x7f800000) return -1.f;
+        if(!mag) return 0.f;
+        const int exponent=input_vector::Exponent(mag);
+        input_vector::Normalize(u,scratch,nn,exponent);
+        return input_vector::Power(exponent);
+    }
+
+    __aicore__ inline void StoreRect(GM_ADDR addr,LocalTensor<float> data,int rows,int cols) {
+        GlobalTensor<float> dst;
+        dst.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(addr));
+        input_vector::Store(dst,data,rows,cols,cols,N);
+    }
+
+    __aicore__ inline void EmptySmall(GM_ADDR sigma,GM_ADDR vt,GM_ADDR left,GM_ADDR status,bool error) {
+        auto done=u[doneAt].template ReinterpretCast<int32_t>();
+        Duplicate(u,0.f,nn+N);
+        ScalarReads();
+        for(int i=0;i<rank;++i) u.SetValue(i*(N+1),1.f);
+        done.SetValue(0,0x4d535644); done.SetValue(1,N);
+        done.SetValue(2,0); done.SetValue(3,error?0:1);
+        done.SetValue(4,0); done.SetValue(5,error?-1:1);
+        done.SetValue(6,0); done.SetValue(7,0);
+        SetFlag<HardEvent::S_MTE3>(s2m3); WaitFlag<HardEvent::S_MTE3>(s2m3);
+        if(!error) {
+            StoreRect(sigma,u[nn],1,rank);
+            if(vt) StoreRect(vt,u,rank,rank);
+            if(left) StoreRect(left,u,wide?rank:height,wide?height:rank);
+        }
+        Store(status,u[doneAt],8);
+        SetFlag<HardEvent::MTE3_S>(m3s); WaitFlag<HardEvent::MTE3_S>(m3s);
+    }
+
+    // A padded zero row stays a signed coordinate under the QR and the
+    // Jacobi ring. Stable sorting alone cannot distinguish it from a
+    // genuine zero singular vector. Keep only rows in the real domain.
+    __aicore__ inline void SelectReal(LocalTensor<float> qt,LocalTensor<uint32_t> order) {
+        int kept=0;
+        for(int i=0;i<N && kept<rank;++i) {
+            const int row=order.GetValue(i);
+            bool real=true;
+            for(int j=height;j<N;++j) {
+                const float x=qt.GetValue(row*N+j);
+                if(x*x>0.5f) real=false;
+            }
+            if(real) order.SetValue(kept++,row);
+        }
+    }
+
+    // Preserve the principal rows. Reorthogonalize each weak direction
+    // twice, starting from the least represented coordinate for zero rows.
+    // Only the scalar pipe touches this UB region during completion.
+    __aicore__ inline void Complete(LocalTensor<float> v,int first,int nonzero) {
+        for(int i=first;i<rank;++i) {
+            auto row=v[i*N];
+            for(int attempt=i<nonzero?0:1;attempt<2;++attempt) {
+                if(attempt) {
+                    int pivot=0;
+                    float best=2.f;
+                    for(int j=0;j<rank;++j) {
+                        float energy=0.f;
+                        for(int p=0;p<i;++p) {
+                            const float x=v.GetValue(p*N+j);
+                            energy+=x*x;
+                        }
+                        if(energy<best) { best=energy; pivot=j; }
+                    }
+                    for(int j=0;j<rank;++j) row.SetValue(j,j==pivot?1.f:0.f);
+                }
+                for(int pass=0;pass<2;++pass) for(int p=0;p<i;++p) {
+                    float dot=0.f;
+                    for(int j=0;j<rank;++j) dot+=row.GetValue(j)*v.GetValue(p*N+j);
+                    for(int j=0;j<rank;++j) row.SetValue(j,row.GetValue(j)-dot*v.GetValue(p*N+j));
+                }
+                float sum=0.f;
+                for(int j=0;j<rank;++j) sum+=row.GetValue(j)*row.GetValue(j);
+                if(sum>1.e-12f) {
+                    const float inv=1.f/sqrt(sum);
+                    for(int j=0;j<rank;++j) row.SetValue(j,row.GetValue(j)*inv);
+                    break;
+                }
+            }
+        }
+    }
+
     __aicore__ inline void Finish(LocalTensor<float> x,int len,GM_ADDR sigma,GM_ADDR vt,
                                   GM_ADDR left,float scale,int sweeps,int converged,GM_ADDR status,
                                   GM_ADDR triangle,bool direct=false,int discarded=0) {
@@ -624,6 +733,8 @@ template<int N> class MicroJacobi {
         }
         ScalarReads();
         Indices(norms,order);
+        if constexpr(N!=64) if(left && height<N && norms.GetValue(order.GetValue(rank-1))==0.f)
+            SelectReal(q,order);
         for(int i=0;i<N;++i) {
             vals.SetValue(i,norms.GetValue(order.GetValue(i))*scale);
             idx.SetValue(i,i*N*4);
@@ -646,18 +757,41 @@ template<int N> class MicroJacobi {
             const int kept=RefineTail(triangle,sorted,qt,norms,order);
             done.SetValue(4,kept);
         }
-        if constexpr(N!=64) if(left) for(int i=0;i<N;++i) Gather(out[i*N],qt,idx,i*4,N);
+        if constexpr(N!=64) {
+            if(vt) {
+                ScalarReads();
+                int first=rank;
+                const float bound=2.f*sqrt(blocked_jacobi::kMinGramDiagonal)*norms.GetValue(order.GetValue(0));
+                while(first>0 && norms.GetValue(order.GetValue(first-1))<=bound) --first;
+                int nonzero=rank;
+                while(nonzero>first && norms.GetValue(order.GetValue(nonzero-1))==0.f) --nonzero;
+                if(first<rank) Complete(sorted,first,nonzero);
+                done.SetValue(4,rank-first);
+                VectorReads();
+            }
+            if(wide && vt) for(int i=0;i<rank;++i) Gather(out[i*N],sorted,idx,i*4,N);
+            if(!wide && left) for(int i=0;i<height;++i) Gather(out[i*N],qt,idx,i*4,N);
+        }
         SetFlag<HardEvent::S_MTE3>(s2m3); WaitFlag<HardEvent::S_MTE3>(s2m3);
         SetFlag<HardEvent::V_MTE3>(v2m3); WaitFlag<HardEvent::V_MTE3>(v2m3);
-        Store(sigma,vals,N);
-        if(vt) Store(vt,sorted,nn);
-        if(left) Store(left,N==64?qt:out,nn);
+        if constexpr(N==64) {
+            Store(sigma,vals,N);
+            if(vt) Store(vt,sorted,nn);
+            if(left) Store(left,qt,nn);
+        } else {
+            StoreRect(sigma,vals,1,rank);
+            if(vt) StoreRect(vt,wide?out:sorted,rank,rank);
+            if(left) StoreRect(left,wide?qt:out,wide?rank:height,wide?height:rank);
+        }
         Store(status,u[doneAt],8);
         SetFlag<HardEvent::MTE3_S>(m3s); WaitFlag<HardEvent::MTE3_S>(m3s);
     }
 public:
     __aicore__ inline void Run(GM_ADDR input,GM_ADDR sigma,GM_ADDR vt,GM_ADDR left,
-                              GM_ADDR status,float scale,float tol,int limit,bool sorted,bool polish=false) {
+                              GM_ADDR status,float scale,float tol,int limit,bool sorted,bool polish,int rows,int cols) {
+        height=max(rows,cols);
+        rank=min(rows,cols);
+        wide=rows<cols;
         constexpr int ubKiB=N==64?152:96;
         pipe.InitBuffer(buf,ubKiB*1024);
         u=buf.Get<float>();
@@ -690,15 +824,10 @@ private:
             VectorReads();
             SetFlag<HardEvent::MTE2_V>(m2v); WaitFlag<HardEvent::MTE2_V>(m2v);
         } else {
-            if(scale==0.f) {
-                // Solve I and restore zero singular values in Finish.
-                Duplicate(u,0.f,nn);
-                ScalarReads();
-                for(int i=0;i<N;++i) u.SetValue(i*(N+1),1.f);
-                VectorReads();
-            } else {
-                DataCopy(u,a,nn);
-                SetFlag<HardEvent::MTE2_V>(m2v); WaitFlag<HardEvent::MTE2_V>(m2v);
+            scale=LoadSmall(a);
+            if(scale<=0.f) {
+                EmptySmall(sigma,vt,left,status,scale<0.f);
+                return;
             }
             Precondition(sorted);
             Refresh();
@@ -804,16 +933,15 @@ private:
 
 extern "C" __global__ __aicore__ void mp_micro(GM_ADDR input,GM_ADDR sigma,GM_ADDR vt,
     GM_ADDR left,GM_ADDR status,int32_t n,float scale,float tol,int32_t limit,int32_t sorted,
-    int32_t batch,GM_ADDR scales) {
+    int32_t rows,int32_t cols) {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
 #ifdef __DAV_C220_VEC__
-    if(batch!=1) return;
-    if(n==8) MicroJacobi<8>().Run(input,sigma,vt,left,status,scale,tol,limit,sorted,false);
-    else if(n==16) MicroJacobi<16>().Run(input,sigma,vt,left,status,scale,tol,limit,sorted,false);
-    else if(n==24) MicroJacobi<24>().Run(input,sigma,vt,left,status,scale,tol,limit,sorted,false);
-    else if(n==32) MicroJacobi<32>().Run(input,sigma,vt,left,status,scale,tol,limit,sorted,false);
+    if(n==8) MicroJacobi<8>().Run(input,sigma,vt,left,status,scale,tol,limit,sorted,false,rows,cols);
+    else if(n==16) MicroJacobi<16>().Run(input,sigma,vt,left,status,scale,tol,limit,sorted,false,rows,cols);
+    else if(n==24) MicroJacobi<24>().Run(input,sigma,vt,left,status,scale,tol,limit,sorted,false,rows,cols);
+    else if(n==32) MicroJacobi<32>().Run(input,sigma,vt,left,status,scale,tol,limit,sorted,false,rows,cols);
     // For N=64 the initial QR already handled row ordering. Mode 2 means
     // that the input is triangular and tail refinement was requested.
-    else if(n==64) MicroJacobi<64>().Run(input,sigma,vt,left,status,scale,tol,limit,false,sorted==2);
+    else if(n==64) MicroJacobi<64>().Run(input,sigma,vt,left,status,scale,tol,limit,false,sorted==2,64,64);
 #endif
 }

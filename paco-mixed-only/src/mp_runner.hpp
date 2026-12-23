@@ -93,7 +93,7 @@ struct JacobiStage {
 };
 }
 
-static void CheckMpVlowCompletion(const toms25::Buffer& completion,int tag,
+static int CheckMpVlowCompletion(const toms25::Buffer& completion,int tag,
                                  int expectedTotal,const char* phase) {
     std::vector<int32_t> records(completion.bytes/sizeof(int32_t));
     completion.Download(records.data());
@@ -106,6 +106,7 @@ static void CheckMpVlowCompletion(const toms25::Buffer& completion,int tag,
     }
     if(total!=expectedTotal)
         throw std::runtime_error(std::string("invalid V_low ")+phase+" work count: "+std::to_string(total));
+    return records[3];
 }
 
 static uint32_t LaunchMpVlow(aclrtStream stream,int mode,int m,int n,int np,
