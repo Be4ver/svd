@@ -23,16 +23,21 @@ cmake --build build -j6
 | Q.bin | 薄 U，M×K，按行存放 FP32 |
 | Vt.bin | 薄 Vᵀ，K×N，按行存放 FP32 |
 | Q_order.bin | 请求任一向量时写入 0 到 K−1，int32，向量已经排序 |
-| metrics.json | 收敛状态、各阶段轮数和耗时。stream_ms 为每次设备流事件间隔，单位为毫秒，排除输入上传和输出下载 |
+| metrics.json | 收敛状态、各阶段轮数和耗时。单位为毫秒，排除输入上传和输出下载 |
 
-正常收敛返回 0，运行错误返回 1，未收敛返回 2。全零输入在设备上直接生成零谱和所需的单位矩阵列或行。通用路径的全零输入只有 `prepare_ms`，`stream_ms` 为空。两边都不超过 32 的全零输入沿用小矩阵计时，Jacobi 轮数为 0。
+正常收敛返回 0，运行错误返回 1，未收敛返回 2。全零输入在设备上直接生成零谱和所需的单位矩阵列或行。通用路径的全零输入记录 `prepare_ms` 和 `launch_ms`，`stream_ms` 为空。两边都不超过 32 的全零输入沿用小矩阵计时，Jacobi 轮数为 0。
 
-## 设备端输入与启动次数
+## 一次调用只启动一个 kernel
 
-- **M、N 均不超过 32** 时，每次求解只提交一次 `mp_micro`。输入按长边向上取整到 8、16、24 或 32。单个 AIV 在 UB 内完成输入检查、必要的转置、补零、缩放、Givens QR、补偿投影、Jacobi、排序和零空间补全。只写出真实形状的薄分解。`--repeat R` 会独立求解 R 次。
-- **其余形状**的原始 FP32 输入只上传一次。40 个 AIV 在一次 `mp_prepare` 中求最大绝对值，检查 NaN/Inf，用 `DataCopyPad` 和 UB 清零处理尾块，用 `Mul` 按 2 的幂归一化，用 `Gather` 做所需的转置，并在需要时采样选轮。主机读回 64 字节状态，用来建立后续执行计划。重复求解共用预处理结果。QR、选基矩阵乘、补偿刷新和 Jacobi 仍分别调度，完整通用 SVD 有多次内核启动。
-- 通用路径的 `prepare_ms` 只统计一次设备预处理。`stream_ms` 记录之后每轮求解的设备事件间隔。单次设备时间应相加，发生零空间补全时再加 `basis_completion_ms`。这些时间均不含文件读写、主机计划构建和输入输出传输。小矩阵的全部设备工作已在 `stream_ms` 中。
-- 详见[本次 910B3 对照和启动记录](evidence/device/README.md)。
+原始 FP32 输入只上传一次。主机按形状、输出开关和命令行参数准备描述符与工作区，提交一次后等到整次求解结束才读回结果。两条路径互斥，`--repeat R` 在同一个 kernel 里循环，输出取最后一遍。通用路径的全零和非有限输入在检查后提前结束。
+
+- **M、N 均不超过 32** 时使用 `mp_micro`。按长边向上对齐到 8、16、24 或 32。一个 AIV 在 UB 内完成输入检查、转置、补零、缩放、Givens QR、补偿投影、Jacobi、排序和零空间补全。
+- **其他形状**使用 `blocked_jacobi_fused`，20 个 AIC 和 40 个 AIV 共同执行一个 MIX 任务。AIV 用 `DataCopyPad` 和 UB 清零处理尾块，用 `Mul` 按 2 的幂归一化，用 `Gather` 转置。设备读取采样结果，选择 FP16 扫描上限及投影步数，执行 QR、选基、补偿刷新、FP32 Jacobi、排序、向量回乘和缩放还原。发现极小尾值且请求短边向量时，在返回前完成额外的 Householder QR 和符号对齐。
+- 选基和向量回乘使用片上 Cube 矩阵乘。补偿刷新将操作数展开为七层有符号 INT8 数字，每条反对角线对应一次完整 INT32 累加。打包路径并行计算七个输出平面，再由 AIV 合并。逐层路径复用一个平面。各阶段只在生产者完成后复用工作区。
+
+`launch_ms` 是包含全部重复次数的 ACL 流事件间隔。`stream_ms` 在单次执行时记录该间隔，在多次执行时记录每一遍的设备计时器差值（910B3 上每毫秒 50000 个计数）。`prepare_ms` 和 `basis_completion_ms` 已计入设备时间，请勿重复相加。多次执行时 `operator_wall_ms` 为本次主机提交至同步的耗时均值。启动次数可以用 [msprof 回归测试](tests/check_single_launch.py) 独立核对。
+
+[单次启动实测](evidence/single-launch/README.md)与[上一版多次启动记录](evidence/device/README.md)分别列出测量口径和结果。
 
 ## 联合自适应发布候选
 
@@ -76,12 +81,12 @@ cmake --build build -j6
 
 | `--basis-product` | 计算 W 的方式 |
 |---|---|
-| `fp32`（原计划默认） | 原有 FP32 aclnnMm，保留原精度和调度。 |
+| `fp32`（原计划默认） | AIC 直接计算完整的 FP32 行乘积，禁用 HF32。 |
 | `rot128` | 使用两个 FP16 分量和 FP32 累加。首轮跳过 R₀ 的零块，后续轮对 B 编码一次，计算 BBᵀ 的上三角块并镜像。 |
 | `structured-fp32` | 相同的三角和对称分块，直接读 FP32，作为区分精度和分块收益的对照。 |
 | `hybrid` | 前面各步使用 rot128，最后一步使用结构化 FP32。只有一步时全程结构化 FP32。仅供显式对照。 |
 
-三个分块后端用于有选基乘法且 K ≥ 512、K 能被 128 整除的输入。未对齐的尺寸沿用原 FP32 乘法。32 ≤ K ≤ 512 的矩形仍走直接 QR，方阵 K = 512 可手动指定分块后端。补偿刷新和正交基累积沿用现有实现。
+三个分块后端用于有选基乘法且 K ≥ 512、K 能被 128 整除的输入。未对齐的尺寸使用补零后的完整 FP32 乘法。32 ≤ K ≤ 512 的矩形仍走直接 QR，方阵 K = 512 可手动指定分块后端。补偿刷新和正交基累积均在同一个 MIX 任务中执行。
 
 通用求解路径在 K ≥ 512 时可指定 `--basis-steps 1` 至 `--basis-steps 4`，省略时沿用自动选择。减少次数可节省 QR 和更新开销，也可能增加最后的 Jacobi 轮数。先固定次数比较乘法后端，再在相同输入上比较次数。下例使用 4096 阶方阵，假定输入目录中已有对应的矩阵文件。
 
@@ -97,7 +102,7 @@ cmake --build build -j6
 
 补全保留原始奇异值及已确定的主方向，不强制将小奇异值改成零。即使输入精确秩亏，FP32 结果也可能带有微小的非零尾值。零空间基不唯一，测试检查正交性、重构误差以及 AV₀ 和 AᵀU₀ 的残差，其中下标 0 表示零空间。
 
-非零输入的 `metrics.json` 还记录了参与补全的方向数 `basis_completion_vectors` 和补全耗时 `basis_completion_ms`。这个数量不能用来推断矩阵的精确秩。补全只在需要短边向量且检测到极小尾值时执行。通用路径在最后一次求解后单独统计设备补全时间。小矩阵在每次求解内完成，单列的 `basis_completion_ms` 为 0。
+非零输入的 `metrics.json` 还记录了参与补全的方向数 `basis_completion_vectors` 和补全耗时 `basis_completion_ms`。这个数量不能用来推断矩阵的精确秩。补全只在需要短边向量且检测到极小尾值时执行。通用路径在每遍求解内部完成补全，单列最后一遍的补全时间。小矩阵在每次求解内完成，单列的 `basis_completion_ms` 为 0。
 
 ## 实测和回归
 
@@ -109,6 +114,9 @@ cmake --build build -j6
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPACO_BUILD_TESTS=ON
 cmake --build build -j6
 ./build/check_triangular_gram 0
+python3 tests/check_single_launch.py ./build/jacobi_svd_main --device 0 --csv launch.csv
+# 可选，验证接近 8192 的输入，需预留数 GB 显存和临时磁盘空间
+OPENBLAS_NUM_THREADS=4 python3 tests/check_large_single.py ./build/jacobi_svd_main --device 0
 OPENBLAS_NUM_THREADS=4 python3 tests/check_device.py ./build/jacobi_svd_main --device 0
 OPENBLAS_NUM_THREADS=4 python3 tests/benchmark_device.py ./build/jacobi_svd_main --device 0 --csv device.csv
 OPENBLAS_NUM_THREADS=8 python3 tests/check_adaptive.py ./build/jacobi_svd_main --device 0 --csv edge.csv

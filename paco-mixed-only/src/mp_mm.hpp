@@ -1,6 +1,5 @@
 #pragma once
 #include <acl/acl.h>
-#include <aclnnop/aclnn_mm.h>
 #include <fstream>
 #include <memory>
 #include <stdexcept>
@@ -35,44 +34,6 @@ public:
     Buffer(const Buffer&)=delete;
     void Upload(const void* p) { Check(aclrtMemcpy(ptr,bytes,p,bytes,ACL_MEMCPY_HOST_TO_DEVICE),"upload"); }
     void Download(void* p) const { Check(aclrtMemcpy(p,bytes,ptr,bytes,ACL_MEMCPY_DEVICE_TO_HOST),"download"); }
-};
-struct Tensor {
-    aclTensor* p=nullptr;
-    Tensor(void* data,int rows,int cols,bool transpose=false,int leadingDim=0,
-           aclDataType dataType=ACL_FLOAT) {
-        const int ld=leadingDim?leadingDim:cols;
-        int64_t storage[2]={rows,ld};
-        int64_t shape[2]={transpose?cols:rows,transpose?rows:cols};
-        int64_t stride[2]={transpose?1:ld,transpose?ld:1};
-        p=aclCreateTensor(shape,2,dataType,stride,0,ACL_FORMAT_ND,storage,2,data);
-        if(!p) throw std::runtime_error("aclCreateTensor failed");
-    }
-    ~Tensor() { if(p) aclDestroyTensor(p); }
-};
-// Plan every GEMM before enqueuing the device pipeline. Executors are single-use.
-// Payloads remain on device; the stream orders every producer/consumer handoff.
-class Mm {
-    Tensor a,b,c;
-    uint64_t bytes=0;
-    aclOpExecutor* executor=nullptr;
-    void* workspace=nullptr;
-public:
-    Mm(void* left,void* right,void* out,int m,int n,int k,bool transposeLeft=false,
-       bool probeDownPrecision=false,bool sharedWorkspace=false,int rightLeadingDim=0,
-       bool transposeRight=false,int leftLeadingDim=0):
-        a(left,transposeLeft?k:m,transposeLeft?m:k,transposeLeft,leftLeadingDim),
-        b(right,transposeRight?n:k,transposeRight?k:n,transposeRight,rightLeadingDim), c(out,m,n) {
-        if(probeDownPrecision) {
-            // Deliberately unsafe comparison, ONLY used by the independent probe.
-            Check(aclnnMmGetWorkspaceSize(a.p,b.p,c.p,1,&bytes,&executor),"probe Mm workspace HF32");
-        } else {
-            Check(aclnnMmGetWorkspaceSize(a.p,b.p,c.p,0,&bytes,&executor),"Mm workspace KEEP_DTYPE");
-        }
-        if(bytes && !sharedWorkspace) Check(aclrtMalloc(&workspace,bytes,ACL_MEM_MALLOC_HUGE_FIRST),"Mm workspace malloc");
-    }
-    ~Mm() { if(workspace) aclrtFree(workspace); }
-    size_t WorkspaceBytes() const { return bytes; }
-    void Run(aclrtStream stream,void* shared=nullptr) { Check(aclnnMm(shared?shared:workspace,bytes,executor,stream),"aclnnMm"); }
 };
 struct Event {
     aclrtEvent e=nullptr;

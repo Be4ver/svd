@@ -1,3 +1,4 @@
+#pragma once
 #include "fused_common.hpp"
 #include "rectangular_device.hpp"
 #include "guarded_panel.hpp"
@@ -62,8 +63,7 @@ __aicore__ inline void FormPanelQ(const __gm__ RectangularArgs* r) {
 #endif
 } // namespace
 
-extern "C" __global__ __aicore__ void mp_panel_qr(GM_ADDR descriptor) {
-    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
+__aicore__ inline void mp_panel_qr(GM_ADDR descriptor) {
     const auto* r=reinterpret_cast<const __gm__ RectangularArgs*>(descriptor);
     if(r->n!=64 || r->m<=64 || r->m>panel_r::heightLimit || r->m%64 || !r->bout || r->raw!=r->packed ||
        r->qrQ!=r->qout || r->rowOrder || r->batch!=1) return;

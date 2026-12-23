@@ -1,3 +1,4 @@
+#pragma once
 #include "input_vector.hpp"
 #include "input_contract.hpp"
 
@@ -235,13 +236,3 @@ public:
 };
 }
 #endif
-
-extern "C" __global__ __aicore__ void mp_prepare(GM_ADDR input,GM_ADDR normalized,GM_ADDR transpose,
-    GM_ADDR workspace,GM_ADDR result,int32_t rows,int32_t cols,int32_t width,int32_t mode,int32_t outputs) {
-    // 8.2's generated stub installs the FFTS address for SyncAll only
-    // with a MIX task type. 1:0 still launches only Vector endpoints.
-    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIV_1_0);
-#ifdef __DAV_C220_VEC__
-    Prepare().Run(input,normalized,transpose,workspace,result,rows,cols,width,mode,outputs);
-#endif
-}

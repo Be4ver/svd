@@ -40,7 +40,8 @@ def stages(run):
                  finish=run['stage3_finalize_ms'], total=run['total_stream_ms'])
     part_sum = sum(stage[x] for x in ('w', 'basis_qr', 'update', 'refresh'))
     total = sum(stage[x] for x in ('qr1', 'fp16', 'stage2', 'fp32', 'finish'))
-    if abs(part_sum - stage['stage2']) > .01 or abs(total - stage['total']) > .01:
+    total += run.get('prepare_ms', 0.)
+    if abs(part_sum - stage['stage2']) > .01 or abs(total - run.get('device_body_ms', stage['total'])) > .01:
         raise RuntimeError(f'Inconsistent device markers {stage}')
     return stage
 

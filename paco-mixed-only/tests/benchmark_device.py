@@ -23,6 +23,11 @@ def shapes():
     yield rng.randrange(33, 64), rng.randrange(1025, 4096)
     yield rng.randrange(513, 700), rng.randrange(701, 1024)
     yield 1024, 1024
+    # Cover both sides of the direct-QR region and a generic square.
+    yield rng.randrange(65, 256), rng.randrange(12, 32)
+    order = rng.randrange(65, 192)
+    yield order, order
+    yield rng.randrange(512, 2048), rng.randrange(192, 320)
 
 
 def resident_samples(worker, args, out, repeat):
@@ -79,7 +84,8 @@ def measure(exe, device, a, wd, repeat, worker):
                 hot_ms=statistics.median(streams[1:]),
                 prepare_ms=statistics.median(prepare[1:] or prepare),
                 host_policy_ms=statistics.median(policy[1:] or policy),
-                device_ms=statistics.median([x+y for x, y in zip(streams[1:], prepare[1:])])
+                device_ms=statistics.median([x if d.get('stream_includes_prepare') else x+y
+                                             for x, y in zip(streams[1:], prepare[1:])])
                 if requests else '',
                 request_ms=statistics.median(requests[1:]) if requests else '',
                 residual=res, orth=orth, samples_ms=' '.join(map(str, streams)),
@@ -91,7 +97,7 @@ def paired(workers, device, wd, repeat, log):
     """Alternate individual requests to reduce time-of-run and filesystem bias."""
     rng = np.random.default_rng(9103)
     writer = csv.writer(log, lineterminator='\n')
-    writer.writerow(['m', 'n', 'rep', 'version', 'stream_ms', 'prepare_ms', 'request_ms'])
+    writer.writerow(['m', 'n', 'rep', 'version', 'stream_ms', 'prepare_ms', 'request_ms', 'device_ms'])
     for m, n in shapes():
         a = rng.standard_normal((m, n), dtype='f')
         a.tofile(wd / 'A_batch.bin')
@@ -105,7 +111,8 @@ def paired(workers, device, wd, repeat, log):
                 assert d['converged'] and len(d['stream_ms']) == 1
                 if i:
                     writer.writerow([m, n, i, tag, d['stream_ms'][0], d.get('prepare_ms', 0.),
-                                     round(times[0], 7)])
+                                     round(times[0], 7), d['stream_ms'][0] +
+                                     (0 if d.get('stream_includes_prepare') else d.get('prepare_ms', 0.))])
         log.flush()
         print(m, n, flush=True)
 

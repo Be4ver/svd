@@ -1,61 +1,13 @@
 #pragma once
 #include "mp_runner.hpp"
-#include "mp_projection.hpp"
-#include "tall_refresh.hpp"
 #include "svd_output.hpp"
-#include "mp_basis_product.hpp"
+#include "mp_micro.hpp"
+#include "mp_prepare.hpp"
 
-#ifndef SVD_PARALLEL_TAIL
-#define SVD_PARALLEL_TAIL 0
-#endif
-#ifndef SVD_REUSE_STAGE_STORAGE
-#define SVD_REUSE_STAGE_STORAGE 0
-#endif
-
-// V_low seeds an orthogonal iteration confined to the thin triangular factor.
-// L*B is invariant up to FP32 rounding. Only Jacobi on B returns singular values.
 namespace triangular {
 using toms25::Buffer;
 using toms25::Event;
-using toms25::Mm;
 using toms25::JacobiStage;
-
-struct Step {
-    BasisMultiply project;
-    std::unique_ptr<Mm> back, compose;
-    std::unique_ptr<TransposePlan> initial;
-    Event projected, factored, completed;
-    Step(int m, int n, void* b, void* rightT, void* w, void* q, void* nextB,
-         void* left, void* nextLeft, bool refresh, bool inputT, BasisProduct mode, bool first, const StageStorage* storage)
-        // A row-major rightT * B^T stores the mathematical B * rightT^T
-        // directly in column-major order for a destructive basis QR.
-        : project(b,rightT,w,n,inputT,mode,first,storage) {
-        // A refresh replaces Q^T B by L_next^T A. Do not compute a discarded GEMM.
-        if (!refresh) back=std::make_unique<Mm>(q,b,nextB,n,n,n,true,false,true);
-        if (left) compose=std::make_unique<Mm>(left, q, nextLeft, m, n, n, false, false, true);
-    }
-    // Keep the refreshed basis L in place. Jacobi can accumulate from
-    // (Z_1 ... Z_i)^T directly, reducing all post-refresh products to n x n.
-    void Accumulate(void* q,void* prior,void* dest,int n) {
-        if(prior) compose=std::make_unique<Mm>(q,prior,dest,n,n,n,true,false,true);
-        else initial=std::make_unique<TransposePlan>(q,dest,n,n);
-    }
-    size_t Workspace() const {
-        return std::max({project.WorkspaceBytes(), back ? back->WorkspaceBytes() : size_t{0},
-                         initial ? initial->Workspace() : size_t{0},
-                         compose ? compose->WorkspaceBytes() : size_t{0}});
-    }
-    void Run(aclrtStream stream, void* workspace, TallQr& qr, int index) {
-        project.Run(stream, workspace);
-        projected.Record(stream);
-        qr.Run(stream, workspace, index);
-        factored.Record(stream);
-        if (back) back->Run(stream, workspace);
-        if (initial) initial->Run(stream,workspace);
-        if (compose) compose->Run(stream, workspace);
-        completed.Record(stream);
-    }
-};
 
 inline void CheckSorted(const Buffer& completion, int n, bool normalize) {
     std::vector<float> status(completion.bytes / sizeof(float));
@@ -69,13 +21,6 @@ inline void CheckSorted(const Buffer& completion, int n, bool normalize) {
     }
     if (count!=(normalize?n:0)) throw std::runtime_error("invalid number of normalized rows");
 }
-// Both operands are 64-by-64 FP32 rows. The caller owns the disjoint
-// output and a fresh 40-line completion array for this stream submission.
-inline void RightProduct64(aclrtStream stream,void* left,void* right,void* out,void* done,int k) {
-    toms25::Check(LaunchMpVlow(stream,11,64,64,k,0,1.f,left,right,nullptr,nullptr,
-        nullptr,nullptr,nullptr,nullptr,done,nullptr,out),"short right product");
-}
-
 inline void CheckRight64(const Buffer& completion,int k) {
     std::vector<int32_t> records(40*16);
     completion.Download(records.data());
@@ -85,17 +30,6 @@ inline void CheckRight64(const Buffer& completion,int k) {
         if(p[0]!=0x564c5236 || p[1]!=lane || p[2]!=std::clamp(k-first,0,lane<24?2:1))
             throw std::runtime_error("missing short right product rows");
     }
-}
-
-// Eight AIVs can improve the weakest right directions independently.
-// Lane 8 restores the scale to a different destination while all nine
-// read the unscaled spectrum. Tall products consume W^T
-// by row on the same AIV. A wide product must wait for all W^T rows.
-inline void ParallelTail64(aclrtStream stream,int k,void* r,void* wt,void* jt,void* state,
-                           void* raw,void* sigma,float scale,void* done,
-                           void* basis=nullptr,void* product=nullptr,void* rightDone=nullptr) {
-    toms25::Check(LaunchMpVlow(stream,12,64,64,k,basis?1:0,scale,wt,basis,jt,state,rightDone,
-                  nullptr,nullptr,nullptr,done,r,sigma,raw,product),"parallel tail correction");
 }
 
 inline int CheckTail64(const Buffer& completion,int& weak) {
@@ -112,10 +46,22 @@ inline int CheckTail64(const Buffer& completion,int& weak) {
     }
     return total;
 }
-} // namespace triangular
 
-#include "mp_micro.hpp"
-#include "mp_prepare.hpp"
+inline void CheckProjection(const Buffer& status,int mn,int nn,bool packed) {
+    using namespace projection_contract;
+    std::vector<int32_t> records(status.bytes/4);
+    status.Download(records.data());
+    for(int phase=0;phase<(packed?3:kDigits+2);++phase) {
+        const int tile=phase==2 && packed?kMergeTile:kTile;
+        for(int lane=0;lane<40;++lane) {
+            auto p=records.data()+(phase*40+lane)*16;
+            if(p[0]!=kComplete+(phase==1?0:phase) || p[1]!=lane ||
+               p[2]!=ExpectedElements(phase==1?nn:mn,lane,tile))
+                throw std::runtime_error("missing projection tile");
+        }
+    }
+}
+} // namespace triangular
 
 static int RunTriangularSvd(const Config& requested) {
     using namespace triangular;
@@ -143,108 +89,131 @@ static int RunTriangularSvd(const Config& requested) {
     const bool tune=c.adaptive && k>=512 && !layoutPlan.qrSeed;
     const bool legacy=!c.adaptive && c.autoSeed && !layoutPlan.qrSeed && k>=1024 && k<=4096 &&
         PlanBasis(c.basisProduct,k,false)==BasisProduct::Fp32 && c.projectionSteps==(k<2048?3:4);
-    Buffer a(mn*4),original(m>n && !layoutPlan.packed?mn*4:0);
-    const auto prep=PrepareInput(c,requested,stream,n,
-        tune?input_plan::Adaptive:legacy?input_plan::Legacy:input_plan::None,input,a,original);
-    if(!prep.fields[input_plan::Magnitude]) return 0;
-    const bool largeInput=prep.fields[input_plan::Magnitude]>0x7f000000;
-    const float scale=prep.Value(input_plan::Scale);
-    if(tune) {
-        if(!c.manualSteps) c.projectionSteps=prep.fields[input_plan::Steps];
-        if(!c.manualProduct) c.basisProduct=k>=1024?BasisProduct::StructuredFp32:BasisProduct::Fp32;
-        if(!c.fixedSeed) c.mpFp16MaxSweeps=prep.fields[input_plan::Cap];
-    } else if(legacy) {
-        c.mpFp16MaxSweeps=prep.fields[input_plan::Cap];
-        c.fixedSeed=true;
-    }
-    const int steps=c.projectionSteps;
-    const bool rightRefresh=m>n;
-    const bool factor=rightRefresh && (c.tallFinal=="factor" || c.tallFinal=="polish");
-    const bool persistV=factor && c.computeVt && c.refreshAfter<steps;
-    const bool polish=factor && c.tallFinal=="polish" && c.computeVt;
-    const bool parallelTail=polish && SVD_PARALLEL_TAIL;
-    // The fused tall product owns rows 56..63 on lanes 32..39. If
-    // K<64, the corrected rows have different owners. Publish them all
-    // before the separate product, as for a wide solve.
-    const bool fuseRight=parallelTail && !wide && k==n;
-    const bool packed=rightRefresh && c.tallProduct=="packed";
-    constexpr bool columns=false,stacked=false;
-    const bool guarded=rightRefresh && c.tallQr=="guarded";
-    // Refinement uses the 64x64 Jacobi transform in UB, even if the user
-    // requested only the short-side vectors. Never form the long Q for it.
-    const bool accumulateQ=(c.computeU || polish);
-    const bool qrSeed=rightRefresh && c.refreshAfter==1 && c.tallSeed=="qr";
+    if(tune && !c.manualProduct)
+        c.basisProduct=k>=1024?BasisProduct::StructuredFp32:BasisProduct::Fp32;
+    const bool tall=m>n,qrSeed=layoutPlan.qrSeed,packed=layoutPlan.packed;
+    const bool polish=c.useMicroFinish && c.computeVt;
     const auto product=PlanBasis(c.basisProduct,k,qrSeed);
-    const bool compact=CompactBasis(c.computeU,true,steps,c.refreshAfter,rightRefresh,
-                                    c.leftBasis=="compact",c.leftBasis=="direct");
-    const bool wantThin=(!rightRefresh || c.computeU)
-        && UseThinQ(m,n,c.qrForm);
-    Buffer b0(nn*4), b1(nn*4);
-    const bool share=SVD_REUSE_STAGE_STORAGE && c.preset=="aspect";
-    const auto layout=
-                      share?StageStorageLayout::ForSolve(m,n,packed,stacked,columns,false)
-                           :StageStorageLayout{};
-    StageStorage slots(layout,nullptr,nullptr);
-    const StageStorage* storage=share?&slots:nullptr;
-    // No W or basis Q survives an exact square refresh. During each
-    // QR, packed rectangles use the suffix of these same allocations.
-    Buffer w(nn*4,nullptr),q(nn*4,nullptr);
-    const bool privateR=!share || compact || c.useMicroFinish || (rightRefresh && !factor);
-    Buffer unusedR(privateR?nn*4:0);
-    // V is needed after the final left iteration only for the short-side
-    // output. In this case the shared Q slot is free for the final W^T,
-    // so retaining V costs no additional n-by-n allocation.
-    Buffer savedV(persistV?nn*4:0);
-    void* const rightBasis=persistV?savedV.ptr:q.ptr;
-    Buffer l0((c.computeU || (!rightRefresh))?mn*4:0,nullptr);
-    Buffer l1(rightRefresh && (compact || steps==c.refreshAfter)?0:l0.bytes,nullptr);
-    // The refresh consumes its R before Z accumulation. The row reordering
-    // reuses this slot only after Jacobi has finished consuming the seed.
-    Buffer z0(compact?nn*4:0,&unusedR),z1(compact && steps>c.refreshAfter+1?nn*4:0);
-    // The partial sums are dead by the time the final Jacobi copies Q.
-    // mp_q_reorder consumes Q before the final GEMM overwrites these
-    // bytes with U (or with the long V^T in a transposed solve).
-    Buffer u(c.computeU?mn*4:0,share?&slots.partial:nullptr);
-    // After the last Jacobi launch, neither ping-pong matrix is live.
-    Buffer wideU(wide && requested.computeU?nn*4:0,&b0);
-    // The final row reorder follows the last basis QR / tall unrotate.
-    Buffer ordered(accumulateQ?nn*4:0,privateR?&unusedR:&b1);
-    Buffer sortedDone(accumulateQ && !c.useMicroFinish?40*8*4:0),microDone(c.useMicroFinish?32:0);
-    Buffer rightDone(polish?40*64:0);
-    // Refinement needs normalized singular values. Only its read-only
-    // input and the nine status lines survive to the extra AIV work.
-    Buffer tailDone(parallelTail?9*64:0),rawSigma(parallelTail?64*4:0);
-    Buffer scaleDone(c.useMicroFinish?0:40*64);
-    TallQr qr1(a.ptr,rightRefresh?nullptr:l0.ptr,b0.ptr,m,n,nullptr,sortRows,c.qrForm,0,
-               false,false,0,storage);
-    // QR1 has finished before any basis QR. Their completion records and
-    // descriptors stay distinct. Only the four large QR matrices are shared.
-    const int basisSteps=steps-int(qrSeed);
-    const bool basisT=TransposedBasis(c.qrForm);
-    void* rightInputT=rightRefresh && basisT ?
-        (RightInputIndex(c.refreshAfter,qrSeed)?b1.ptr:b0.ptr) : nullptr;
-    TallQr basis(w.ptr,q.ptr,n,basisSteps+int(rightRefresh),qr1.Scratch(),c.qrForm,basisT,
-                 rightInputT,savedV.ptr,0,storage,nullptr);
-    // W and Z are dead during either Jacobi launch. The seed's Vt is read
-    // by the first GEMM before the first Z write. The final Vt lives in Z
-    // until download. W may then be reused for U * diag(sigma) * Vt.
-    const Buffer* normStore=&w;
-    JacobiStage high(n,n,c.mpFp32Block,false,accumulateQ,nullptr,false,c.skipUnchangedPairs,
-                     c.sweeps,false,c.computeVt,c.pairSchedule,normStore,
-                     (factor && !persistV)?nullptr:(&q),storage,false);
-    const bool halfSeed = c.precision=="mixed";
-    const bool seedAnti=blocked_jacobi::UseAntiOrder(c.pairOrder,true);
-    const bool finishAnti=blocked_jacobi::UseAntiOrder(c.pairOrder,false);
+    const int maxSteps=tune && !c.manualSteps?(k<=5120?2:3):c.projectionSteps;
+    const int maxCap=qrSeed?0:((tune && !c.fixedSeed) || legacy?4:c.mpFp16MaxSweeps);
+    const bool compact=tall && c.computeU && maxSteps>1;
+    const size_t mp=(m+63)/64*64,np=(n+63)/64*64,pm=mp*np,pn=np*np;
+    // Keep the input intact for device repetitions. Reuse projection digit
+    // storage for Jacobi scratch and the partials for Qout, then the long side.
+    StageStorage slots(StageStorageLayout::ForProjection(pm,pn,pm,false,packed));
+    Buffer raw(input.size()*4),a(mn*4),parts(input_plan::workspace*4),report(64);
+    Buffer times(size_t(c.repeat)*paco::stride),descriptor(sizeof(paco::Solve));
+    Buffer b0(nn*4),b1(qrSeed?0:nn*4),w(nn*4),q(nn*4);
+    Buffer l0((!tall || c.computeU)?mn*4:0),l1(!tall?nn*4:0);
+    Buffer z0(compact?nn*4:0),z1(compact && maxSteps>2?nn*4:0);
+    Buffer projected(tall?mn*4:0),triangle(tall && !qrSeed?nn*4:0);
+    Buffer x(pm*4),y((wide && c.computeU?pm:pn)*4),z((m!=mp || k!=np)?pm*4:0);
+    Buffer ordered(c.computeU || polish?nn*4:0,&w);
+    Buffer u(c.computeU?mn*4:0,&slots.partial);
+    Buffer shortResult((qrSeed || wide) && c.computeVt?nn*4:0,&b0);
+    Buffer nullQ(c.computeVt?size_t(k)*k*4:0,&y);
+    Buffer mergeDone((packed?3:9)*40*64),scaleDone(9*64),rightDone(polish?40*64:0);
+    Buffer sortedDone(c.computeU && !c.useMicroFinish?40*32:0);
+    Buffer microDone(c.useMicroFinish?32:0),rawSigma(c.useMicroFinish?64*4:0);
+    NativeHouseholderQr initial(a.ptr,tall?nullptr:l0.ptr,b0.ptr,m,n,x,slots,
+                                false,false,sortRows,c.qrForm);
+    using QR=NativeHouseholderQr;
+    auto transposeQr=[&](void* in,void* out,int size) {
+        return std::make_unique<QR>(in,out,nullptr,size,size,x,slots,true);
+    };
+    std::unique_ptr<QR> basis,right,refresh,completion;
+    if(!qrSeed) basis=transposeQr(w.ptr,q.ptr,n);
+    if(tall) {
+        right=transposeQr(qrSeed?b0.ptr:b1.ptr,q.ptr,n);
+        refresh=std::make_unique<QR>(projected.ptr,l0.ptr,qrSeed?b0.ptr:triangle.ptr,m,n,
+                                     x,slots,false,c.tallQr=="guarded");
+    }
+    if(c.computeVt) completion=transposeQr(a.ptr,nullQ.ptr,k);
+    JacobiStage high(n,n,c.mpFp32Block,false,c.computeU && !c.useMicroFinish,nullptr,false,true,
+                     c.sweeps,false,c.computeVt,c.pairSchedule,&w,qrSeed?nullptr:&q,&slots,true);
     std::unique_ptr<JacobiStage> seed;
-    // With no FP16 seed the first projection is R0 * R0^T. Keep all
-    // orthogonal iterations, the compensated refresh and the FP32 stop test.
-    if (!qrSeed && c.mpFp16MaxSweeps>0)
-        seed=std::make_unique<JacobiStage>(n,n,c.mpFp16Block,halfSeed,false,&high,false,false,
-                                          c.mpFp16MaxSweeps,false,true,c.pairSchedule,normStore,&q,nullptr,false);
-    const bool normalize=accumulateQ && c.mpFinalQNormalize!="off";
+    if(maxCap) seed=std::make_unique<JacobiStage>(n,n,c.mpFp16Block,true,false,&high,false,false,
+                                                 maxCap,false,true,c.pairSchedule,&w,&q,nullptr,true);
+    const Buffer* shortSide=c.computeVt?(qrSeed || wide?&shortResult:&high.vt):nullptr;
+    paco::Solve p{};
+    p.abi=paco::version; p.m=m; p.k=k; p.n=n; p.wide=wide;
+    p.wantLong=c.computeU; p.wantShort=c.computeVt; p.repeat=c.repeat;
+    p.probe=tune?input_plan::Adaptive:legacy?input_plan::Legacy:input_plan::None;
+    p.cap=((tune && !c.fixedSeed) || legacy)?-1:maxCap;
+    p.steps=tune && !c.manualSteps?-1:maxSteps;
+    p.qrSeed=qrSeed; p.panel=initial.SinglePanel(); p.micro=c.useMicroFinish;
+    p.packed=packed; p.group=BasisDigits(n);
+    for(int& mode:p.products) mode=int(product);
+    p.raw=raw.ptr; p.a=a.ptr; p.parts=parts.ptr; p.plan=report.ptr; p.times=times.ptr;
+    p.qrInitial=initial.DescriptorPtr();
+    if(basis) p.qrBasis=basis->DescriptorPtr();
+    if(right) p.qrRight=right->DescriptorPtr();
+    if(refresh) p.qrRefresh=refresh->DescriptorPtr();
+    if(completion) p.qrNull=completion->DescriptorPtr();
+    p.b0=b0.ptr; p.b1=b1.ptr; p.w=w.ptr; p.q=q.ptr; p.l0=l0.ptr; p.l1=l1.ptr;
+    p.z0=z0.ptr; p.z1=z1.ptr; p.projected=projected.ptr; p.triangle=triangle.ptr;
+    p.x=x.ptr; p.y=y.ptr; p.z=z.ptr;
+    p.digitsX=slots.input.ptr; p.digitsY=slots.left.ptr; p.partial=slots.partial.ptr;
+    p.ordered=ordered.ptr; p.longSide=u.ptr; p.shortSide=shortSide?shortSide->ptr:nullptr;
+    p.nullQ=nullQ.ptr; p.rawSigma=rawSigma.ptr;
+    p.mergeDone=mergeDone.ptr; p.sortedDone=sortedDone.ptr; p.microDone=microDone.ptr;
+    p.scaleDone=scaleDone.ptr; p.rightDone=rightDone.ptr;
+    if(seed) p.low=seed->Descriptor(c.mpFp16Tol,c.fixedSeed || legacy,
+                                   blocked_jacobi::UseAntiOrder(c.pairOrder,true));
+    p.high=high.Descriptor(c.tol,c.fixed,blocked_jacobi::UseAntiOrder(c.pairOrder,false),c.band);
+    raw.Upload(input.data());
+    descriptor.Upload(&p);
+    for(auto* phase:{&initial,basis.get(),right.get(),refresh.get(),completion.get()})
+        if(phase) phase->Prepare();
+    if(seed) seed->Prepare();
+    if(!p.micro) high.Prepare();
+    for(Buffer* done:{&mergeDone,&scaleDone,&rightDone,&sortedDone,&microDone})
+        if(done->bytes) Check(aclrtMemset(done->ptr,done->bytes,0xff,done->bytes),"phase sentinel");
+    Check(aclrtMemset(times.ptr,times.bytes,0,times.bytes),"reset timeline");
+    Event begin,end;
+    const auto start=std::chrono::steady_clock::now();
+    begin.Record(stream);
+    Check(aclrtlaunch_blocked_jacobi_fused(20,stream,descriptor.ptr),"single-launch mixed SVD");
+    end.Record(stream);
+    Check(aclrtSynchronizeStream(stream),"mixed SVD completion");
+    const double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    const float launchMs=end.Since(begin);
+    Preparation prep{};
+    report.Download(prep.fields);
+    if(prep.fields[input_plan::Version]!=input_plan::version) throw std::runtime_error("invalid preparation status");
+    if(prep.fields[input_plan::Magnitude]>=0x7f800000) throw std::runtime_error("nonfinite matrix input");
+    std::vector<int64_t> ticks(times.bytes/8);
+    times.Download(ticks.data());
+    prep.ms=(ticks[paco::Prepared]-ticks[paco::Begin])/50000.f;
+    if(!prep.fields[input_plan::Magnitude]) {
+        WriteZero(c,requested,prep,launchMs,parts,raw,a);
+        return 0;
+    }
+    int cap=p.cap<0?prep.fields[input_plan::Cap]:p.cap;
+    int steps=p.steps<0?prep.fields[input_plan::Steps]:p.steps;
+    if(cap<0 || cap>maxCap || steps<1 || steps>maxSteps)
+        throw std::runtime_error("invalid device adaptive schedule");
+    initial.CheckCompletion();
+    if(basis) basis->CheckCompletion();
+    if(right) right->CheckCompletion();
+    const int panel=refresh?refresh->CheckCompletion():0;
+    CheckProjection(mergeDone,pm,pn,packed);
+    const int actualSeed=cap?seed->Completion().first:0;
+    int refined=0,weak=ticks[ticks.size()-paco::Slots+paco::Weak];
+    if(p.micro) MicroCompletion(microDone,c.sweeps,refined);
+    else high.Completion();
+    if(polish) {
+        CheckTail64(scaleDone,weak);
+        CheckRight64(rightDone,k);
+    }
+    if(sortedDone.bytes) CheckSorted(sortedDone,n,true);
+    if(weak<0 || weak>k) throw std::runtime_error("invalid weak spectrum count");
+    if(completion && weak) completion->CheckCompletion();
+    const bool normalize=c.computeU || polish;
     std::ofstream metrics(c.output+"/metrics.json");
     metrics<<std::setprecision(9)<<"{\"precision\":\""<<c.precision<<"\",\"algorithm\":\"triangular_vlow\"";
     prep.Timings(metrics);
+    metrics<<",\"kernel_launches\":1,\"stream_includes_prepare\":true,\"launch_ms\":"<<launchMs;
     metrics
         <<",\"normalize_qj\":"<<(normalize?"true":"false")<<",\"q_layout\":\"thin_u\""
         <<",\"compute_vt\":"<<(requested.computeVt?"true":"false")
@@ -255,222 +224,68 @@ static int RunTriangularSvd(const Config& requested) {
         <<",\"sample_max_cos\":"<<prep.Value(input_plan::MaxCos)<<",\"sample_small\":"<<prep.fields[input_plan::Small]
         <<",\"fp16_mode\":\""<<(tune && !c.fixedSeed?"adaptive":c.autoSeed?"auto":c.fixedSeed?"fixed":"default")<<"\""
         <<",\"fp16_score\":"<<prep.Value(input_plan::Score)<<",\"fp16_policy_ms\":0"
-        <<",\"fp16_cap\":"<<(seed?c.mpFp16MaxSweeps:0)
+        <<",\"fp16_cap\":"<<cap
         <<",\"basis_steps\":"<<(qrSeed?0:steps)
         <<",\"basis_requested\":\""<<BasisName(c.basisProduct)<<"\""
         <<",\"basis_product\":\""<<(qrSeed?"none":BasisName(product))<<"\""
-        <<",\"qr_seed\":"<<(qrSeed?"true":"false")<<",\"direct_factor\":"<<(factor?"true":"false")
+        <<",\"qr_seed\":"<<(qrSeed?"true":"false")<<",\"direct_factor\":"<<(qrSeed?"true":"false")
         <<",\"packed_projection\":"<<(packed?"true":"false")
         <<",\"band_passes\":"<<c.band.passes<<",\"band_width\":"<<c.band.width
         <<",\"device_resident\":true,\"cubeMathType\":0"
         <<",\"fixed_sweeps\":"<<(c.fixed?"true":"false")<<",\"runs\":[";
-    std::vector<float> times;
     bool converged=true;
-    int actualSeed=0,weak=0;
-    for (int rep=0; rep<c.repeat; ++rep) {
-        if(rep) {
-            qr1.Replan();
-            basis.Replan();
-        }
-        // Plan all single-use GEMMs outside the timed region. One ordered ACL
-        // stream releases each B/L ping-pong slot before its next writer.
-        std::vector<std::unique_ptr<Step>> sequence;
-        std::unique_ptr<RefreshProjection> refresh;
-        std::unique_ptr<TallRefresh> tall;
-        size_t bytes=0;
-        void *b=b0.ptr,*nextB=b1.ptr,*left=l0.ptr,*nextLeft=l1.ptr;
-        void *accumulated=nullptr;
-        for (int i=0; i<steps; ++i) {
-            if(qrSeed && i==0) {
-                // QR of R0^T supplies a full right basis. A*V is still
-                // recomputed from the original scaled A using the full digit stack.
-                tall=std::make_unique<TallRefresh>(a.ptr,left,b,w.ptr,rightBasis,unusedR.ptr,m,n,c.qrForm,
-                    qr1.Scratch(),c.traceQr,false,c.computeVt,original.ptr,packed,factor,rightInputT,
-                                                  stacked,guarded,largeInput,columns,0,storage);
-                bytes=tall->Workspace();
-                sequence.emplace_back(nullptr);
-                continue;
+    std::vector<float> samples;
+    float completionMs=0;
+    for(int rep=0;rep<c.repeat;++rep) {
+        using namespace paco;
+        const auto* t=ticks.data()+size_t(rep)*Slots;
+        auto ms=[&](int a,int b){return (t[b]-t[a])/50000.f;};
+        if(t[Completed]!=paco::version || t[Sweeps]<=c.band.passes || t[Sweeps]>c.sweeps ||
+           t[SeedSweeps]>cap || (cap && !t[SeedSweeps]) || (p.low.fixed && t[SeedSweeps]!=cap) ||
+           t[Converged]<0 || t[Converged]>1 || t[Weak]<0 || t[Weak]>k)
+            throw std::runtime_error("invalid device solve timeline");
+        converged=converged && t[Converged];
+        const float total=c.repeat==1?launchMs:ms(Begin,End);
+        samples.push_back(total);
+        const float seedMs=cap?ms(Initial,Seed):0;
+        metrics<<(rep?",":"")<<"{\"stage1_qr1_ms\":"<<ms(Prepared,Initial)
+            <<",\"prepare_ms\":"<<ms(Begin,Prepared)
+            <<",\"stage1_seed_ms\":"<<seedMs<<",\"stage1_fp16_ms\":"<<seedMs
+            <<",\"stage1_active_pairs\":"<<t[ActivePairs]
+            <<",\"stage1_sweeps\":"<<t[SeedSweeps]<<",\"guarded_qr_status\":"<<panel
+            <<",\"stage1_converged\":"<<(t[SeedStopped]?"true":"false")<<",\"projections\":[";
+        int prev=Seed;
+        for(int i=0;i<steps;++i) {
+            if(qrSeed) metrics<<"{\"step\":1,\"w_ms\":0,\"qr_ms\":0,\"update_ms\":0}";
+            else {
+                const int at=Step0+i*5;
+                const auto kind=BasisAt(product,i,steps);
+                metrics<<(i?",":"")<<"{\"step\":"<<i+1<<",\"product\":\""<<BasisName(kind)
+                       <<"\",\"w_ms\":"<<ms(prev,at+2);
+                if(kind!=BasisProduct::Fp32) {
+                    bool gram=i || !cap;
+                    float pack=kind==BasisProduct::Rot128?ms(prev,at):0;
+                    float mirror=gram?ms(at+1,at+2):0;
+                    metrics<<",\"reuse_pack\":"<<(pack?"true":"false")<<",\"pack_ms\":"<<pack
+                           <<",\"cube_ms\":"<<ms(prev,at+2)-pack-mirror<<",\"mirror_ms\":"<<mirror;
+                }
+                metrics<<",\"qr_ms\":"<<ms(at+2,at+3)<<",\"update_ms\":"<<ms(at+3,at+4)<<"}";
             }
-            // A right refresh rebuilds the thin left basis. A left refresh
-            // also needs L through the refresh step when U is not requested.
-            const bool needLeft=rightRefresh ? c.computeU && i>=c.refreshAfter :
-                                               c.computeU || i<c.refreshAfter;
-            const bool accumulate=compact && i>=c.refreshAfter;
-            void* leftSource=needLeft && !accumulate ? left : nullptr;
-            sequence.emplace_back(std::make_unique<Step>(m,n,b,(i || !seed)?b:seed->vt.ptr,
-                w.ptr,q.ptr,nextB,leftSource,nextLeft,!rightRefresh && i+1==c.refreshAfter,basisT,
-                BasisAt(product,i,steps),i==0,storage));
-            if(accumulate) {
-                void* dst=accumulated==z0.ptr?z1.ptr:z0.ptr;
-                sequence.back()->Accumulate(q.ptr,accumulated,dst,n);
-                accumulated=dst;
-            }
-            bytes=std::max(bytes,sequence.back()->Workspace());
-            std::swap(b,nextB);
-            if(leftSource) std::swap(left,nextLeft);
-            if (i+1==c.refreshAfter && rightRefresh) {
-                tall=std::make_unique<TallRefresh>(a.ptr,left,b,w.ptr,rightBasis,unusedR.ptr,m,n,c.qrForm,
-                    qr1.Scratch(),c.traceQr,false,c.computeVt,original.ptr,packed,factor,rightInputT,
-                                                  stacked,guarded,largeInput,columns,0,storage);
-                bytes=std::max(bytes,tall->Workspace());
-            } else if (i+1==c.refreshAfter) {
-                refresh=std::make_unique<RefreshProjection>(a.ptr,left,b,m,n,0,false,false,largeInput,false,storage);
-                bytes=std::max(bytes,refresh->Workspace());
-            }
+            prev=i?Step0+i*5+4:Refreshed;
         }
-        std::unique_ptr<Mm> finish, rightVectors;
-        std::unique_ptr<TransposePlan> finishT;
-        if(factor && c.computeVt && !polish) {
-            // Right QR leaves V in rightBasis. With R=J diag(s) W^T,
-            // the short-side vectors are W^T V^T (or V W for wide A).
-            // W's storage is free after high, because no B_rot is requested.
-            if(wide) rightVectors=std::make_unique<Mm>(rightBasis,high.vt.ptr,wideU.ptr,n,n,n,false,false,true,n,true);
-            else rightVectors=std::make_unique<Mm>(high.vt.ptr,rightBasis,w.ptr,n,n,n,false,false,true,n,true);
-            bytes=std::max(bytes,rightVectors->WorkspaceBytes());
-        }
-        // Request only the K real vectors. The contraction still uses
-        // all N rows of the ordered Jacobi transform, including padding.
-        if (wide) {
-            if (requested.computeVt)
-                finish=std::make_unique<Mm>(ordered.ptr,left,u.ptr,k,m,n,false,false,true,n,true);
-            if (requested.computeU && !factor) {
-                finishT=std::make_unique<TransposePlan>(high.vt.ptr,wideU.ptr,n,n);
-                bytes=std::max(bytes,finishT->Workspace());
-            }
-        } else if (c.computeU) {
-            finish=std::make_unique<Mm>(left,ordered.ptr,u.ptr,m,k,n,false,false,true,n,true);
-        }
-        if (finish) bytes=std::max(bytes,finish->WorkspaceBytes());
-        Buffer workspace(std::max({bytes,qr1.Workspace(),basis.Workspace()}));
-        qr1.Prepare();
-        basis.Prepare();
-        if (seed) seed->Prepare();
-        if(!c.useMicroFinish) high.Prepare();
-        for (Buffer* p : {&sortedDone,&scaleDone,&microDone,&rightDone,&tailDone})
-            if (p->bytes) Check(aclrtMemset(p->ptr,p->bytes,0xff,p->bytes),"completion sentinel");
-        Event begin,qrEnd,seedEnd,refreshEnd,highEnd,end;
-        // With a QR seed the next stage starts at qrEnd. An intervening
-        // empty event would leave the issue gap out of the stage totals.
-        Event& lowEnd=seed?seedEnd:qrEnd;
-        const auto start=std::chrono::steady_clock::now();
-        begin.Record(stream);
-        qr1.Run(stream,workspace.ptr);
-        qrEnd.Record(stream);
-        if (seed) {
-            seed->Launch(stream,b0.ptr,nullptr,c.mpFp16MaxSweeps,c.mpFp16Tol,
-                         c.fixedSeed,nullptr,1,false,true,true,{0,0},seedAnti);
-            lowEnd.Record(stream);
-        }
-        for (int i=0; i<steps; ++i) {
-            if(sequence[i]) sequence[i]->Run(stream,workspace.ptr,basis,i-int(qrSeed));
-            if (i+1==c.refreshAfter) {
-                if (tall) tall->Run(stream,workspace.ptr,basis.NativeBasis(),basisSteps);
-                else refresh->Run(stream,workspace.ptr);
-                refreshEnd.Record(stream);
-            }
-        }
-        if(c.useMicroFinish) {
-            // No post-refresh accumulator here. The Jacobi kernel initializes
-            // I in UB and emits ordered Q^T directly for the final GEMM.
-            Check(aclrtlaunch_mp_micro(1,stream,b,parallelTail?rawSigma.ptr:high.sigma.ptr,
-                                       high.vt.ptr,ordered.ptr,microDone.ptr,64,parallelTail?1.f:scale,
-                    c.tol,c.sweeps,polish && !parallelTail?2:0,64,64),"AIV Jacobi finish");
-        } else {
-            high.Launch(stream,b,accumulated,
-                        c.sweeps,c.tol,c.fixed,nullptr,c.mpDiagLocalSweeps,c.skipUnchangedPairs,false,true,
-                        c.band,finishAnti);
-        }
-        highEnd.Record(stream);
-        if (sortedDone.bytes) {
-            Check(aclrtlaunch_mp_q_reorder(40,stream,high.qout.ptr,ordered.ptr,high.order.ptr,
-                                         n,n,n,sortedDone.ptr,normalize?1:0),"order Jacobi basis");
-        }
-        if (finish) finish->Run(stream,workspace.ptr);
-        if (rightVectors) rightVectors->Run(stream,workspace.ptr);
-        if(parallelTail) {
-            ParallelTail64(stream,k,b,high.vt.ptr,ordered.ptr,microDone.ptr,
-                           rawSigma.ptr,high.sigma.ptr,scale,tailDone.ptr,fuseRight?rightBasis:nullptr,
-                           fuseRight?w.ptr:nullptr,fuseRight?rightDone.ptr:nullptr);
-        }
-        // A wide input needs V*W. Every row depends on all the corrected
-        // rows, and wideU can alias the R that supplied the corrections.
-        if(polish && !fuseRight)
-            RightProduct64(stream,wide?rightBasis:high.vt.ptr,wide?high.vt.ptr:rightBasis,
-                           wide?wideU.ptr:w.ptr,rightDone.ptr,k);
-        if (finishT) finishT->Run(stream,workspace.ptr);
-        if (scaleDone.bytes) {
-            Check(LaunchMpVlow(stream,5,0,n,n,0,scale,nullptr,nullptr,nullptr,nullptr,
-                               nullptr,nullptr,nullptr,nullptr,scaleDone.ptr,nullptr,nullptr,high.sigma.ptr,
-                               nullptr),"restore SVD scale");
-        }
-        end.Record(stream);
-        Check(aclrtSynchronizeStream(stream),"triangular Jacobi");
-        qr1.CheckCompletion();
-        basis.CheckCompletion();
-        if (refresh) refresh->CheckCompletion();
-        const int panel=tall?tall->CheckCompletion():0;
-        int seedActive=0;
-        const auto s1=seed ? seed->Completion(&seedActive) : std::make_pair(0,false);
-        actualSeed=s1.first;
-        if(seed && c.fixedSeed && s1.first!=c.mpFp16MaxSweeps)
-            throw std::runtime_error("FP16 sweep count mismatch");
-        int refined=0;
-        const auto s3=c.useMicroFinish?MicroCompletion(microDone,c.sweeps,refined):high.Completion();
-        if(refined && (!polish || parallelTail)) throw std::runtime_error("unexpected tail refinement");
-        if(parallelTail) refined=CheckTail64(tailDone,weak);
-        if(polish) CheckRight64(rightDone,k);
-        if(s3.first<=c.band.passes) throw std::runtime_error("missing unrestricted verification sweep");
-        if (scaleDone.bytes) weak=CheckMpVlowCompletion(scaleDone,0x564c5343,0,"output scale");
-        if (sortedDone.bytes) {
-            CheckSorted(sortedDone,n,normalize);
-        }
-        const auto wall=std::chrono::duration<double,std::milli>(
-            std::chrono::steady_clock::now()-start).count();
-        converged=converged && s3.second;
-        times.push_back(end.Since(begin));
-        metrics<<(rep?",":"")<<"{\"stage1_qr1_ms\":"<<qrEnd.Since(begin)
-            <<",\"stage1_seed_ms\":"<<(seed?lowEnd.Since(qrEnd):0.0f)
-            <<",\"stage1_fp16_ms\":"<<(seed && halfSeed?lowEnd.Since(qrEnd):0.0f)
-            <<",\"stage1_active_pairs\":"<<seedActive
-            <<",\"stage1_sweeps\":"<<s1.first
-               <<",\"guarded_qr_status\":"<<panel
-            <<",\"stage1_converged\":"<<(s1.second?"true":"false")<<",\"projections\":[";
-        const Event* prev=&lowEnd;
-        for (int i=0; i<steps; ++i) {
-            if(!sequence[i]) {
-                metrics<<"{\"step\":1,\"w_ms\":0,\"qr_ms\":0,\"update_ms\":0}";
-                prev=&refreshEnd;
-                continue;
-            }
-            auto& p=*sequence[i];
-            metrics<<(i?",":"")<<"{\"step\":"<<i+1<<",\"product\":\""<<BasisName(BasisAt(product,i,steps))
-                       <<"\",\"w_ms\":"<<p.projected.Since(*prev);
-            p.project.Timings(metrics,*prev,p.projected);
-            metrics<<",\"qr_ms\":"<<p.factored.Since(p.projected)
-                <<",\"update_ms\":"<<p.completed.Since(p.factored)<<"}";
-            prev=i+1==c.refreshAfter ? &refreshEnd : &p.completed;
-        }
-        const Event& refreshStart=(qrSeed)?lowEnd:sequence[c.refreshAfter-1]->completed;
-        metrics<<"],\"refresh_ms\":"<<(refreshEnd.Since(refreshStart));
-        if(tall) tall->Timings(metrics,refreshStart,refreshEnd);
-        metrics<<",\"stage2_ms\":"<<prev->Since(lowEnd)<<",\"stage3_fp32_ms\":"<<highEnd.Since(*prev)
-            <<",\"stage3_sweeps\":"<<s3.first<<",\"stage3_converged\":"<<(s3.second?"true":"false")
-            <<",\"refined_tail_rows\":"<<refined
-            <<",\"stage3_finalize_ms\":"<<end.Since(highEnd)<<",\"total_stream_ms\":"<<times.back()
-            <<",\"operator_wall_ms\":"<<wall<<"}";
-        std::cout<<"run="<<rep<<" seed="<<s1.first<<" projections="<<steps<<" high="<<s3.first
-                 <<" converged="<<s3.second<<" stream_ms="<<times.back()<<std::endl;
-        if (!s3.second && !c.fixed) break;
+        completionMs=weak && shortSide?ms(Restored,End):0;
+        metrics<<"],\"refresh_ms\":"<<ms(qrSeed?Seed:Step0+4,Refreshed)
+            <<",\"stage2_ms\":"<<ms(Seed,prev)<<",\"stage3_fp32_ms\":"<<ms(prev,High)
+            <<",\"stage3_sweeps\":"<<t[Sweeps]<<",\"stage3_converged\":"<<(t[Converged]?"true":"false")
+            <<",\"refined_tail_rows\":"<<t[Refined]
+            <<",\"stage3_finalize_ms\":"<<ms(High,End)<<",\"device_body_ms\":"<<ms(Begin,End)
+            <<",\"total_stream_ms\":"<<total<<",\"operator_wall_ms\":"<<wall/c.repeat<<"}";
+        std::cout<<"run="<<rep<<" seed="<<t[SeedSweeps]<<" projections="<<steps<<" high="<<t[Sweeps]
+                 <<" converged="<<t[Converged]<<" stream_ms="<<total<<std::endl;
     }
     metrics<<"],\"stream_ms\":[";
-    for (size_t i=0; i<times.size(); ++i) metrics<<(i?",":"")<<times[i];
-    metrics<<"],\"converged\":"<<(converged?"true":"false");
-    const Buffer* shortSide=c.computeVt?(wide?&wideU:(factor?&w:&high.vt)):nullptr;
-    metrics<<",\"fp16_sweeps\":"<<actualSeed;
-    if(weak<0 || weak>k) throw std::runtime_error("invalid weak spectrum count");
-    float completionMs=0.f;
-    if(shortSide && weak)
-        completionMs=CompleteShortBasis(*shortSide,high.sigma,a,k,wide,k-weak,stream);
+    for(size_t i=0;i<samples.size();++i) metrics<<(i?",":"")<<samples[i];
+    metrics<<"],\"converged\":"<<(converged?"true":"false")<<",\"fp16_sweeps\":"<<actualSeed;
     SaveOutputs(c.output,high.sigma,shortSide,c.computeU?&u:nullptr,m,k,wide,metrics,
                 shortSide?weak:0,completionMs);
     metrics<<"}\n";

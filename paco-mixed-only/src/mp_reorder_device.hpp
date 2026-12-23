@@ -1,9 +1,9 @@
+#pragma once
 #include <kernel_operator.h>
 using namespace AscendC;
-// One entry per library works around CANN 8.2.RC1's second-entry metadata bug.
-// Disjoint row owners; stream dependency publishes the complete permutation.
-extern "C" __global__ __aicore__ void mp_q_reorder(GM_ADDR input,GM_ADDR output,GM_ADDR order,int32_t m,int32_t width,int32_t rank,GM_ADDR completion,int32_t normalizeRows) {
-    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+// AIV row owners consume the permutation after the Jacobi barrier.
+#ifdef __DAV_C220_VEC__
+__aicore__ inline void mp_q_reorder(GM_ADDR input,GM_ADDR output,GM_ADDR order,int32_t m,int32_t width,int32_t rank,GM_ADDR completion,int32_t normalizeRows) {
     TPipe pipe; TBuf<TPosition::VECCALC> buf;
 #if SVD_TILED_SQUARE
     // At width 16384 the square and input consume 128 KiB. Only
@@ -30,7 +30,7 @@ extern "C" __global__ __aicore__ void mp_q_reorder(GM_ADDR input,GM_ADDR output,
     const int paddedWidth=(width+31)/32*32;
     float maximumDefect=0.0f;
     int normalizedCount=0,invalidCount=0;
-    for(int i=GetBlockIdx();i<m;i+=GetBlockNum()) {
+    for(int i=GetBlockIdx();i<m;i+=40) {
         const int from=i<rank?perm.GetValue(i):i;
         const bool normalize=normalizeRows && i<rank;
         if(normalize) {
@@ -69,3 +69,4 @@ extern "C" __global__ __aicore__ void mp_q_reorder(GM_ADDR input,GM_ADDR output,
     SetFlag<HardEvent::S_MTE3>(scalar); WaitFlag<HardEvent::S_MTE3>(scalar);
     DataCopy(done[GetBlockIdx()*8],record,8);
 }
+#endif

@@ -22,31 +22,6 @@ inline std::vector<float> DownloadFinite(const std::string& path, const toms25::
     return values;
 }
 
-// After the final solve A is dead. Use it for the cropped, transposed
-// Householder input. Preserve the original short side until sign alignment.
-inline float CompleteShortBasis(const toms25::Buffer& vectors,const toms25::Buffer& sigma,
-                                const toms25::Buffer& scratch,int k,bool wide,
-                                int first,aclrtStream stream) {
-    const size_t bytes=size_t(k)*k*4;
-    toms25::Buffer input(bytes,&scratch),output(bytes);
-    NativeHouseholderQr qr(input.ptr,output.ptr,nullptr,k,k,k,1,nullptr,false,QForm::Full,true);
-    qr.Prepare();
-    toms25::Event begin,end;
-    const auto rows=[&](int mode,void* basis) {
-        toms25::Check(LaunchMpVlow(stream,mode,k,k,wide,first,1.f,nullptr,nullptr,nullptr,
-                      nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,vectors.ptr,basis,sigma.ptr),
-                      "null-space vectors");
-    };
-    begin.Record(stream);
-    rows(16,input.ptr);
-    qr.Run(stream);
-    rows(17,output.ptr);
-    end.Record(stream);
-    toms25::Check(aclrtSynchronizeStream(stream),"null-space basis QR");
-    qr.CheckCompletion();
-    return end.Since(begin);
-}
-
 inline void SaveOutputs(const std::string& dir,const toms25::Buffer& spectrum,
                         const toms25::Buffer* shortSide,const toms25::Buffer* longSide,
                         int m,int k,bool wide,std::ostream& metrics,

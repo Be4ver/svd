@@ -6,8 +6,7 @@
 #include "gram_diagonal_policy.hpp"
 #include "rank_output_policy.hpp"
 #include "band_start.hpp"
-#include "aclrtlaunch_mp_q_reorder.h"
-#include "aclrtlaunch_mp_vlow.h"
+#include "solve_contract.hpp"
 #include "mp_native_qr.hpp"
 
 
@@ -60,21 +59,16 @@ struct JacobiStage {
             Check(aclrtMemset(static_cast<char*>(sync.ptr)+base,sync.bytes-base,0xff,sync.bytes-base),"profile sentinel");
         }
     }
-    void Launch(aclrtStream stream,void* input,void* initQ,int sweeps,float tol,bool fixed=false,void* rect=nullptr,
-                int diagLocalSweeps=1,bool skipPairs=false,bool stage1Stop=false,bool discardB=false,
-                blocked_jacobi::BandStart band={0,0},bool anti=blocked_jacobi::kDefaultAnti) {
-        if(bout.bytes<size_t(m)*n*4 && (!SVD_REUSE_OUTPUT_NORMS || !discardB || rect))
-            throw std::logic_error("rank-only buffer requires cached output norms");
-        if(band.passes && (!band.Valid(nb,sweeps) || !skipPairs || !skipUnchangedPairs ||
-                           half || fixed || stage1Stop || rect))
+    paco::Jacobi Descriptor(float tol,bool fixed,bool anti,blocked_jacobi::BandStart band={0,0}) const {
+        if(band.passes && (!band.Valid(nb,profileSweeps) || !skipUnchangedPairs || half || fixed))
             throw std::runtime_error("invalid banded Jacobi start");
-        Check(aclrtlaunch_blocked_jacobi_fused(20,stream,input,matrix->ptr,nullptr,gram->ptr,rotations->ptr,
-              flags->ptr,scales->ptr,status.ptr,bout.ptr,sigma.ptr,vt.ptr,sync.ptr,initQ,q->ptr,nullptr,qout.ptr,
-              order.ptr,nullptr,m,n,1,block,sweeps,diagLocalSweeps,tol,fixed?1:0,-1,computeQ?1:0,1,0,
-              blocked_jacobi::Stage3ProfilePrecision((half?(1|(stage1Stop?16:0)):(2|(skipPairs?4:0))) |
-            blocked_jacobi::PairScheduleFlags(pairPlan) | band.Flags() | blocked_jacobi::PairOrderFlags(anti) |
-              (SVD_REUSE_OUTPUT_NORMS && discardB && !rect ? blocked_jacobi::kReuseOutputNorms : 0) |
-            (reuseGram && skipPairs ? blocked_jacobi::kGramDiagonalStorage : 0),profileStage3),rect,20),"Jacobi launch");
+        const int flagsWord=(half?17:6) | blocked_jacobi::PairScheduleFlags(pairPlan) |
+            band.Flags() | blocked_jacobi::PairOrderFlags(anti) |
+            blocked_jacobi::kReuseOutputNorms | blocked_jacobi::kSkipRotatedOutput |
+            (reuseGram ? blocked_jacobi::kGramDiagonalStorage : 0);
+        return {matrix->ptr,gram->ptr,rotations->ptr,flags->ptr,scales->ptr,status.ptr,
+                bout.ptr,sigma.ptr,vt.ptr,sync.ptr,q->ptr,qout.ptr,order.ptr,
+                block,flagsWord,profileSweeps,int(fixed),tol,int(sync.bytes)};
     }
     // Only the mixed seed publishes the last sweep's active pair count.
     std::pair<int,bool> Completion(int* seedActivePairs=nullptr) const {
@@ -91,32 +85,4 @@ struct JacobiStage {
         return {p[0],p[1]!=0};
     }
 };
-}
-
-static int CheckMpVlowCompletion(const toms25::Buffer& completion,int tag,
-                                 int expectedTotal,const char* phase) {
-    std::vector<int32_t> records(completion.bytes/sizeof(int32_t));
-    completion.Download(records.data());
-    int total=0;
-    for(int lane=0;lane<40;++lane) {
-        const int32_t* record=records.data()+lane*16;
-        if(record[0]!=tag || record[1]!=lane || record[2]<0)
-            throw std::runtime_error(std::string("missing V_low ")+phase+" completion on AIV "+std::to_string(lane));
-        total+=record[2];
-    }
-    if(total!=expectedTotal)
-        throw std::runtime_error(std::string("invalid V_low ")+phase+" work count: "+std::to_string(total));
-    return records[3];
-}
-
-static uint32_t LaunchMpVlow(aclrtStream stream,int mode,int m,int n,int np,
-    int64_t count,float scale,void* a1=nullptr,void* a2=nullptr,
-    void* a1Sorted=nullptr,void* a2Sorted=nullptr,void* rowNorms=nullptr,
-    void* sortWorkspace=nullptr,void* rowOrder=nullptr,void* inverseRowOrder=nullptr,
-    void* completion=nullptr,void* input=nullptr,void* output=nullptr,
-    void* sigma=nullptr,void* bout=nullptr,void* sortedU=nullptr,
-    void* outputU=nullptr,void* inverseNorms=nullptr) {
-    return aclrtlaunch_mp_vlow(40,stream,a1,a2,a1Sorted,a2Sorted,rowNorms,
-        sortWorkspace,rowOrder,inverseRowOrder,completion,input,output,sigma,
-        bout,sortedU,outputU,inverseNorms,mode,m,n,np,count,scale);
 }

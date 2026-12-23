@@ -33,12 +33,16 @@ def main():
             return
         assert rc == 0, (m, n, rc)
         d = json.loads((out / 'metrics.json').read_text())
-        assert d['converged']
+        assert d['converged'] and d['kernel_launches'] == 1
+        if d['algorithm'] != 'zero':
+            assert d['launch_ms'] > 0 and len(d['runs']) == 2
+            assert all(t > 0 for t in d['stream_ms'])
         if h <= 32:
             assert d['algorithm'] == 'aiv_givens_compensated' and 'prepare_ms' not in d
             assert d['working_k'] == (h+7)//8*8 and d['logical_k'] == k
             assert len(d['stream_ms']) == 2
         else:
+            assert d['stream_includes_prepare']
             assert d['prepare_ms'] > 0 and d['prepare_lane0_ticks']['scan'] > 0
         for name, enabled in [('Q', u), ('Vt', vt), ('Q_order', u or vt)]:
             assert (out / (name+'.bin')).exists() == enabled

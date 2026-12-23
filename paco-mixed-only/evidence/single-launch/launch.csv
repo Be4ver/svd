@@ -1,0 +1,15 @@
+m,n,input,repeat,options,completed_vectors,tasks,op_name,task_type,block_dim,mix_block_dim
+7,3,random,3,--compute-u on,0,1,mp_micro,AI_CORE,1,0
+14,16,zero,1,--compute-vt off,0,1,mp_micro,AI_CORE,1,0
+19,24,rank,2,--compute-u on --compute-vt off,10,1,mp_micro,AI_CORE,1,0
+28,32,random,1,,0,1,mp_micro,AI_CORE,1,0
+33,32,random,1,--compute-u on,0,1,blocked_jacobi_fused,MIX_AIC,20,40
+64,64,rank,3,--compute-u on,32,1,blocked_jacobi_fused,MIX_AIC,20,40
+128,64,random,2,--compute-u on,0,1,blocked_jacobi_fused,MIX_AIC,20,40
+47,2051,rank,2,--compute-u on,24,1,blocked_jacobi_fused,MIX_AIC,20,40
+321,149,zero,1,--compute-u on,0,1,blocked_jacobi_fused,MIX_AIC,20,40
+1,8192,random,1,--compute-u on --compute-vt off,0,1,blocked_jacobi_fused,MIX_AIC,20,40
+4096,320,random,1,--compute-vt off,0,1,blocked_jacobi_fused,MIX_AIC,20,40
+690,818,random,1,--compute-u on,0,1,blocked_jacobi_fused,MIX_AIC,20,40
+1024,1024,random,2,--compute-u on,0,1,blocked_jacobi_fused,MIX_AIC,20,40
+640,640,random,1,--plan legacy --basis-product hybrid --basis-steps 2 --fp16-sweeps 0,0,1,blocked_jacobi_fused,MIX_AIC,20,40
