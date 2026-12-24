@@ -1,0 +1,43 @@
+{
+  "command": [
+    "msprof",
+    "op",
+    "--application=/home/zhushengrui/cgesvdj-opt-20261224/delivery-source/build-delivery/cgesvdj_main 0 8192 8192 ../inputs-8192/complex-8192-cond10000 ../delivery-validation/profile-out-8192 --block 32 --basis-steps 2 --band-passes 5 --band-cycle on --coarse-sweeps 2 --coarse-hf32 on --initial-sweeps 0 --pipeline on --tolerance 2e-6 --compute-u off --compute-vh off",
+    "--output=/home/zhushengrui/cgesvdj-opt-20261224/delivery-validation/profile-8192/raw",
+    "--replay-mode=application",
+    "--warm-up=0",
+    "--launch-count=1",
+    "--aic-metrics=PipeUtilization"
+  ],
+  "application": [
+    "/home/zhushengrui/cgesvdj-opt-20261224/delivery-source/build-delivery/cgesvdj_main",
+    "0",
+    "8192",
+    "8192",
+    "../inputs-8192/complex-8192-cond10000",
+    "../delivery-validation/profile-out-8192",
+    "--block",
+    "32",
+    "--basis-steps",
+    "2",
+    "--band-passes",
+    "5",
+    "--band-cycle",
+    "on",
+    "--coarse-sweeps",
+    "2",
+    "--coarse-hf32",
+    "on",
+    "--initial-sweeps",
+    "0",
+    "--pipeline",
+    "on",
+    "--tolerance",
+    "2e-6",
+    "--compute-u",
+    "off",
+    "--compute-vh",
+    "off"
+  ],
+  "binary_sha256": "ff017f7bb9cbf58e8f7ae6c34b99208ec62e66567c53ca17488cf984dadae72e"
+}

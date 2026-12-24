@@ -422,17 +422,14 @@ __aicore__ inline void RefreshProduct(Plan p,int part) {
                 h,64,0,k,k);
     auto trace=Global<int64_t>(p->trace);
     const int off=(2*p->cores+GetBlockIdx())*8;
-    const int64_t prior=part?Read(trace,off+RefreshTicks):0;
+    const int64_t prior=Read(trace,off+RefreshTicks);
     Write(trace,off+RefreshTicks,prior+GetSystemCycle()-start);
 #endif
 }
 } // namespace cgesvdj
 
-extern "C" __global__ __aicore__ void cgesvdj_kernel(GM_ADDR descriptor) {
-    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
+__aicore__ inline void SolveOriginal(cgesvdj::Plan p) {
     using namespace cgesvdj;
-    Plan p=reinterpret_cast<Plan>(descriptor);
-    if(p->abi!=kAbi) return;
 #ifdef __DAV_C220_VEC__
     VectorSolver solver(p);
     solver.InitializeMatrix();
@@ -456,4 +453,193 @@ extern "C" __global__ __aicore__ void cgesvdj_kernel(GM_ADDR descriptor) {
     solver.CompleteWeak();
 #endif
     MixedBarrier(); // OUTPUT_DONE releases all buffers to the host.
+}
+
+#include "blocked_cube.hpp"
+#include "blocked_vector.hpp"
+#include "qr_basis.hpp"
+
+namespace cgesvdj {
+__aicore__ inline void InitializeBlocked(Plan p) {
+#ifdef __DAV_C220_VEC__
+    VectorSolver solver(p); solver.InitializeMatrix();
+#endif
+    MixedBarrier(); // INITIALIZED publishes B and identity V.
+}
+__aicore__ inline void FinalizeBlocked(Plan p) {
+#ifdef __DAV_C220_VEC__
+    VectorSolver solver(p); solver.NormsAndSort(); solver.CompleteWeak();
+#endif
+    MixedBarrier(); // OUTPUT_DONE releases both singular-vector matrices.
+}
+__aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=false) {
+    auto status=Global<int64_t>(p->status);
+    auto lanes=Global<int64_t>(p->lanes);
+    auto trace=Global<int64_t>(p->trace);
+    int64_t compute=0,waiting=0,tasks=0;
+    int64_t gramTicks=0,applyTicks=0;
+    if(p->pairCache) {
+#ifdef __DAV_C220_VEC__
+        const int nb=p->kp/32;
+        auto versions=Global<int64_t>(p->rowVersions), cache=Global<int64_t>(p->pairCache);
+        for(int row=GetBlockIdx();row<nb;row+=2*p->cores) Write(versions,row*8,1);
+        for(int pair=GetBlockIdx();pair<nb*nb;pair+=2*p->cores) {
+            Write(cache,pair*8,0); Write(cache,pair*8+1,0);
+        }
+#endif
+        MixedBarrier(); // CACHE_RESET includes all endpoints after initialization or basis refresh.
+    }
+    if(p->pipeline) {
+#ifdef __DAV_C220_VEC__
+        const int count=p->kp/64,base=2*p->cores+count;
+        auto versions=Global<int64_t>(p->rowVersions);
+        for(int row=GetBlockIdx();row<2*count;row+=2*p->cores) Write(versions,row*8+1,0);
+        for(int i=GetBlockIdx();i<2*count;i+=2*p->cores) Write(lanes,(base+i)*8,0);
+#endif
+        MixedBarrier(); // MAILBOX_RESET releases per-pair Gram/rotation epochs for this stage.
+    }
+#ifdef __DAV_C220_VEC__
+    ComplexBlockVector solver(p,false);
+    if(GetBlockIdx()==0) Write(status,PhaseId,Jacobi);
+#else
+    ComplexBlockCube solver(p);
+#endif
+    int64_t sequence=0;
+    // Refresh always follows the initial stage. Its terminal check would
+    // be discarded, so only the final stage needs a check-only sweep.
+    const int stop=limit+(refinement || !p->refresh?1:0);
+    for(int sweep=0;sweep<stop;++sweep) {
+        int active=0;
+        const int nb=p->kp/32;
+        const int coarseSweeps=int((p->reserved2>>16)&15u);
+        const bool coarse=refinement && coarseSweeps && sweep<limit && sweep<p->bandPasses+coarseSweeps;
+        solver.SetCoarse(coarse);
+        const bool band=refinement && sweep<p->bandPasses && sweep<limit && (nb&(nb-1))==0;
+        const int rounds=band?max(1,nb/16):nb-1;
+        for(int round=0;round<rounds;++round) {
+            const int matching=band && (p->reserved2&2u)?(sweep*rounds+round)%(nb-1):round;
+            if(p->pipeline) {
+                const int count=nb/2,base=2*p->cores+count;
+                const int64_t epoch=sequence+round+1;
+#ifdef __DAV_C220_CUBE__
+                for(int pair=GetBlockIdx();pair<count;pair+=p->cores) {
+                    int64_t start=GetSystemCycle();
+                    if(p->pipeline==2) solver.WaitRows(pair,matching,epoch-1);
+                    waiting+=GetSystemCycle()-start; start=GetSystemCycle();
+                    solver.GramJob(pair,matching,sweep==limit || round==0);
+                    gramTicks+=GetSystemCycle()-start;
+                    // This pair's Fixpipe/queues have drained before publication.
+                    Write(lanes,(base+pair)*8,epoch);
+                }
+                for(int pair=GetBlockIdx();pair<count;pair+=p->cores) {
+                    int64_t start=GetSystemCycle();
+                    while(Read(lanes,(base+count+pair)*8)!=epoch) {}
+                    waiting+=GetSystemCycle()-start; start=GetSystemCycle();
+                    if(sweep<limit) solver.ApplyJob(pair,matching);
+                    if(p->pipeline==2) solver.PublishRows(pair,matching,epoch);
+                    applyTicks+=GetSystemCycle()-start;
+                }
+#else
+                const int worker=GetBlockIdx();
+                for(int pair=worker/2+(worker%2)*p->cores;pair<count;pair+=2*p->cores) {
+                    int64_t start=GetSystemCycle();
+                    while(Read(lanes,(base+pair)*8)!=epoch) {}
+                    waiting+=GetSystemCycle()-start; start=GetSystemCycle();
+                    active+=solver.Rotations(prior+sweep,round,sweep==limit,pair);
+                    compute+=GetSystemCycle()-start;
+                    // Rotations drains MTE3 before releasing this private slot.
+                    Write(lanes,(base+count+pair)*8,epoch);
+                }
+#endif
+                const int64_t start=GetSystemCycle();
+                // Round mode releases all pairs together. Async mode uses
+                // the per-row B/V completion versions published above.
+                if(p->pipeline==1) MixedBarrier(); // APPLY_DONE has all launched endpoints.
+                waiting+=GetSystemCycle()-start;
+                ++tasks;
+                continue;
+            }
+            int64_t start=GetSystemCycle();
+#ifdef __DAV_C220_CUBE__
+            solver.Gram(matching,sweep==limit || round==0);
+            gramTicks+=GetSystemCycle()-start;
+#endif
+            compute+=GetSystemCycle()-start; start=GetSystemCycle();
+            MixedBarrier(); // GRAM_READY transfers scratch ownership to AIV.
+            waiting+=GetSystemCycle()-start; start=GetSystemCycle();
+#ifdef __DAV_C220_VEC__
+            active+=solver.Rotations(prior+sweep,round,sweep==limit);
+#endif
+            compute+=GetSystemCycle()-start; start=GetSystemCycle();
+            MixedBarrier(); // ROTATION_READY transfers Q and pair flags to AIC.
+            waiting+=GetSystemCycle()-start; start=GetSystemCycle();
+#ifdef __DAV_C220_CUBE__
+            if(sweep<limit) solver.Apply(matching);
+            applyTicks+=GetSystemCycle()-start;
+#endif
+            compute+=GetSystemCycle()-start; start=GetSystemCycle();
+            MixedBarrier(); // APPLY_DONE publishes B,V before the next Gram.
+            waiting+=GetSystemCycle()-start;
+            ++tasks;
+        }
+        sequence+=rounds;
+#ifdef __DAV_C220_VEC__
+        Write(lanes,GetBlockIdx()*8,active);
+#endif
+        MixedBarrier(); // SWEEP_COUNTS publishes each AIV's private count.
+#ifdef __DAV_C220_VEC__
+        if(GetBlockIdx()==0) {
+            int total=0; for(int i=0;i<2*p->cores;++i) total+=Read(lanes,i*8);
+            status.SetValue(Sweeps,prior+sweep+(total && sweep<limit?1:0));
+            status.SetValue(Converged,total==0?1:0); Clean(status);
+        }
+#endif
+        MixedBarrier(); // SWEEP_STATUS publishes the uniform stop decision.
+        if(!band && !coarse && Read(status,Converged)) break;
+    }
+#ifdef __DAV_C220_VEC__
+    const int offset=GetBlockIdx()*8;
+    Write(trace,offset+ComputeTicks,Read(trace,offset+ComputeTicks)+compute);
+#else
+    const int offset=(2*p->cores+GetBlockIdx())*8;
+    if(p->pipeline) compute=gramTicks+applyTicks;
+    Write(trace,offset+RefreshTicks,Read(trace,offset+RefreshTicks)+compute);
+    Write(trace,offset+MteTicks,Read(trace,offset+MteTicks)+gramTicks);
+    Write(trace,offset+ArithmeticTicks,Read(trace,offset+ArithmeticTicks)+applyTicks);
+    Write(trace,offset+SkippedPairs,Read(trace,offset+SkippedPairs)+solver.Skipped());
+#endif
+    Write(trace,offset+WaitTicks,Read(trace,offset+WaitTicks)+waiting);
+    Write(trace,offset+Tasks,Read(trace,offset+Tasks)+tasks);
+}
+__aicore__ inline void SolveBlocked(Plan p) {
+    InitializeBlocked(p);
+    BlockedSweeps(p,p->refresh?min(int(p->initialSweeps),int(p->maxSweeps)):int(p->maxSweeps),0);
+#ifdef __DAV_C220_CUBE__
+    const int64_t basisStart=GetSystemCycle();
+#endif
+    for(int step=0;step<p->basisSteps;++step)
+        QrBasis(p,step==0 && p->k==p->kp && min(int(p->initialSweeps),int(p->maxSweeps))==0,
+                step+1==p->basisSteps && p->refresh);
+#ifdef __DAV_C220_CUBE__
+    if(p->basisSteps) Write(Global<int64_t>(p->trace),
+        (2*p->cores+GetBlockIdx())*8+FinalizeTicks,GetSystemCycle()-basisStart);
+#endif
+    if(p->refresh) {
+        for(int part=0;part<4;++part) RefreshProduct(p,part);
+        MixedBarrier(); // REFRESH_READY publishes the four complete products.
+#ifdef __DAV_C220_VEC__
+        { VectorSolver solver(p); solver.MergeRefresh(); }
+#endif
+        MixedBarrier(); // REFRESH_MERGED publishes B before block Gram reads.
+        const int prior=Read(Global<int64_t>(p->status),Sweeps);
+        BlockedSweeps(p,p->maxSweeps-prior,prior,true);
+    }
+    FinalizeBlocked(p);
+}
+}
+extern "C" __global__ __aicore__ void cgesvdj_kernel(GM_ADDR descriptor) {
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
+    auto p=reinterpret_cast<cgesvdj::Plan>(descriptor);
+    if(p->abi!=cgesvdj::kAbi) return;
+    if(p->block==32) cgesvdj::SolveBlocked(p); else SolveOriginal(p);
 }

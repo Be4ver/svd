@@ -1,0 +1,158 @@
+{
+  "4096-cond100": {
+    "engines": {
+      "AIC": {
+        "endpoints": 20,
+        "wait_seconds": {
+          "mean": 0.295055975,
+          "max": 0.32521038
+        },
+        "gram_seconds": {
+          "mean": 0.169786398,
+          "max": 0.21102516
+        },
+        "apply_seconds": {
+          "mean": 0.271333688,
+          "max": 0.33027522
+        },
+        "basis_seconds": {
+          "mean": 0.127826277,
+          "max": 0.1278282
+        },
+        "compute_and_refresh_seconds": {
+          "mean": 0.455029745,
+          "max": 0.55520242
+        }
+      },
+      "AIV": {
+        "endpoints": 40,
+        "wait_seconds": {
+          "mean": 0.472117921,
+          "max": 0.56382558
+        },
+        "local_rotation_seconds": {
+          "mean": 0.26346587450000003,
+          "max": 0.33108674
+        }
+      }
+    },
+    "scope": "Blocked path only. Counters include transfers and local events. AIC finalize_ticks records the QR basis stage in instrumented builds. Concurrent endpoint times must not be added."
+  },
+  "4096-cond10000": {
+    "engines": {
+      "AIC": {
+        "endpoints": 20,
+        "wait_seconds": {
+          "mean": 0.25922571099999997,
+          "max": 0.28927506
+        },
+        "gram_seconds": {
+          "mean": 0.153957841,
+          "max": 0.1914709
+        },
+        "apply_seconds": {
+          "mean": 0.203881593,
+          "max": 0.24603104
+        },
+        "basis_seconds": {
+          "mean": 0.128317197,
+          "max": 0.1283188
+        },
+        "compute_and_refresh_seconds": {
+          "mean": 0.371784178,
+          "max": 0.45143972
+        }
+      },
+      "AIV": {
+        "endpoints": 40,
+        "wait_seconds": {
+          "mean": 0.417129836,
+          "max": 0.4998382
+        },
+        "local_rotation_seconds": {
+          "mean": 0.2000342445,
+          "max": 0.26422918
+        }
+      }
+    },
+    "scope": "Blocked path only. Counters include transfers and local events. AIC finalize_ticks records the QR basis stage in instrumented builds. Concurrent endpoint times must not be added."
+  },
+  "8192-cond100": {
+    "engines": {
+      "AIC": {
+        "endpoints": 20,
+        "wait_seconds": {
+          "mean": 0.639870943,
+          "max": 0.88654212
+        },
+        "gram_seconds": {
+          "mean": 1.632863387,
+          "max": 1.8270376
+        },
+        "apply_seconds": {
+          "mean": 2.2756060700000003,
+          "max": 2.44660354
+        },
+        "basis_seconds": {
+          "mean": 1.037351797,
+          "max": 1.03735516
+        },
+        "compute_and_refresh_seconds": {
+          "mean": 4.064066988,
+          "max": 4.415439
+        }
+      },
+      "AIV": {
+        "endpoints": 40,
+        "wait_seconds": {
+          "mean": 3.4773941385000002,
+          "max": 3.5596019
+        },
+        "local_rotation_seconds": {
+          "mean": 1.067269994,
+          "max": 1.25906934
+        }
+      }
+    },
+    "scope": "Blocked path only. Counters include transfers and local events. AIC finalize_ticks records the QR basis stage in instrumented builds. Concurrent endpoint times must not be added."
+  },
+  "8192-cond10000": {
+    "engines": {
+      "AIC": {
+        "endpoints": 20,
+        "wait_seconds": {
+          "mean": 0.616082449,
+          "max": 0.83173028
+        },
+        "gram_seconds": {
+          "mean": 1.439765564,
+          "max": 1.59941602
+        },
+        "apply_seconds": {
+          "mean": 1.678207699,
+          "max": 1.8323926
+        },
+        "basis_seconds": {
+          "mean": 1.034325241,
+          "max": 1.03432788
+        },
+        "compute_and_refresh_seconds": {
+          "mean": 3.273662578,
+          "max": 3.57605486
+        }
+      },
+      "AIV": {
+        "endpoints": 40,
+        "wait_seconds": {
+          "mean": 2.937108391,
+          "max": 3.0109368
+        },
+        "local_rotation_seconds": {
+          "mean": 0.795988222,
+          "max": 0.97783006
+        }
+      }
+    },
+    "scope": "Blocked path only. Counters include transfers and local events. AIC finalize_ticks records the QR basis stage in instrumented builds. Concurrent endpoint times must not be added."
+  }
+}

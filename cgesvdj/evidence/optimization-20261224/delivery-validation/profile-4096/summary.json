@@ -1,0 +1,46 @@
+{
+  "valid": true,
+  "engines": {
+    "AIC": {
+      "rows": 20,
+      "mean": {
+        "aic_cube_ratio": 0.33087715,
+        "aic_cube_time(us)": 259633.0296875,
+        "aic_fixpipe_ratio": 0.13913295,
+        "aic_fixpipe_time(us)": 109175.0558595,
+        "aic_icache_miss_rate": 0.00113175,
+        "aic_mte1_ratio": 0.15715565,
+        "aic_mte1_time(us)": 123316.9449218,
+        "aic_mte2_ratio": 0.23953615,
+        "aic_mte2_time(us)": 187959.56015625,
+        "aic_mte3_ratio": 0.0,
+        "aic_mte3_time(us)": 0.001111,
+        "aic_scalar_ratio": 0.49127725,
+        "aic_scalar_time(us)": 385495.98125,
+        "aic_time(us)": 784675.525,
+        "aic_total_cycles": 1412415919.8
+      }
+    },
+    "AIV": {
+      "rows": 40,
+      "mean": {
+        "aiv_icache_miss_rate": 7.52e-05,
+        "aiv_mte2_ratio": 0.007852725,
+        "aiv_mte2_time(us)": 6161.900628675,
+        "aiv_mte3_ratio": 0.01539425,
+        "aiv_mte3_time(us)": 12079.524267525,
+        "aiv_scalar_ratio": 0.58758805,
+        "aiv_scalar_time(us)": 461069.1921875,
+        "aiv_time(us)": 784675.6515625,
+        "aiv_total_cycles": 1412416168.275,
+        "aiv_vec_ratio": 0.2506582,
+        "aiv_vec_time(us)": 196686.68632815
+      }
+    }
+  },
+  "returncode": 0,
+  "interpretation": "Overlapping pipeline utilization ratios, not exclusive phase times. Application replay timings are excluded from performance comparison.",
+  "csv_files": [
+    "raw/OPPROF_20261224190229_UJDPTOIOSMEKSVPL/PipeUtilization.csv"
+  ]
+}

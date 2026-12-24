@@ -1,0 +1,10 @@
+{
+  "size": 4096,
+  "kind": "real",
+  "seed": 20265320,
+  "condition": 10000,
+  "input_sha256": "eda07d99a25d89ab5967a8de520b76afe0bd573b49eed504f76e79887f72ecc3",
+  "rounding_relative": 2.5327857679211363e-08,
+  "spectrum_reference": "prescribed before float32 rounding",
+  "imaginary_fraction": 0.0
+}

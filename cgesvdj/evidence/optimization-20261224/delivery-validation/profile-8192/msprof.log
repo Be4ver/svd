@@ -1,0 +1,22 @@
+2026-12-24 19:05:10 [WARN]  The option "--application" will be deprecated in future version. It is recommended to specify <app> [arguments] instead.
+2026-12-24 19:05:10 [INFO]  Op profiling analysis start.
+2026-12-24 19:05:10 [INFO]  Running device task: DeviceProf
+[INFO] <ProfData> Start profiling on device 0, kernel: cgesvdj_kernel_0_mix_aic
+cgesvdj 8192x8192 sweeps=15 converged=1 kernel_ms=5019.24
+[INFO] <ProfData> Start profiling on device 0, kernel: cgesvdj_kernel_0_mix_aic
+cgesvdj 8192x8192 sweeps=15 converged=1 kernel_ms=5026.72
+[INFO] <ProfData> Start profiling on device 0, kernel: cgesvdj_kernel_0_mix_aic
+cgesvdj 8192x8192 sweeps=47 converged=1 kernel_ms=23715.8
+[INFO] <ProfData> Start profiling on device 0, kernel: cgesvdj_kernel_0_mix_aic
+cgesvdj 8192x8192 sweeps=47 converged=1 kernel_ms=23729.3
+2026-12-24 19:07:46 [INFO]  Profiling running finished. All task success.
+2026-12-24 19:07:46 [INFO]  Start analyze kernel on device: device0, kernel: cgesvdj_kernel_0_mix_aic, name is: 0
+2026-12-24 19:07:46 [INFO]  Save profiling data with metric [PipeUtilization] success.
+2026-12-24 19:07:48 [INFO]  Performance Summary Report:
+
+	1) aicore compute usage lower than 20%.
+	2) aivector compute usage lower than 20%.
+
+2026-12-24 19:07:48 [INFO]  Profiling results saved in /home/zhushengrui/cgesvdj-opt-20261224/delivery-validation/profile-8192/raw/OPPROF_20261224190510_VCRLNRHSPFKGMLYU
+2026-12-24 19:07:48 [INFO]  Profiling data parse finished.
+2026-12-24 19:07:48 [INFO]  Op profiling finish. Welcome to next use.

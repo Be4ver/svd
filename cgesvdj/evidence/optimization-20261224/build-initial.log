@@ -1,0 +1,73 @@
+[  2%] Performing build step for 'cgesvdj_kernel_precompile'
+[100%] Building CXX object CMakeFiles/precompile_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o
+[100%] Built target precompile_obj
+[100%] Built target check_src_template
+[  4%] No install step for 'cgesvdj_kernel_precompile'
+[  6%] Completed 'cgesvdj_kernel_precompile'
+[ 18%] Built target cgesvdj_kernel_precompile
+[ 20%] Performing build step for 'cgesvdj_kernel_preprocess'
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_preprocess-prefix/src/cgesvdj_kernel_preprocess-build
+[ 33%] Building CXX object CMakeFiles/preprocess_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o
+[ 66%] Building CXX object CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o
+[100%] Building CXX object CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o
+[100%] Built target preprocess_obj
+[100%] Built target aiv_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_preprocess-prefix/src/cgesvdj_kernel_preprocess-build/CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o -o /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_preprocess-prefix/src/cgesvdj_kernel_preprocess-build/CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o[100%] Built target merge_aiv_obj_text
+[100%] Built target aic_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_preprocess-prefix/src/cgesvdj_kernel_preprocess-build/CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o -o /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_preprocess-prefix/src/cgesvdj_kernel_preprocess-build/CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o[100%] Built target merge_aic_obj_text
+[100%] Built target _host_cpp
+[ 22%] No install step for 'cgesvdj_kernel_preprocess'
+[ 25%] Completed 'cgesvdj_kernel_preprocess'
+[ 36%] Built target cgesvdj_kernel_preprocess
+[ 40%] Performing build step for 'cgesvdj_kernel_host'
+[ 40%] Performing configure step for 'cgesvdj_kernel_aiv_device'
+[ 43%] Performing configure step for 'cgesvdj_kernel_aic_device'
+-- Configuring done (0.0s)
+-- Configuring done (0.0s)
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_host-prefix/src/cgesvdj_kernel_host-build
+-- Build files have been written to: /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_aiv_device-prefix/src/cgesvdj_kernel_aiv_device-build
+-- Generating done (0.0s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_aic_device-prefix/src/cgesvdj_kernel_aic_device-build
+[ 45%] Performing build step for 'cgesvdj_kernel_aiv_device'
+[ 47%] Performing build step for 'cgesvdj_kernel_aic_device'
+[100%] Building CXX object CMakeFiles/host_bisheng_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o
+[100%] Building CXX object CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/auto_gen/cgesvdj_kernel/auto_gen_kernel.cpp.o
+[100%] Building CXX object CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/auto_gen/cgesvdj_kernel/auto_gen_kernel.cpp.o
+[100%] Built target host_bisheng_obj
+[ 50%] Performing install step for 'cgesvdj_kernel_host'
+[100%] Building CXX object CMakeFiles/host_bisheng_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o
+[100%] Built target host_bisheng_obj
+Install the project...
+-- Install configuration: "Release"
+-- Installing: /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_host_dir/./objects-Release/host_bisheng_obj/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o
+[ 52%] Completed 'cgesvdj_kernel_host'
+[ 63%] Built target cgesvdj_kernel_host
+[100%] Built target device_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_aiv_device-prefix/src/cgesvdj_kernel_aiv_device-build/CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/auto_gen/cgesvdj_kernel/auto_gen_kernel.cpp.o -static -o /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_aiv_device_dir/device.o
+[100%] Built target merge_device_obj
+[ 65%] No install step for 'cgesvdj_kernel_aiv_device'
+[ 68%] Completed 'cgesvdj_kernel_aiv_device'
+[ 77%] Built target cgesvdj_kernel_aiv_device
+[100%] Built target device_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_aic_device-prefix/src/cgesvdj_kernel_aic_device-build/CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/auto_gen/cgesvdj_kernel/auto_gen_kernel.cpp.o -static -o /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_aic_device_dir/device.o
+[100%] Built target merge_device_obj
+[ 79%] No install step for 'cgesvdj_kernel_aic_device'
+[ 81%] Completed 'cgesvdj_kernel_aic_device'
+[ 90%] Built target cgesvdj_kernel_aic_device
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -x -m aicorelinux   -Ttext=0 /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_aic_device_dir/device.o /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_aiv_device_dir/device.o -static -o /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_merge_obj_dir/device.o
+[ 90%] Built target cgesvdj_kernel_merge_obj
+[ 93%] Building CXX object CMakeFiles/cgesvdj_kernel_host_stub_obj.dir/auto_gen/cgesvdj_kernel/host_stub.cpp.o
+[ 93%] Built target cgesvdj_kernel_host_stub_obj
+[ 95%] Linking CXX static library lib/libcgesvdj_kernel.a
+/usr/local/Ascend/ascend-toolkit/latest/bin/ascendc_pack_kernel /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/CMakeFiles/cgesvdj_kernel_host_stub_obj.dir/auto_gen/cgesvdj_kernel/host_stub.cpp.o /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_merge_obj_dir/device.o 0 /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/CMakeFiles/cgesvdj_kernel_host_stub_obj.dir/auto_gen/cgesvdj_kernel/host_stub.cpp.o
+recompile: /usr/bin/ar qc lib/libcgesvdj_kernel.a CMakeFiles/cgesvdj_kernel_host_stub_obj.dir/auto_gen/cgesvdj_kernel/host_stub.cpp.o /home/zhushengrui/cgesvdj-opt-20261224/current-tournament/build-fused/cgesvdj_kernel_host_dir/objects-Release/host_bisheng_obj/home/zhushengrui/cgesvdj-opt-20261224/current-tournament/src/kernel.cpp.o  elf_tool.c.o ascendc_runtime.cpp.o
+recompile: /usr/bin/ranlib lib/libcgesvdj_kernel.a
+[ 95%] Built target cgesvdj_kernel
+[ 97%] Building CXX object CMakeFiles/cgesvdj_main.dir/src/main.cpp.o
+[100%] Linking CXX executable cgesvdj_main
+[100%] Built target cgesvdj_main

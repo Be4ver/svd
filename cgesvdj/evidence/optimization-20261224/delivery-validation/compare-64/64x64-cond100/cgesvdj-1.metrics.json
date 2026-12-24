@@ -1,0 +1,37 @@
+{
+  "algorithm": "complex_one_sided_jacobi",
+  "cann": "8.2.RC1",
+  "abi": 4,
+  "block": 0,
+  "basis_steps": 0,
+  "band_passes": 0,
+  "skip_unchanged": true,
+  "pipeline_mode": 0,
+  "initial_sweeps": 2,
+  "local_sweeps": 1,
+  "coarse_sweeps": 0,
+  "coarse_tolerance": 0.00100000005,
+  "coarse_hf32": false,
+  "band_cycle": false,
+  "rows": 64,
+  "cols": 64,
+  "cores": 20,
+  "aiv_count": 40,
+  "wide_conjugate_transpose": false,
+  "cube_refresh": true,
+  "kernel_launches": 1,
+  "tolerance": 9.99999997e-07,
+  "weak_relative": 9.99999997e-07,
+  "scale_exponent": -2,
+  "timer_hz": 50000000,
+  "sweeps": 10,
+  "converged": true,
+  "completed_weak_columns": 0,
+  "runs": [
+    {
+      "kernel_ms": 3.03392005,
+      "sweeps": 10,
+      "converged": true
+    }
+  ]
+}

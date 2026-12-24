@@ -1,0 +1,9 @@
+START initial=2
+cgesvdj 8192x8192 sweeps=17 converged=1 kernel_ms=8265.72
+RC=0
+START initial=1
+cgesvdj 8192x8192 sweeps=17 converged=1 kernel_ms=7567.23
+RC=0
+START initial=0
+cgesvdj 8192x8192 sweeps=16 converged=1 kernel_ms=6771.45
+RC=0

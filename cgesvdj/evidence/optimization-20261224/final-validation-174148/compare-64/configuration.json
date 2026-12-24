@@ -1,0 +1,33 @@
+{
+  "complex_binary": "/home/zhushengrui/cgesvdj-opt-20261224/cgesvdj-final-candidate",
+  "real_binary": "/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/jacobi_svd_main",
+  "device": 0,
+  "complex_block": 32,
+  "basis_steps": 0,
+  "band_passes": 0,
+  "pipeline": "on",
+  "skip_unchanged": "on",
+  "initial_sweeps": 0,
+  "tolerance": 1e-06,
+  "sizes": [
+    64
+  ],
+  "conditions": [
+    100,
+    10000
+  ],
+  "seed": 20261224,
+  "small_samples": 3,
+  "large_samples": 1,
+  "small_warmups": 1,
+  "large_warmups": 0,
+  "probes": 16,
+  "timeout": 7200,
+  "output": "../final-validation-174148/compare-64",
+  "work_dir": null,
+  "complex_binary_sha256": "9d7e73f3559c8cfa25af9274b987902fbeb5d7ab426b410f439699ec66a66f00",
+  "real_binary_sha256": "8835a845c4f41cb0bf32a6f8d2c58dd60c3c9fa64ece3daae451dadbf4135752",
+  "numpy": "1.26.4",
+  "timing": "ACL stream event, --repeat 1, includes device completion, excludes host IO",
+  "input": "Native float32 real and complex64 complex matrices, matched shape and prescribed spectrum"
+}

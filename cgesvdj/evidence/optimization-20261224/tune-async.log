@@ -1,0 +1,30 @@
+START mode=on basis=3
+cgesvdj 8192x8192 sweeps=17 converged=1 kernel_ms=8302.88
+RC=0
+START mode=on basis=4
+cgesvdj 8192x8192 sweeps=17 converged=1 kernel_ms=8638.04
+RC=0
+START mode=on basis=2
+cgesvdj 8192x8192 sweeps=18 converged=1 kernel_ms=8619.8
+RC=0
+START mode=on basis=1
+cgesvdj 8192x8192 sweeps=25 converged=1 kernel_ms=10381.2
+RC=0
+START mode=on basis=0
+cgesvdj 8192x8192 sweeps=38 converged=1 kernel_ms=18740.5
+RC=0
+START mode=round basis=3
+cgesvdj 8192x8192 sweeps=17 converged=1 kernel_ms=8924.7
+RC=0
+START mode=round basis=4
+cgesvdj 8192x8192 sweeps=17 converged=1 kernel_ms=9226.34
+RC=0
+START mode=round basis=2
+cgesvdj 8192x8192 sweeps=20 converged=1 kernel_ms=9286.94
+RC=0
+START mode=round basis=1
+cgesvdj 8192x8192 sweeps=23 converged=1 kernel_ms=11043.4
+RC=0
+START mode=round basis=0
+cgesvdj 8192x8192 sweeps=38 converged=1 kernel_ms=19605
+RC=0

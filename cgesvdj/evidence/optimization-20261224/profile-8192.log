@@ -1,0 +1,28 @@
+2026-12-24 16:49:55 [WARN]  The option "--application" will be deprecated in future version. It is recommended to specify <app> [arguments] instead.
+2026-12-24 16:49:55 [INFO]  Op profiling analysis start.
+2026-12-24 16:49:55 [INFO]  Running device task: DeviceProf
+[INFO] <ProfData> Start profiling on device 0, kernel: cgesvdj_kernel_0_mix_aic
+[WARN] <KernelReplay> Kernel run on device 0 No. 1 time failed.
+cgesvdj 8192x8192 sweeps=17 converged=1 kernel_ms=11556.3
+[INFO] <ProfData> Start profiling on device 0, kernel: cgesvdj_kernel_0_mix_aic
+[WARN] <KernelReplay> Kernel run on device 0 No. 2 time failed.
+cgesvdj 8192x8192 sweeps=18 converged=1 kernel_ms=11688
+[INFO] <ProfData> Start profiling on device 0, kernel: cgesvdj_kernel_0_mix_aic
+[WARN] <KernelReplay> Kernel run on device 0 No. 2 time failed.
+cgesvdj 8192x8192 sweeps=37 converged=1 kernel_ms=42333.1
+[INFO] <ProfData> Start profiling on device 0, kernel: cgesvdj_kernel_0_mix_aic
+[WARN] <KernelReplay> Kernel run on device 0 No. 2 time failed.
+cgesvdj 8192x8192 sweeps=37 converged=1 kernel_ms=42154.8
+2026-12-24 16:53:14 [INFO]  Profiling running finished. All task success.
+2026-12-24 16:53:14 [INFO]  Start analyze kernel on device: device0, kernel: cgesvdj_kernel_0_mix_aic, name is: 0
+2026-12-24 16:53:14 [WARN]  Access [/home/zhushengrui/cgesvdj-opt-20261224/op-private/profile-8192/OPPROF_20261224164955_HOJWLPUAJVJVXIRP/device0/cgesvdj_kernel_0_mix_aic/0/dump/op_basic_info.txt] failed. Maybe do not contain this file or it is not readable. Please check.
+2026-12-24 16:53:14 [WARN]  Failed to analyze op basic info
+2026-12-24 16:53:14 [WARN]  Access profiling data file [/home/zhushengrui/cgesvdj-opt-20261224/op-private/profile-8192/OPPROF_20261224164955_HOJWLPUAJVJVXIRP/device0/cgesvdj_kernel_0_mix_aic/0/dump/DeviceProf1.bin] failed, maybe do not contain this file or it is not readable. Some indicators of [pipeutilization] failed to be collected.
+2026-12-24 16:53:14 [WARN]  Access profiling data file [/home/zhushengrui/cgesvdj-opt-20261224/op-private/profile-8192/OPPROF_20261224164955_HOJWLPUAJVJVXIRP/device0/cgesvdj_kernel_0_mix_aic/0/dump/DeviceProf2.bin] failed, maybe do not contain this file or it is not readable. Some indicators of [pipeutilization] failed to be collected.
+2026-12-24 16:53:14 [WARN]  Failed to analyze metric data.
+2026-12-24 16:53:14 [WARN]  Get op basic info [Task Duration] failed.
+2026-12-24 16:53:16 [ERROR] Analyzing kernel data failed, device: device0, kernel: cgesvdj_kernel_0_mix_aic, name is: 0
+2026-12-24 16:53:16 [INFO]  Profiling results saved in /home/zhushengrui/cgesvdj-opt-20261224/op-private/profile-8192/OPPROF_20261224164955_HOJWLPUAJVJVXIRP
+2026-12-24 16:53:16 [WARN]  Profiling kernels result is: 0 success, 1 failed. Please check
+2026-12-24 16:53:16 [ERROR] Profiling data parse failed. Please check
+2026-12-24 16:53:16 [INFO]  Op profiling finish. Welcome to next use.

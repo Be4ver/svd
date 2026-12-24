@@ -85,6 +85,26 @@ def measure(args, solver, case, sample, inp, scratch, record, a, spectrum):
                "--compute-u", "on", "--repeat", "1"]
     command += ["--compute-vh", "on"] if solver == "cgesvdj" else [
         "--compute-vt", "on", "--plan", "adaptive"]
+    if solver == "cgesvdj" and getattr(args, "complex_block", 0):
+        command += ["--block", str(args.complex_block)]
+    if solver == "cgesvdj" and getattr(args, "basis_steps", 0):
+        command += ["--basis-steps", str(args.basis_steps)]
+    if solver == "cgesvdj" and getattr(args, "band_passes", 0):
+        command += ["--band-passes", str(args.band_passes)]
+    if solver == "cgesvdj":
+        if getattr(args, "band_cycle", "off") == "on":
+            command += ["--band-cycle", "on"]
+        if getattr(args, "coarse_hf32", "off") == "on":
+            command += ["--coarse-hf32", "on"]
+        if getattr(args, "coarse_sweeps", 0):
+            command += ["--coarse-sweeps", str(args.coarse_sweeps),
+                        "--coarse-tolerance", str(args.coarse_tolerance)]
+        if getattr(args, "local_sweeps", 1) != 1:
+            command += ["--local-sweeps", str(args.local_sweeps)]
+        for option in ["pipeline", "skip_unchanged", "initial_sweeps", "tolerance"]:
+            value = getattr(args, option, None)
+            if value is not None:
+                command += ["--" + option.replace("_", "-"), str(value)]
     prefix = record / f"{solver}-{sample}"
     print(f"START {case} {solver} sample={sample}", flush=True)
     started = time.monotonic()
@@ -164,6 +184,18 @@ def main():
     parser.add_argument("complex_binary", type=Path)
     parser.add_argument("real_binary", type=Path)
     parser.add_argument("--device", type=int, default=1)
+    parser.add_argument("--complex-block", type=int, choices=[0, 32], default=0)
+    parser.add_argument("--basis-steps", type=int, default=0)
+    parser.add_argument("--band-passes", type=int, default=0)
+    parser.add_argument("--band-cycle", choices=["on", "off"], default="off")
+    parser.add_argument("--pipeline", choices=["on", "round", "off"], default="off")
+    parser.add_argument("--skip-unchanged", choices=["on", "off"], default="on")
+    parser.add_argument("--initial-sweeps", type=int, default=2)
+    parser.add_argument("--local-sweeps", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--coarse-sweeps", type=int, choices=range(9), default=0)
+    parser.add_argument("--coarse-tolerance", type=float, default=1e-3)
+    parser.add_argument("--coarse-hf32", choices=["on", "off"], default="off")
+    parser.add_argument("--tolerance", type=float, default=1e-6)
     parser.add_argument("--sizes", type=int, nargs="+", default=[64, 512, 4096, 8192])
     parser.add_argument("--conditions", type=float, nargs="+", default=[100, 10000])
     parser.add_argument("--seed", type=int, default=20261224)

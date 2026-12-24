@@ -4,7 +4,7 @@
 
 目标为 Ascend 910B3。默认启动 20 个逻辑核，每核 1 AIC 与 2 AIV，共 60 个端点。支持以 `--cores 1..20` 启动前 C 个核，参与集合固定为 C 个 AIC 和 2C 个 AIV。未启动的端点不参加同步。
 
-服务器 CANN、Ascend C 和 runtime 为 8.2.RC1，版本号 8.2.0.0.201。CCEC 基于 clang 15.0.5，主机编译器为 GCC 9.4.0。内核为 Ascend C，启动类型为 `KERNEL_TYPE_MIX_AIC_1_2`。验证使用 ACL 逻辑设备 1，对应容器可见的物理 NPU 7。
+服务器 CANN、Ascend C 和 runtime 为 8.2.RC1，版本号 8.2.0.0.201。CCEC 基于 clang 15.0.5，主机编译器为 GCC 9.4.0。内核为 Ascend C，启动类型为 `KERNEL_TYPE_MIX_AIC_1_2`。历史逐列验证使用 ACL 逻辑设备 1、物理 NPU 7。分块优化正式对比使用逻辑设备 0、物理 NPU 6，均为共享设备。
 
 本地基线为提交 `e3761dc4d7ab77c9e2f860b07133d0c1bd8d7756` 下的 `paco-mixed-only`。复用其直接 FP32 Cube row product 和 MIX 全体屏障结构，保持 AIC/AIV 分开的编译路径。复数实虚分离与四实乘结构参考以下服务器文件。
 
@@ -16,7 +16,7 @@
 | project/test/cpotrf/cpotrf/gemm.hpp | 7fad20883f15e913bb090da7d0444f291807edbae8b495fb07f37962784af5ea |
 | project/test/cpotrf/cpotrf/cpotrf_kernel.cpp | 48709a2809b56b4b2634a42aa4f22a354ca4960ae7cfd94d059f1069f59786a9 |
 
-上述实现作为接口与复数运算参考。此工程独立构建，无 QR/Cholesky 运行时依赖。原实数工程的 FP16 选基、INT8 补偿投影和 QR 自适应计划未迁入。
+上述实现作为接口与复数运算参考。此工程独立构建，无 QR/Cholesky 运行时依赖。分块路径内置从 cgeqrf 适配的复数 QR 源文件。FP16 选基与 INT8 补偿投影未迁入。
 
 ## 数学约定
 
@@ -38,7 +38,7 @@ delta=0 时取正号。c=1/sqrt(1+t²)，s=c*t*gamma/rho。对 B 和 V 同时右
 
 每轮扫描后对 V 各列归一化，同一因子也用于 B 对应列，保持 B=X V 关系。归一化因子用一次 Newton 修正改善 FP32 倒数平方根误差。各 chunk 的 Gram 累加采用 Kahan 补偿，chunk 内为 FP32 Vector ReduceSum。
 
-## 阶段分工
+## 逐列路径的阶段分工
 
 | 阶段 | 执行者 | 输入 | 输出 | tile 与完成条件 |
 |---|---|---|---|---|
@@ -59,23 +59,23 @@ Cube 实乘分别为 Xr Vr、Xi Vi、Xi Vr、Xr Vi。实部取第一项减第二
 
 ## 共享数据契约
 
-描述符为 `src/contract.hpp` 中的 Args，ABI=1，固定 160 字节。所有地址为 GM 地址，分配按至少 64 字节对齐。Hpad、Kpad 向上补到 64。有效矩形外全部为零。
+描述符为 `src/contract.hpp` 中的 Args，ABI=4，固定 224 字节。所有地址为 GM 地址，分配按至少 64 字节对齐。Hpad、Kpad 向上补到 64。有效矩形外全部为零。
 
 | buffer | 布局与有效范围 | 生产者 | 消费者 | 复用与释放 |
 |---|---|---|---|---|
-| a | 两个 Hpad×Kpad 列主序 FP32 平面 | host | AIV | 调用期间只读 |
+| a，与 uout 同址 | 两个 Hpad×Kpad 列主序 FP32 平面 | host、随后 AIV | 初始化、随后 QR 或输出阶段 | INITIALIZED 后复用。每遍 repeat 在计时外重新上传 |
 | acube | 两个 Hpad×Kpad 行主序 FP32 平面 | host | AIC | 调用期间只读 |
 | b | 两个 Hpad×Kpad 列主序平面 | 配对列的 AIV owner | 下一轮列 owner | matching 屏障后转移 ownership |
 | v | 两个 Kpad×Kpad 列主序平面 | 配对列的 AIV owner | 下一轮 AIV 与刷新 AIC | Jacobi 全体完成后 AIC 只读 |
 | product | 四个 Kpad×Hpad 行主序实乘平面 | tile 对应 AIC | AIV | Fixpipe 全体完成后消费 |
-| uout、vout | 各自实虚列主序平面 | 分列 AIV、弱方向 AIV0 | host | OUTPUT_DONE 后可释放 |
+| vout | 两个 Kpad×Kpad FP32 平面 | QR、分列输出 AIV | AIC 或 host | QR 与最终输出分阶段复用 |
 | norms | 每个列范数占一个 64 字节缓存行 | 此列 AIV owner | AIV0 | 发布后至排序完成只读 |
 | sigma、order | Kpad FP32、Kpad int32 | AIV0 | 全体 AIV 与 host | 排序屏障后只读 |
 | lanes | 每 AIV 一个 64 字节缓存行 | 对应 AIV | AIV0 | sweep 发布完成后下一 sweep 重写 |
 | status | 一个 64 字节缓存行 | AIV0 | 全体端点、host | 只允许 AIV0 写 |
 | trace | 每端点一个 64 字节缓存行 | 对应端点 | host | 调用结束后读取 |
 
-本版本无需动态 AIC/AIV 工作队列。Args 在 kernel 内不可变，buffer 的状态由固定相位推进，逻辑 epoch 为 (kernel invocation, stage, sweep, matching)。跨引擎仅在固定全体屏障交换 ownership，没有 GM 布尔标志的异步轮询和 ABA 复用。独立调用前先同步 ACL stream，并由 host 重置状态与 trace。每次调用重新初始化 B 与 V。
+Args 在 kernel 内不可变。逐列路径使用固定全体屏障。分块路径的 scratch、QR 工作区、缓存与带版本 mailbox 的所有权见 [分块协议](BLOCKED_OPTIMIZATION.md)。每次独立调用由 host 恢复输入并清零 status、trace，设备重新初始化 B、V 与阶段版本。
 
 ## 同步矩阵
 
@@ -94,7 +94,7 @@ mode 0 用于同类端点全体同步，mode 2 用于同一逻辑核 AIC/AIV 交
 
 经验证的仓库实现包括 `paco-mixed-only/src/fused_common.hpp`、`core_local_sync.hpp` 和 `mp_basis_mm_device.hpp`。服务器安装的 SDK 定义可在 `/usr/local/Ascend/ascend-toolkit/8.2.RC1/aarch64-linux/ascendc/include/basic_api/impl/dav_c220/` 中核查。工程已在目标环境编译与运行，未引入推测的同步 API。
 
-所有空任务参与者保留相位序列。停止决定仅由 AIV0 写，全体 AIV 在同一个发布屏障之后读取。AIC 在整个 Vector 迭代期间只等待下一次 MIX 屏障。没有因列对为空而跳过的必需屏障。
+所有空任务参与者保留相位序列。停止决定仅由 AIV0 写，全体 AIV 在同一个发布屏障之后读取。逐列路径 AIC 等待下一次 MIX 屏障，分块路径 AIC 执行 Gram 与 Apply。没有因列对为空而跳过的必需屏障。
 
 ## 数值边界与限制
 
@@ -106,10 +106,10 @@ host 检查实部、虚部均有限，使用最大绝对分量对应的二次幂
 
 max-sweeps 为实际执行旋转的总扫描上限。额外一次只检查收敛。非收敛仍输出结果并返回 2。收敛表示 B 的显著列满足配对归一化相关性判据，最终误差还需结合向量正交性及残差检查。
 
-支持尺寸 1..8192，当前调度复杂度为 O(H K²) 每扫描。大方阵尚未迁移实数基线的分块与 QR 加速，不作吞吐性能承诺。内存包括独立原始、工作与输出矩阵，刷新还需四个 FP32 product 平面。8192 阶全方阵需要数 GB 设备显存。
+支持尺寸 1..8192，当前调度复杂度为 O(H K²) 每扫描。分块与 QR 路径需单独验证精度和性能。输入存储在初始化后复用为长侧输出，刷新需四个 FP32 product 平面。8192 阶全方阵需要数 GB 设备显存。
 
 ## 仪器与计时
 
 metrics.json 中每遍 kernel_ms 为 ACL event 时间，排除主机打包、H2D、D2H 和文件输出。repeat 每遍各启动一次 MIX kernel。
 
-trace.csv 保存最后一遍的每端点 SYS_CNT 差值，按每秒 50,000,000 ticks 换算。AIV pipeline_ticks 包含列对计算、局部传输和列归一化。wait_ticks 单独记录 Vector 跨核等待。pair_mte_ticks 记录列对 load/store 及其完成等待，arithmetic_and_normalization_ticks 为 pipeline_ticks 减 pair_mte_ticks，含循环、归约与归一化，不能等同纯 Vector 指令时间。AIC cube_ticks 含该核的 MTE、Cube、Fixpipe 与局部事件等待。MIX 等待尚未单独插桩。更细的流水占用由 msprof 的 PipeUtilization 采集。
+trace.csv 保存最后一遍的每端点 SYS_CNT 差值，按每秒 50,000,000 ticks 换算。AIV pipeline_ticks 包含列对计算、局部传输和列归一化。wait_ticks 单独记录 Vector 跨核等待。pair_mte_ticks 记录列对 load/store 及其完成等待，arithmetic_and_normalization_ticks 为 pipeline_ticks 减 pair_mte_ticks，含循环、归约与归一化，不能等同纯 Vector 指令时间。AIC cube_ticks 含该核的 MTE、Cube、Fixpipe 与局部事件等待。分块 AIC 的 wait_ticks 记录显式屏障与版本等待，pair_mte_ticks 记录完整 Gram 范围，arithmetic_and_normalization_ticks 记录完整 Apply 范围，均含传输与局部同步。最新插桩构建中，分块 AIC 的 finalize_ticks 记录全部 QR 选基步骤的经过时间，包含传输与同步。较早构建未记录此项，不能把零值解释为 QR 无成本。AIV 的 finalize_ticks 仍记录弱方向补全与等待。不同端点计数不能相加解释为 kernel 耗时。msprof op 的管线利用率可重叠。

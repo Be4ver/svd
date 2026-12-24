@@ -1,0 +1,18 @@
+test_controlled_spectrum_and_reproducibility (test_benchmark_compare.ComparisonContracts.test_controlled_spectrum_and_reproducibility) ... ok
+test_probes_detect_bad_real_and_complex_factors (test_benchmark_compare.ComparisonContracts.test_probes_detect_bad_real_and_complex_factors) ... ok
+test_augmented_qr_basis_orientation (test_blocked_math.TestBlockedMath.test_augmented_qr_basis_orientation) ... ok
+test_complex_apply (test_blocked_math.TestBlockedMath.test_complex_apply) ... ok
+test_native_complex_transform (test_blocked_math.TestBlockedMath.test_native_complex_transform) ... ok
+test_three_product_gram (test_blocked_math.TestBlockedMath.test_three_product_gram) ... ok
+test_xor_matching_and_cycled_prefix (test_blocked_math.TestBlockedMath.test_xor_matching_and_cycled_prefix) ... ok
+test_exit_zero_does_not_certify_profile (test_profile_op.TestProfileOp.test_exit_zero_does_not_certify_profile) ... ok
+test_mix_export (test_profile_op.TestProfileOp.test_mix_export) ... ok
+test_complex_phase_sign_and_equal_norms (test_reference.Contracts.test_complex_phase_sign_and_equal_norms) ... ok
+test_dense_one_dimensional_complement (test_reference.Contracts.test_dense_one_dimensional_complement) ... ok
+test_every_pair_once_and_disjoint_rounds (test_reference.Contracts.test_every_pair_once_and_disjoint_rounds) ... ok
+test_tall_wide_odd_and_singleton (test_reference.Contracts.test_tall_wide_odd_and_singleton) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.305s
+
+OK

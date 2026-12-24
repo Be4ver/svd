@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -81,16 +82,16 @@ static bool Switch(const std::string& value) {
     return value=="on";
 }
 struct Config {
-    int device=0,m=0,n=0,cores=20,sweeps=100,repeat=1;
-    float tolerance=1e-6f,weak=1e-6f;
-    bool refresh=true,wantU=true,wantVh=true;
+    int device=0,m=0,n=0,cores=20,sweeps=100,repeat=1,block=0,basis=0,band=0,pipeline=0,initial=2,local=1,coarse=0;
+    float tolerance=1e-6f,weak=1e-6f,coarseTolerance=1e-3f;
+    bool refresh=true,wantU=true,wantVh=true,skipUnchanged=true,bandCycle=false,coarseHF32=false;
     fs::path input,output;
 };
 static Config Parse(int argc,char** argv) {
     if(argc<6) throw std::runtime_error(
         "usage cgesvdj_main DEVICE M N INPUT_DIR OUTPUT_DIR [--cores 1..20] "
         "[--max-sweeps N] [--tolerance T] [--weak-relative T] [--refresh on|off] "
-        "[--compute-u on|off] [--compute-vh on|off] [--repeat N]");
+        "[--compute-u on|off] [--compute-vh on|off] [--repeat N] [--block 0|32] [--basis-steps 0..4] [--band-passes 0..8] [--band-cycle on|off] [--skip-unchanged on|off] [--pipeline on|round|off] [--initial-sweeps 0..8] [--local-sweeps 1..4] [--coarse-sweeps 0..8] [--coarse-tolerance T] [--coarse-hf32 on|off]");
     Config c;
     c.device=Integer(argv[1]); c.m=Integer(argv[2]); c.n=Integer(argv[3]); c.input=argv[4]; c.output=argv[5];
     for(int i=6;i<argc;i+=2) {
@@ -104,13 +105,36 @@ static Config Parse(int argc,char** argv) {
         else if(key=="--compute-u") c.wantU=Switch(value);
         else if(key=="--compute-vh" || key=="--compute-vt") c.wantVh=Switch(value);
         else if(key=="--repeat") c.repeat=Integer(value);
+        else if(key=="--block") c.block=Integer(value);
+        else if(key=="--basis-steps") c.basis=Integer(value);
+        else if(key=="--band-passes") c.band=Integer(value);
+        else if(key=="--initial-sweeps") c.initial=Integer(value);
+        else if(key=="--local-sweeps") c.local=Integer(value);
+        else if(key=="--coarse-sweeps") c.coarse=Integer(value);
+        else if(key=="--coarse-tolerance") c.coarseTolerance=Positive(value);
+        else if(key=="--band-cycle") c.bandCycle=Switch(value);
+        else if(key=="--coarse-hf32") c.coarseHF32=Switch(value);
+        else if(key=="--skip-unchanged") c.skipUnchanged=Switch(value);
+        else if(key=="--pipeline") {
+            if(value!="off" && value!="round" && value!="on")
+                throw std::runtime_error("pipeline must be off, round or on");
+            c.pipeline=value=="on"?2:value=="round"?1:0;
+        }
         else throw std::runtime_error("unknown option "+key);
     }
     if(c.device<0 || c.m<1 || c.n<1 || c.m>cgesvdj::kMaxDimension || c.n>cgesvdj::kMaxDimension)
         throw std::runtime_error("dimensions must be 1..8192 and device must be nonnegative");
     if(c.cores<1 || c.cores>20 || c.sweeps<0 || c.sweeps>1000 || c.repeat<1 || c.repeat>1000)
         throw std::runtime_error("invalid cores, max-sweeps or repeat");
-    if(c.tolerance>=1 || c.weak>=1) throw std::runtime_error("relative thresholds must be smaller than 1");
+    if(c.tolerance>=1 || c.weak>=1 || c.coarseTolerance>=1) throw std::runtime_error("relative thresholds must be smaller than 1");
+    if(c.block!=0 && c.block!=32) throw std::runtime_error("block must be 0 or 32");
+    if(c.basis<0 || c.basis>4 || (c.basis && (c.block!=32 || c.cores!=20 || !c.refresh)))
+        throw std::runtime_error("basis steps require block 32, 20 cores and refresh on");
+    if(c.band<0 || c.band>8 || (c.band && (c.block!=32 || !c.refresh)))
+        throw std::runtime_error("band passes require block 32 and refresh on");
+    if(c.coarse<0 || c.coarse>8) throw std::runtime_error("coarse sweeps must be 0..8");
+    if(c.local<1 || c.local>4) throw std::runtime_error("local sweeps must be 1..4");
+    if(c.initial<0 || c.initial>8) throw std::runtime_error("initial sweeps must be 0..8");
     if(fs::absolute(c.input).lexically_normal()==fs::absolute(c.output).lexically_normal())
         throw std::runtime_error("input and output directories must differ");
     return c;
@@ -155,21 +179,46 @@ int main(int argc,char** argv) try {
     ACL(aclrtGetDeviceInfo(c.device,ACL_DEV_ATTR_AICORE_CORE_NUM,&aic));
     ACL(aclrtGetDeviceInfo(c.device,ACL_DEV_ATTR_VECTOR_CORE_NUM,&aiv));
     if(aic<20 || aiv<40) throw std::runtime_error("device does not satisfy the 20 AIC / 40 AIV topology");
-    Buffer a(2*hk*4),acube(c.refresh?2*hk*4:64),b(2*hk*4),v(2*kk*4),product(c.refresh?4*hk*4:64);
-    Buffer uout(2*hk*4),vout(2*kk*4),norms(kp*64),sigma(kp*4),order(kp*4);
-    Buffer lanes(2*c.cores*64),status(64),trace(3*c.cores*64),descriptor(sizeof(cgesvdj::Args));
-    a.Upload(packed.data()); if(c.refresh) acube.Upload(cube.data());
+    const bool debug=std::getenv("CGESVDJ_DUMP_INTERNALS")!=nullptr;
+    Buffer a(2*hk*4),acube(c.refresh?2*hk*4:64),b(2*hk*4),v(2*kk*4),product(c.refresh || debug?4*hk*4:64);
+    // The packed input is consumed completely by INITIALIZED. Its storage
+    // then becomes the long-side output and QR packing workspace. The
+    // immutable row-major copy in acube remains live through refresh.
+    Buffer vout(2*kk*4),norms(kp*64),sigma(kp*4),order(kp*4);
+    Buffer scratch(c.block?size_t(kp/64)*6*64*64*4:64);
+    const size_t qrFloats=6*128*128+2*(size_t(2*kp)*128+2112)+6*size_t(kp)*128+2*kp+40*16;
+    Buffer qrWork(c.basis?qrFloats*4:64),qrGather(c.basis?128*4:64),qrEye(c.basis?128*128*4:64);
+    if(c.basis) {
+        std::vector<uint32_t> indices(128,0);
+        for(int j=0;j<32;++j) { indices[j]=j*128*4; indices[j+32]=(j*128+64)*4; }
+        qrGather.Upload(indices.data());
+        std::vector<float> eye(128*128,0.f);
+        for(int j=0;j<32;++j) eye[j*33]=-1.f;
+        qrEye.Upload(eye.data());
+    }
+    const int blockCount=c.block?kp/32:0;
+    Buffer lanes((2*c.cores+(c.block?3*kp/64:0))*64),status(64),trace(3*c.cores*64),
+                 rowVersions(c.block?size_t(blockCount)*64:64),
+                 pairCache(c.block?size_t(blockCount)*blockCount*64:64),descriptor(sizeof(cgesvdj::Args));
+    if(c.refresh) acube.Upload(cube.data());
     cgesvdj::Args p{};
     p.a=a.Address(); p.acube=acube.Address(); p.b=b.Address(); p.v=v.Address(); p.product=product.Address();
-    p.uout=uout.Address(); p.vout=vout.Address(); p.norms=norms.Address(); p.sigma=sigma.Address(); p.order=order.Address();
+    p.uout=a.Address(); p.vout=vout.Address(); p.norms=norms.Address(); p.sigma=sigma.Address(); p.order=order.Address();
     p.lanes=lanes.Address(); p.status=status.Address(); p.trace=trace.Address();
+    p.scratch=scratch.Address(); p.block=c.block;
+    p.rowVersions=rowVersions.Address(); p.pairCache=c.skipUnchanged?pairCache.Address():0;
+    p.pipeline=c.pipeline; p.initialSweeps=c.initial;
+    p.qrWork=qrWork.Address(); p.qrGather=qrGather.Address(); p.qrEye=qrEye.Address(); p.basisSteps=c.basis;
+    p.bandPasses=c.band;
+    p.reserved2=(debug && c.block && k==64?1u:0u)|(c.bandCycle?2u:0u)|(c.coarseHF32?4u:0u)|(uint32_t(c.local-1)<<8)|(uint32_t(c.coarse)<<16);
     p.h=h; p.k=k; p.hp=hp; p.kp=kp; p.cores=c.cores; p.maxSweeps=c.sweeps; p.refresh=c.refresh;
-    p.tolerance=c.tolerance; p.weakRelative=c.weak;
+    p.tolerance=c.tolerance; p.weakRelative=c.weak; p.coarseTolerance=c.coarseTolerance;
     p.floorSquared=static_cast<float>(maxColumn*1e-14); p.abi=cgesvdj::kAbi;
     descriptor.Upload(&p);
     std::vector<float> milliseconds;
     std::vector<std::array<int64_t,8>> summaries;
     for(int rep=0;rep<c.repeat;++rep) {
+        a.Upload(packed.data()); // Restore the aliased input before each independent launch.
         ACL(aclrtMemset(status.ptr,status.bytes,0,status.bytes));
         ACL(aclrtMemset(trace.ptr,trace.bytes,0,trace.bytes));
         Event begin,end;
@@ -192,9 +241,16 @@ int main(int argc,char** argv) try {
         x=static_cast<float>(restored);
     }
     std::vector<float> longSide,shortSide;
-    if((!wide && c.wantU) || (wide && c.wantVh)) longSide=uout.Download<float>();
+    if((!wide && c.wantU) || (wide && c.wantVh)) longSide=a.Download<float>();
     if((!wide && c.wantVh) || (wide && c.wantU)) shortSide=vout.Download<float>();
     fs::create_directories(c.output);
+    if(std::getenv("CGESVDJ_DUMP_INTERNALS")) {
+        Write(c.output/"debug-scratch.bin",scratch.Download<float>());
+        Write(c.output/"debug-b.bin",b.Download<float>());
+        Write(c.output/"debug-v.bin",v.Download<float>());
+        Write(c.output/"debug-lanes.bin",lanes.Download<int64_t>());
+        if(c.refresh || debug) Write(c.output/"debug-product.bin",product.Download<float>());
+    }
     Write(c.output/"sigma.bin",s);
     if(c.wantU) {
         std::vector<Complex> u(size_t(c.m)*k);
@@ -216,17 +272,27 @@ int main(int argc,char** argv) try {
     } else fs::remove(c.output/"Vh.bin");
     const auto times=trace.Download<int64_t>();
     std::ofstream t(c.output/"trace.csv");
-    t<<"engine,core,lane,pipeline_ticks,wait_ticks,pair_tasks,cube_ticks,finalize_ticks,pair_mte_ticks,arithmetic_and_normalization_ticks\n";
+    t<<"engine,core,lane,pipeline_ticks,wait_ticks,pair_tasks,cube_ticks,finalize_ticks,pair_mte_ticks,arithmetic_and_normalization_ticks,skipped_pairs\n";
     for(int i=0;i<3*c.cores;++i) {
         const bool vec=i<2*c.cores;
         t<<(vec?"AIV":"AIC")<<','<<(vec?i/2:i-2*c.cores)<<','<<(vec?i%2:-1);
-        for(int j=0;j<7;++j) t<<','<<times[i*8+j];
+        for(int j=0;j<8;++j) t<<','<<times[i*8+j];
         t<<'\n';
     }
     const auto result=summaries.back();
     std::ofstream metrics(c.output/"metrics.json");
     metrics<<std::setprecision(9)<<"{\n  \"algorithm\": \"complex_one_sided_jacobi\",\n"
-           <<"  \"cann\": \"8.2.RC1\",\n  \"abi\": 1,\n  \"rows\": "<<c.m<<",\n  \"cols\": "<<c.n
+           <<"  \"cann\": \"8.2.RC1\",\n  \"abi\": "<<cgesvdj::kAbi<<",\n  \"block\": "<<c.block
+           <<",\n  \"basis_steps\": "<<c.basis<<",\n  \"band_passes\": "<<c.band
+           <<",\n  \"skip_unchanged\": "<<(c.skipUnchanged?"true":"false")
+           <<",\n  \"pipeline_mode\": "<<c.pipeline
+           <<",\n  \"initial_sweeps\": "<<c.initial
+           <<",\n  \"local_sweeps\": "<<c.local
+           <<",\n  \"coarse_sweeps\": "<<c.coarse
+           <<",\n  \"coarse_tolerance\": "<<c.coarseTolerance
+           <<",\n  \"coarse_hf32\": "<<(c.coarseHF32?"true":"false")
+           <<",\n  \"band_cycle\": "<<(c.bandCycle?"true":"false")
+           <<",\n  \"rows\": "<<c.m<<",\n  \"cols\": "<<c.n
            <<",\n  \"cores\": "<<c.cores<<",\n  \"aiv_count\": "<<2*c.cores
            <<",\n  \"wide_conjugate_transpose\": "<<(wide?"true":"false")
            <<",\n  \"cube_refresh\": "<<(c.refresh?"true":"false")<<",\n  \"kernel_launches\": "<<c.repeat

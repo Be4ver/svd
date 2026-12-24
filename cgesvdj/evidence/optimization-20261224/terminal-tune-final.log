@@ -1,0 +1,18 @@
+START basis=2 band=4 tol=1e-6
+cgesvdj 8192x8192 sweeps=16 converged=1 kernel_ms=6813.19
+RC=0
+START basis=4 band=4 tol=1e-6
+cgesvdj 8192x8192 sweeps=15 converged=1 kernel_ms=6867.67
+RC=0
+START basis=3 band=0 tol=1e-6
+cgesvdj 8192x8192 sweeps=17 converged=1 kernel_ms=8991.44
+RC=0
+START basis=3 band=8 tol=1e-6
+cgesvdj 8192x8192 sweeps=19 converged=1 kernel_ms=6942.25
+RC=0
+START basis=3 band=4 tol=4e-6
+cgesvdj 8192x8192 sweeps=13 converged=1 kernel_ms=6012.28
+RC=0
+START basis=3 band=4 tol=1e-5
+cgesvdj 8192x8192 sweeps=13 converged=1 kernel_ms=5868.69
+RC=0

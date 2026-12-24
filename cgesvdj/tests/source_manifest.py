@@ -10,7 +10,7 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
-    paths = sorted([root / "CMakeLists.txt", *root.joinpath("src").glob("*"),
+    paths = sorted([root / "CMakeLists.txt", *root.joinpath("src").rglob("*"),
                     *root.joinpath("tests").glob("*.py")])
     sources = {str(p.relative_to(root)).replace("\\", "/"): hashlib.sha256(p.read_bytes()).hexdigest()
                for p in paths if p.is_file()}

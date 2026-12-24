@@ -1,0 +1,241 @@
+{
+  "formal_calls": 36,
+  "warmup_calls": 4,
+  "all_accuracy_pass": true,
+  "delivery_cases": 16,
+  "extended_cases": 25,
+  "target_8192_observed_pass": true,
+  "large_complex_accuracy_max": {
+    "spectrum_relative": 6.8949793827001795e-06,
+    "smallest_relative": 2.0492938347160816e-05,
+    "reconstruction_probe": 1.5925481340888298e-05,
+    "adjoint_reconstruction_probe": 1.6012364527320176e-05,
+    "right_triplet_probe": 4.431868831065807e-06,
+    "left_triplet_probe": 5.959220755640277e-05,
+    "u_isometry_probe": 5.606961604202396e-05,
+    "vh_isometry_probe": 1.4778956183166094e-05
+  },
+  "comparisons": [
+    {
+      "case": "64x64-cond100",
+      "cgesvdj_samples": 3,
+      "cgesvdj_passed": true,
+      "cgesvdj_kernel_ms_median": 3.03392005,
+      "cgesvdj_spectrum_relative_max": 1.7180534506327966e-07,
+      "cgesvdj_smallest_relative_max": 2.1111024040010307e-07,
+      "cgesvdj_reconstruction_probe_max": 1.4157071307054638e-06,
+      "cgesvdj_u_isometry_probe_max": 2.0925966419918744e-06,
+      "cgesvdj_vh_isometry_probe_max": 1.5545887665756555e-06,
+      "paco-mixed-only_samples": 3,
+      "paco-mixed-only_passed": true,
+      "paco-mixed-only_kernel_ms_median": 2.93560004,
+      "paco-mixed-only_spectrum_relative_max": 9.196374488128208e-08,
+      "paco-mixed-only_smallest_relative_max": 1.2642530544670905e-07,
+      "paco-mixed-only_reconstruction_probe_max": 5.962464703523535e-07,
+      "paco-mixed-only_u_isometry_probe_max": 7.186522402477141e-07,
+      "paco-mixed-only_vh_isometry_probe_max": 5.719578452004854e-07,
+      "complex_over_real_time": 1.0334923043535589,
+      "real_over_complex_time": 0.9675930781366504
+    },
+    {
+      "case": "64x64-cond10000",
+      "cgesvdj_samples": 3,
+      "cgesvdj_passed": true,
+      "cgesvdj_kernel_ms_median": 3.88572001,
+      "cgesvdj_spectrum_relative_max": 1.252549749415971e-07,
+      "cgesvdj_smallest_relative_max": 9.796345512014248e-06,
+      "cgesvdj_reconstruction_probe_max": 1.3632022530537806e-06,
+      "cgesvdj_u_isometry_probe_max": 2.3354970011045916e-06,
+      "cgesvdj_vh_isometry_probe_max": 1.633136674319499e-06,
+      "paco-mixed-only_samples": 3,
+      "paco-mixed-only_passed": true,
+      "paco-mixed-only_kernel_ms_median": 2.64278007,
+      "paco-mixed-only_spectrum_relative_max": 1.2178772718958558e-07,
+      "paco-mixed-only_smallest_relative_max": 1.5180209578247172e-07,
+      "paco-mixed-only_reconstruction_probe_max": 5.38831130641337e-07,
+      "paco-mixed-only_u_isometry_probe_max": 6.449401134030194e-07,
+      "paco-mixed-only_vh_isometry_probe_max": 6.20793646202284e-07,
+      "complex_over_real_time": 1.4703153145846146,
+      "real_over_complex_time": 0.6801262219611135
+    },
+    {
+      "case": "4096x4096-cond100",
+      "cgesvdj_samples": 3,
+      "cgesvdj_passed": true,
+      "cgesvdj_kernel_ms_median": 902.873962,
+      "cgesvdj_spectrum_relative_max": 3.2106828874503487e-06,
+      "cgesvdj_smallest_relative_max": 1.0468065738677979e-06,
+      "cgesvdj_reconstruction_probe_max": 8.525899015477584e-06,
+      "cgesvdj_u_isometry_probe_max": 3.878358317597565e-05,
+      "cgesvdj_vh_isometry_probe_max": 8.181080355710907e-06,
+      "paco-mixed-only_samples": 3,
+      "paco-mixed-only_passed": true,
+      "paco-mixed-only_kernel_ms_median": 206.714661,
+      "paco-mixed-only_spectrum_relative_max": 4.248857703737197e-07,
+      "paco-mixed-only_smallest_relative_max": 5.364418029785156e-07,
+      "paco-mixed-only_reconstruction_probe_max": 3.2070131090459075e-06,
+      "paco-mixed-only_u_isometry_probe_max": 3.2238740062296528e-06,
+      "paco-mixed-only_vh_isometry_probe_max": 5.925277330740348e-06,
+      "complex_over_real_time": 4.367730656511102,
+      "real_over_complex_time": 0.22895184676950514
+    },
+    {
+      "case": "4096x4096-cond10000",
+      "cgesvdj_samples": 3,
+      "cgesvdj_passed": true,
+      "cgesvdj_kernel_ms_median": 773.453186,
+      "cgesvdj_spectrum_relative_max": 1.4876162194040589e-06,
+      "cgesvdj_smallest_relative_max": 2.0492938347160816e-05,
+      "cgesvdj_reconstruction_probe_max": 5.0130386961273e-06,
+      "cgesvdj_u_isometry_probe_max": 3.820938897267968e-05,
+      "cgesvdj_vh_isometry_probe_max": 5.786668891419791e-06,
+      "paco-mixed-only_samples": 3,
+      "paco-mixed-only_passed": true,
+      "paco-mixed-only_kernel_ms_median": 159.809906,
+      "paco-mixed-only_spectrum_relative_max": 2.4464539342165054e-07,
+      "paco-mixed-only_smallest_relative_max": 9.933719411492348e-07,
+      "paco-mixed-only_reconstruction_probe_max": 2.6006879927805646e-06,
+      "paco-mixed-only_u_isometry_probe_max": 2.622005956219184e-06,
+      "paco-mixed-only_vh_isometry_probe_max": 4.39404814824457e-06,
+      "complex_over_real_time": 4.839832557063139,
+      "real_over_complex_time": 0.20661871835640744
+    },
+    {
+      "case": "8192x8192-cond100",
+      "cgesvdj_samples": 3,
+      "cgesvdj_passed": true,
+      "cgesvdj_kernel_ms_median": 5810.98535,
+      "cgesvdj_spectrum_relative_max": 6.8949793827001795e-06,
+      "cgesvdj_smallest_relative_max": 2.6300549507141113e-06,
+      "cgesvdj_reconstruction_probe_max": 1.5925481340888298e-05,
+      "cgesvdj_u_isometry_probe_max": 5.606961604202396e-05,
+      "cgesvdj_vh_isometry_probe_max": 1.4778956183166094e-05,
+      "paco-mixed-only_samples": 3,
+      "paco-mixed-only_passed": true,
+      "paco-mixed-only_kernel_ms_median": 1518.07397,
+      "paco-mixed-only_spectrum_relative_max": 4.552702582939224e-07,
+      "paco-mixed-only_smallest_relative_max": 5.364418029785156e-07,
+      "paco-mixed-only_reconstruction_probe_max": 4.486303052949616e-06,
+      "paco-mixed-only_u_isometry_probe_max": 4.388214141648221e-06,
+      "paco-mixed-only_vh_isometry_probe_max": 7.272621790886748e-06,
+      "complex_over_real_time": 3.8278670636846504,
+      "real_over_complex_time": 0.2612420921006108
+    },
+    {
+      "case": "8192x8192-cond10000",
+      "cgesvdj_samples": 3,
+      "cgesvdj_passed": true,
+      "cgesvdj_kernel_ms_median": 4972.65137,
+      "cgesvdj_spectrum_relative_max": 3.330347778726967e-06,
+      "cgesvdj_smallest_relative_max": 1.5741330571472645e-05,
+      "cgesvdj_reconstruction_probe_max": 8.89731871345586e-06,
+      "cgesvdj_u_isometry_probe_max": 5.459186764006887e-05,
+      "cgesvdj_vh_isometry_probe_max": 9.913106475509819e-06,
+      "paco-mixed-only_samples": 3,
+      "paco-mixed-only_passed": true,
+      "paco-mixed-only_kernel_ms_median": 1252.21814,
+      "paco-mixed-only_spectrum_relative_max": 2.824918691466256e-07,
+      "paco-mixed-only_smallest_relative_max": 4.7497451305389404e-08,
+      "paco-mixed-only_reconstruction_probe_max": 3.7049360968488976e-06,
+      "paco-mixed-only_u_isometry_probe_max": 3.6958674895400904e-06,
+      "paco-mixed-only_vh_isometry_probe_max": 5.587895410343094e-06,
+      "complex_over_real_time": 3.9710743768653596,
+      "real_over_complex_time": 0.25182101998033296
+    }
+  ],
+  "verified_profiles": {
+    "4096": {
+      "valid": true,
+      "engines": {
+        "AIC": {
+          "rows": 20,
+          "mean": {
+            "aic_cube_ratio": 0.33087715,
+            "aic_cube_time(us)": 259633.0296875,
+            "aic_fixpipe_ratio": 0.13913295,
+            "aic_fixpipe_time(us)": 109175.0558595,
+            "aic_icache_miss_rate": 0.00113175,
+            "aic_mte1_ratio": 0.15715565,
+            "aic_mte1_time(us)": 123316.9449218,
+            "aic_mte2_ratio": 0.23953615,
+            "aic_mte2_time(us)": 187959.56015625,
+            "aic_mte3_ratio": 0.0,
+            "aic_mte3_time(us)": 0.001111,
+            "aic_scalar_ratio": 0.49127725,
+            "aic_scalar_time(us)": 385495.98125,
+            "aic_time(us)": 784675.525,
+            "aic_total_cycles": 1412415919.8
+          }
+        },
+        "AIV": {
+          "rows": 40,
+          "mean": {
+            "aiv_icache_miss_rate": 7.52e-05,
+            "aiv_mte2_ratio": 0.007852725,
+            "aiv_mte2_time(us)": 6161.900628675,
+            "aiv_mte3_ratio": 0.01539425,
+            "aiv_mte3_time(us)": 12079.524267525,
+            "aiv_scalar_ratio": 0.58758805,
+            "aiv_scalar_time(us)": 461069.1921875,
+            "aiv_time(us)": 784675.6515625,
+            "aiv_total_cycles": 1412416168.275,
+            "aiv_vec_ratio": 0.2506582,
+            "aiv_vec_time(us)": 196686.68632815
+          }
+        }
+      },
+      "returncode": 0,
+      "interpretation": "Overlapping pipeline utilization ratios, not exclusive phase times. Application replay timings are excluded from performance comparison."
+    },
+    "8192": {
+      "valid": true,
+      "engines": {
+        "AIC": {
+          "rows": 20,
+          "mean": {
+            "aic_cube_ratio": 0.3644522,
+            "aic_cube_time(us)": 1810339.1986816,
+            "aic_fixpipe_ratio": 0.17974225,
+            "aic_fixpipe_time(us)": 892831.559375,
+            "aic_icache_miss_rate": 0.00047845,
+            "aic_mte1_ratio": 0.208965,
+            "aic_mte1_time(us)": 1037989.609375,
+            "aic_mte2_ratio": 0.13267115,
+            "aic_mte2_time(us)": 659015.5140625,
+            "aic_mte3_ratio": 0.0,
+            "aic_mte3_time(us)": 0.001111,
+            "aic_scalar_ratio": 0.32174825,
+            "aic_scalar_time(us)": 1598216.0125,
+            "aic_time(us)": 4967281.1,
+            "aic_total_cycles": 8941105932.95
+          }
+        },
+        "AIV": {
+          "rows": 40,
+          "mean": {
+            "aiv_icache_miss_rate": 1.3375e-05,
+            "aiv_mte2_ratio": 0.005954825,
+            "aiv_mte2_time(us)": 29579.610400325,
+            "aiv_mte3_ratio": 0.010646175,
+            "aiv_mte3_time(us)": 52882.8067383,
+            "aiv_scalar_ratio": 0.1389395,
+            "aiv_scalar_time(us)": 690152.5890625,
+            "aiv_time(us)": 4967281.25,
+            "aiv_total_cycles": 8941106328.0,
+            "aiv_vec_ratio": 0.15861205,
+            "aiv_vec_time(us)": 787871.8890625
+          }
+        }
+      },
+      "returncode": 0,
+      "interpretation": "Overlapping pipeline utilization ratios, not exclusive phase times. Application replay timings are excluded from performance comparison."
+    }
+  },
+  "complex_binary_sha256": "ff017f7bb9cbf58e8f7ae6c34b99208ec62e66567c53ca17488cf984dadae72e",
+  "real_binary_sha256": "8835a845c4f41cb0bf32a6f8d2c58dd60c3c9fa64ece3daae451dadbf4135752",
+  "limitations": [
+    "Shared device and three formal samples per solver and case",
+    "Large cases use construction spectra and 16 Gaussian probes",
+    "Event times exclude host processing, copies and file I/O"
+  ]
+}

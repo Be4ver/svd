@@ -2,9 +2,9 @@
 
 Ascend 910B3 上的单个 complex64 矩阵薄 SVD，满足 A≈U diag(sigma) Vᴴ。基于本仓库 `paco-mixed-only` 的混合启动、同步和 FP32 Cube 组件，参考服务器 `server` 上 `cgeqrf`、`cpotrf` 的复数实虚分离实现。
 
-主迭代使用 AIV 复数单边 Jacobi，Cube 在前两次扫描后用四个 FP32 实乘刷新 A·V，随后继续 FP32 精化。一次求解只启动一个 MIX kernel。全体默认使用 20 AIC、40 AIV。输入 M、N 为 1..8192，支持方阵、高矩阵、宽矩阵、奇数尺寸和零/秩亏输入。
+默认保留逐列 AIV 路径。显式指定 `--block 32` 可启用分块路径，由 AIC 生成 64×64 复数 Gram 并更新 B、V，AIV 求局部复数 Jacobi 旋转。它支持 QR 选基、未变化块对缓存和跨轮流水线，全部在一个 MIX kernel 内完成。默认使用 20 AIC、40 AIV，输入尺寸为 1..8192。
 
-这是独立的复数实现。实数工程的 FP16 预处理、QR 选基和七层 INT8 补偿投影尚未迁移，大方阵性能仍需后续优化。详细约定见 [设计文档](docs/DESIGN.md)，验证记录见 [验证报告](evidence/VALIDATION.md)。
+8192 阶在条件数 100、10000 的同卡复测中，复数与实数耗时中位数之比分别为 3.828、3.971，完整输出均通过精度检查。共享设备上各测三个正式样本，不能保证其他输入和负载下的时间上限。参数、结果与验证范围见 [优化报告](docs/OPTIMIZATION.md)。逐列路径的历史对比保留在 [对比报告](docs/COMPARISON.md)，接口见 [设计文档](docs/DESIGN.md)。
 
 ## 构建
 
@@ -69,6 +69,17 @@ reconstructed = (u * s) @ vh
 | --compute-u | on | 是否将 U 写入文件 |
 | --compute-vh | on | 是否将 Vᴴ 写入文件，兼容别名 --compute-vt |
 | --repeat | 1 | 完整独立求解次数，每遍各启动一次 kernel |
+| --block | 0 | 0 为逐列路径，32 为配对两个 32 列块的路径 |
+| --basis-steps | 0 | 0..4 次 QR 选基，需要 block 32、20 核与 refresh on |
+| --band-passes | 0 | 0..8 次较短 XOR 匹配前缀，之后恢复完整匹配，需要 block 32 与 refresh on |
+| --band-cycle | off | 实验性轮换短前缀的 XOR mask，仍以完整匹配确认最终收敛 |
+| --pipeline | off | off 使用三次轮内屏障，round 使用一次，on 使用块完成版本连接相邻轮 |
+| --skip-unchanged | on | 缓存无旋转块对的版本，块变化后失效 |
+| --initial-sweeps | 2 | 分块路径刷新前的扫描数，取 0..8 |
+| --local-sweeps | 1 | 每个局部 Gram 的 Jacobi 遍数，取 1..4 |
+| --coarse-sweeps | 0 | 短前缀之后继续使用粗阈值的完整扫描数，取 0..8，最终恢复 tolerance |
+| --coarse-tolerance | 1e-3 | 早期粗阶段阈值，实际使用其与 tolerance 的较大值 |
+| --coarse-hf32 | off | 仅在粗阶段 Gram 使用 HF32，Apply、QR、刷新和最终精化保持 FP32 |
 
 关闭输出文件开关可减少下载和文件 IO，内部仍累积求解所需的两侧向量。关闭的向量文件会从指定输出目录删除。
 
@@ -95,4 +106,16 @@ OPENBLAS_NUM_THREADS=2 python3 tests/profile_device.py ./build/cgesvdj_main --de
 
 测试使用 complex128 NumPy SVD 作独立参考，检查奇异值、重构、U/Vᴴ 正交性、A V−U S 与 Aᴴ U−V S。覆盖复数相位、秩亏、零矩阵、1/2/7/20 核、奇数任务、重复调用、非收敛与非有限输入。CPU 参考代码仅供测试，算子不会调用 NumPy、LAPACK 或 CPU SVD。
 
-已完成 64、512、4096、8192 阶方阵，目标条件数 100 与 10000 的原生复数/实数对比，两侧奇异向量均开启。32 次正式调用与 2 次补测通过外部精度检查。8192 阶复数耗时约 359.06 / 502.52 秒，实数基线约 1.521 / 1.248 秒，复数与实数耗时比约 236 / 403。大方阵为单次采样，部分调用观察到共享 NPU 任务。性能差距包含当前实现路径差异，详细计时、精度与限制见 [性能与精度对比](docs/COMPARISON.md)。
+默认逐列路径已完成 64、512、4096、8192 阶和条件数 100、10000 的原生复数/实数对比。优化路径单独记录，不能用历史精度证据替代优化后的检查。
+
+```bash
+./build/cgesvdj_main 0 8192 8192 input output --block 32 --basis-steps 2 --band-passes 5 --band-cycle on --initial-sweeps 0 --pipeline on --coarse-sweeps 2 --coarse-tolerance 1e-3 --coarse-hf32 on --tolerance 2e-6
+OPENBLAS_NUM_THREADS=2 python3 tests/check_blocked.py ./build/cgesvdj_main --device 1 --pipeline on --output blocked.json
+OPENBLAS_NUM_THREADS=2 python3 tests/check_blocked_extended.py ./build/cgesvdj_main --device 1 --output extended-blocked.json
+OPENBLAS_NUM_THREADS=4 python3 tests/check_delivery.py ./build/cgesvdj_main --device 0 --output delivery-smoke.json
+python3 tests/profile_op.py --output private-profile -- ./build/cgesvdj_main 0 512 512 input-512 output-512 --block 32 --pipeline on
+```
+
+四倍目标使用上述显式配置，最终阈值为 2e-6，粗阶段阈值为 1e-3，只有粗阶段 Gram 启用 HF32。默认参数保持逐列路径与 tolerance 1e-6。64 阶推荐 `--block 0`，其余优化参数保持默认，避免分块和 QR 的小矩阵开销。
+
+`profile_op.py` 使用 application replay，检查成功日志及有效 AIC/AIV PMU 表。插桩计时不进入性能对比。完整大尺寸采样可能失败，应检查 summary.json 的 valid 字段。

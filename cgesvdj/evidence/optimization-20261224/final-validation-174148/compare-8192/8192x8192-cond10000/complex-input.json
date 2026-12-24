@@ -1,0 +1,10 @@
+{
+  "size": 8192,
+  "kind": "complex",
+  "seed": 20269417,
+  "condition": 10000,
+  "input_sha256": "5927fbb95f7e44c2a42edbba0811af52c860dc95916101ecf4d422e37b5661b2",
+  "rounding_relative": 2.5322685493349764e-08,
+  "spectrum_reference": "prescribed before float32 rounding",
+  "imaginary_fraction": 0.7746596932411194
+}

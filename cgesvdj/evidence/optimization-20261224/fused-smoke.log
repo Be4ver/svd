@@ -1,0 +1,25 @@
+START 64 random cores=1
+{"size": 64, "kind": "random", "cores": 1, "residual": 1.0701232895994287e-06, "spectrum": 1.3566283081655014e-07, "u_orthogonality": 4.026023910491474e-06, "vh_orthogonality": 2.7283143298051556e-06, "right_triplet": 3.71610033131318e-07, "left_triplet": 2.303359709955929e-06, "kernel_ms": 189.744003, "sweeps": 9, "completed": 0}
+START 64 random cores=20
+{"size": 64, "kind": "random", "cores": 20, "residual": 1.0701232895994287e-06, "spectrum": 1.3566283081655014e-07, "u_orthogonality": 4.026023910491474e-06, "vh_orthogonality": 2.7283143298051556e-06, "right_triplet": 3.71610033131318e-07, "left_triplet": 2.303359709955929e-06, "kernel_ms": 6.24974012, "sweeps": 9, "completed": 0}
+START 64 condition10000 cores=1
+{"size": 64, "kind": "condition10000", "cores": 1, "residual": 8.362529218072859e-07, "spectrum": 6.666761216009102e-08, "u_orthogonality": 5.183426469003537e-06, "vh_orthogonality": 3.0539730748299435e-06, "right_triplet": 4.0266471619172923e-07, "left_triplet": 2.404435235824531e-06, "kernel_ms": 9.04563999, "sweeps": 13, "completed": 0}
+START 64 condition10000 cores=20
+{"size": 64, "kind": "condition10000", "cores": 20, "residual": 8.362529218072859e-07, "spectrum": 6.666761216009102e-08, "u_orthogonality": 5.183426469003537e-06, "vh_orthogonality": 3.0539730748299435e-06, "right_triplet": 4.0266471619172923e-07, "left_triplet": 2.404435235824531e-06, "kernel_ms": 8.34498024, "sweeps": 13, "completed": 0}
+START 128 random cores=1
+{"size": 128, "kind": "random", "cores": 1, "residual": 1.5355016150589984e-06, "spectrum": 3.030110700169647e-07, "u_orthogonality": 6.540330085708405e-06, "vh_orthogonality": 3.5514071914837743e-06, "right_triplet": 6.551547254809152e-07, "left_triplet": 3.3924639461230904e-06, "kernel_ms": 13.03932, "sweeps": 9, "completed": 0}
+START 128 random cores=20
+{"size": 128, "kind": "random", "cores": 20, "residual": 1.5355016150589984e-06, "spectrum": 3.030110700169647e-07, "u_orthogonality": 6.540330085708405e-06, "vh_orthogonality": 3.5514071914837743e-06, "right_triplet": 6.551547254809152e-07, "left_triplet": 3.3924639461230904e-06, "kernel_ms": 27.8152409, "sweeps": 9, "completed": 0}
+START 128 condition10000 cores=1
+{"size": 128, "kind": "condition10000", "cores": 1, "residual": 1.3906619840312725e-06, "spectrum": 2.414521619413333e-07, "u_orthogonality": 8.3639895428935e-06, "vh_orthogonality": 5.338116228853667e-06, "right_triplet": 8.847265892847879e-07, "left_triplet": 4.388838328621414e-06, "kernel_ms": 22.6849194, "sweeps": 17, "completed": 0}
+START 128 condition10000 cores=20
+{"size": 128, "kind": "condition10000", "cores": 20, "residual": 1.3906619840312725e-06, "spectrum": 2.414521619413333e-07, "u_orthogonality": 8.3639895428935e-06, "vh_orthogonality": 5.338116228853667e-06, "right_triplet": 8.847265892847879e-07, "left_triplet": 4.388838328621414e-06, "kernel_ms": 24.6869793, "sweeps": 17, "completed": 0}
+START 512 random cores=1
+{"size": 512, "kind": "random", "cores": 1, "residual": 3.343345728590074e-06, "spectrum": 1.0465138969894256e-06, "u_orthogonality": 1.4775246709633988e-05, "vh_orthogonality": 7.950653236098013e-06, "right_triplet": 1.6693090903698222e-06, "left_triplet": 7.436667539095803e-06, "kernel_ms": 196.584244, "sweeps": 12, "completed": 0}
+START 512 random cores=20
+{"size": 512, "kind": "random", "cores": 20, "residual": 3.343345728590074e-06, "spectrum": 1.0465138969894256e-06, "u_orthogonality": 1.4775246709633988e-05, "vh_orthogonality": 7.950653236098013e-06, "right_triplet": 1.6693090903698222e-06, "left_triplet": 7.436667539095803e-06, "kernel_ms": 60.0538597, "sweeps": 12, "completed": 0}
+START 512 condition10000 cores=1
+{"size": 512, "kind": "condition10000", "cores": 1, "residual": 2.808838464104841e-06, "spectrum": 4.7512466708419187e-07, "u_orthogonality": 1.8967327823195252e-05, "vh_orthogonality": 1.3019288654403938e-05, "right_triplet": 2.1414027749125006e-06, "left_triplet": 9.534126394411438e-06, "kernel_ms": 355.173431, "sweeps": 20, "completed": 0}
+START 512 condition10000 cores=20
+{"size": 512, "kind": "condition10000", "cores": 20, "residual": 2.808838464104841e-06, "spectrum": 4.7512466708419187e-07, "u_orthogonality": 1.8967327823195252e-05, "vh_orthogonality": 1.3019288654403938e-05, "right_triplet": 2.1414027749125006e-06, "left_triplet": 9.534126394411438e-06, "kernel_ms": 99.5181198, "sweeps": 20, "completed": 0}
+PASS 12 blocked numerical cases
