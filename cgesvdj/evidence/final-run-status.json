@@ -1,0 +1,50 @@
+{
+  "local_final_artifacts": [
+    "build.log",
+    "environment.txt",
+    "final-device.csv",
+    "final-device.log",
+    "large-final.csv",
+    "large-final.log",
+    "extended-final.csv",
+    "extended-final.log",
+    "cli-final.log",
+    "unit-final.log",
+    "final-summary.json"
+  ],
+  "msprof_cgesvdj_op_summary_rows": 1,
+  "unit_tests": 4,
+  "cli": "passed",
+  "npu_large_cases": 5,
+  "evidence_note": "All final numerical CSVs and test logs were recovered during a brief SSH reconnection. Profiler raw exports remain pending.",
+  "clean_build": "passed",
+  "observed_final_test_process_exit_code": 0,
+  "npu_extended_cases": 15,
+  "total_numerical_cases": 178,
+  "profiler_export_files": [
+    "profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/mindstudio_profiler_output/op_summary_20261224060002.csv",
+    "profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/mindstudio_profiler_output/api_statistic_20261224060002.csv",
+    "profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/mindstudio_profiler_output/op_statistic_20261224060002.csv",
+    "profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/mindstudio_profiler_output/task_time_20261224060002.csv"
+  ],
+  "date_utc": "2026-12-24",
+  "source_manifest": "../SOURCE_MANIFEST.json",
+  "evidence_complete": false,
+  "server_directory": "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj",
+  "npu_full_shards": [
+    46,
+    38,
+    37,
+    37
+  ],
+  "pending_downloads": [
+    "profile-final/exports/*.csv",
+    "profile-final/output/trace.csv",
+    "profile-final/output/metrics.json",
+    "profile-final/summary.json"
+  ],
+  "build_directory": "build-final",
+  "npu_raw_evidence_complete": true,
+  "local_unit_tests": 6,
+  "comparison_status": "Prepared and CPU-tested, NPU execution blocked by SSH timeouts"
+}

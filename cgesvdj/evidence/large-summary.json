@@ -1,0 +1,181 @@
+{
+  "sources": [
+    {
+      "file": "large-final.csv",
+      "cases": 5
+    }
+  ],
+  "all": {
+    "cases": 5,
+    "maxima": {
+      "residual": {
+        "value": 5.21724267184391e-06,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "spectrum": {
+        "value": 2.167478062896024e-07,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "u_orthogonality": {
+        "value": 1.7166805801560275e-05,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "vh_orthogonality": {
+        "value": 1.3513266748936176e-05,
+        "case": {
+          "m": "320",
+          "n": "1024",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "right_triplet": {
+        "value": 6.125550541708596e-06,
+        "case": {
+          "m": "320",
+          "n": "1024",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "left_triplet": {
+        "value": 8.339765301497827e-06,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "kernel_ms": {
+        "value": 102.463638,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "sweeps": {
+        "value": 12.0,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      }
+    }
+  },
+  "normal_range": {
+    "cases": 5,
+    "maxima": {
+      "residual": {
+        "value": 5.21724267184391e-06,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "spectrum": {
+        "value": 2.167478062896024e-07,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "u_orthogonality": {
+        "value": 1.7166805801560275e-05,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "vh_orthogonality": {
+        "value": 1.3513266748936176e-05,
+        "case": {
+          "m": "320",
+          "n": "1024",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "right_triplet": {
+        "value": 6.125550541708596e-06,
+        "case": {
+          "m": "320",
+          "n": "1024",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "left_triplet": {
+        "value": 8.339765301497827e-06,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "kernel_ms": {
+        "value": 102.463638,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "sweeps": {
+        "value": 12.0,
+        "case": {
+          "m": "512",
+          "n": "512",
+          "kind": "random",
+          "cores": "20",
+          "refresh": "True"
+        }
+      }
+    }
+  },
+  "subnormal": {
+    "cases": 0
+  }
+}

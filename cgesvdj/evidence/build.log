@@ -1,0 +1,172 @@
+[  2%] Creating directories for 'cgesvdj_kernel_precompile'
+[  4%] No download step for 'cgesvdj_kernel_precompile'
+[  6%] No update step for 'cgesvdj_kernel_precompile'
+[  9%] No patch step for 'cgesvdj_kernel_precompile'
+[ 11%] Performing configure step for 'cgesvdj_kernel_precompile'
+-- The C compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.7s)
+-- Generating done (0.0s)
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    DYNAMIC_MODE
+    INCLUDE_DIR
+
+
+-- Build files have been written to: /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_precompile-prefix/src/cgesvdj_kernel_precompile-build
+[ 13%] Performing build step for 'cgesvdj_kernel_precompile'
+[100%] Building CXX object CMakeFiles/precompile_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o
+[100%] Built target precompile_obj
+[100%] Built target check_src_template
+[ 15%] No install step for 'cgesvdj_kernel_precompile'
+[ 18%] Completed 'cgesvdj_kernel_precompile'
+[ 18%] Built target cgesvdj_kernel_precompile
+[ 20%] Creating directories for 'cgesvdj_kernel_preprocess'
+[ 22%] No download step for 'cgesvdj_kernel_preprocess'
+[ 25%] No update step for 'cgesvdj_kernel_preprocess'
+[ 27%] No patch step for 'cgesvdj_kernel_preprocess'
+[ 29%] Performing configure step for 'cgesvdj_kernel_preprocess'
+-- The C compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.6s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_preprocess-prefix/src/cgesvdj_kernel_preprocess-build
+[ 31%] Performing build step for 'cgesvdj_kernel_preprocess'
+[ 66%] Building CXX object CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o
+[ 66%] Building CXX object CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o
+[100%] Building CXX object CMakeFiles/preprocess_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o
+[100%] Built target preprocess_obj
+[100%] Built target aic_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_preprocess-prefix/src/cgesvdj_kernel_preprocess-build/CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o -o /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_preprocess-prefix/src/cgesvdj_kernel_preprocess-build/CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o[100%] Built target merge_aic_obj_text
+[100%] Built target aiv_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_preprocess-prefix/src/cgesvdj_kernel_preprocess-build/CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o -o /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_preprocess-prefix/src/cgesvdj_kernel_preprocess-build/CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o[100%] Built target merge_aiv_obj_text
+[100%] Built target _host_cpp
+[ 34%] No install step for 'cgesvdj_kernel_preprocess'
+[ 36%] Completed 'cgesvdj_kernel_preprocess'
+[ 36%] Built target cgesvdj_kernel_preprocess
+[ 38%] Creating directories for 'cgesvdj_kernel_aic_device'
+[ 40%] Creating directories for 'cgesvdj_kernel_aiv_device'
+[ 43%] Creating directories for 'cgesvdj_kernel_host'
+[ 45%] No download step for 'cgesvdj_kernel_aic_device'
+[ 47%] No download step for 'cgesvdj_kernel_aiv_device'
+[ 50%] No download step for 'cgesvdj_kernel_host'
+[ 52%] No update step for 'cgesvdj_kernel_aic_device'
+[ 54%] No update step for 'cgesvdj_kernel_aiv_device'
+[ 56%] No update step for 'cgesvdj_kernel_host'
+[ 59%] No patch step for 'cgesvdj_kernel_aiv_device'
+[ 61%] No patch step for 'cgesvdj_kernel_aic_device'
+[ 63%] No patch step for 'cgesvdj_kernel_host'
+[ 65%] Performing configure step for 'cgesvdj_kernel_aiv_device'
+[ 68%] Performing configure step for 'cgesvdj_kernel_aic_device'
+[ 70%] Performing configure step for 'cgesvdj_kernel_host'
+-- The C compiler identification is GNU 9.4.0
+-- The C compiler identification is GNU 9.4.0
+-- The C compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.7s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_aiv_device-prefix/src/cgesvdj_kernel_aiv_device-build
+[ 72%] Performing build step for 'cgesvdj_kernel_aiv_device'
+-- Detecting CXX compiler ABI info - done
+[100%] Building CXX object CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/auto_gen/cgesvdj_kernel/auto_gen_kernel.cpp.o
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Detecting CXX compiler ABI info - done
+-- Configuring done (0.8s)
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.8s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_aic_device-prefix/src/cgesvdj_kernel_aic_device-build
+-- Generating done (0.0s)
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    ASCEND_PYTHON_EXECUTABLE
+
+
+-- Build files have been written to: /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_host-prefix/src/cgesvdj_kernel_host-build
+[ 75%] Performing build step for 'cgesvdj_kernel_aic_device'
+[ 77%] Performing build step for 'cgesvdj_kernel_host'
+[100%] Building CXX object CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/auto_gen/cgesvdj_kernel/auto_gen_kernel.cpp.o
+[100%] Building CXX object CMakeFiles/host_bisheng_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o
+[100%] Built target host_bisheng_obj
+[ 79%] Performing install step for 'cgesvdj_kernel_host'
+[100%] Building CXX object CMakeFiles/host_bisheng_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o
+[100%] Built target host_bisheng_obj
+Install the project...
+-- Install configuration: "Release"
+-- Installing: /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_host_dir/./objects-Release/host_bisheng_obj/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o
+[ 81%] Completed 'cgesvdj_kernel_host'
+[ 81%] Built target cgesvdj_kernel_host
+[100%] Built target device_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_aic_device-prefix/src/cgesvdj_kernel_aic_device-build/CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/auto_gen/cgesvdj_kernel/auto_gen_kernel.cpp.o -static -o /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_aic_device_dir/device.o
+[100%] Built target merge_device_obj
+[ 84%] No install step for 'cgesvdj_kernel_aic_device'
+[ 86%] Completed 'cgesvdj_kernel_aic_device'
+[ 86%] Built target cgesvdj_kernel_aic_device
+[100%] Built target device_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_aiv_device-prefix/src/cgesvdj_kernel_aiv_device-build/CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/auto_gen/cgesvdj_kernel/auto_gen_kernel.cpp.o -static -o /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_aiv_device_dir/device.o
+[100%] Built target merge_device_obj
+[ 88%] No install step for 'cgesvdj_kernel_aiv_device'
+[ 90%] Completed 'cgesvdj_kernel_aiv_device'
+[ 90%] Built target cgesvdj_kernel_aiv_device
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -x -m aicorelinux   -Ttext=0 /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_aic_device_dir/device.o /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_aiv_device_dir/device.o -static -o /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_merge_obj_dir/device.o
+[ 90%] Built target cgesvdj_kernel_merge_obj
+[ 93%] Building CXX object CMakeFiles/cgesvdj_kernel_host_stub_obj.dir/auto_gen/cgesvdj_kernel/host_stub.cpp.o
+[ 93%] Built target cgesvdj_kernel_host_stub_obj
+[ 95%] Linking CXX static library lib/libcgesvdj_kernel.a
+/usr/local/Ascend/ascend-toolkit/latest/bin/ascendc_pack_kernel /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/CMakeFiles/cgesvdj_kernel_host_stub_obj.dir/auto_gen/cgesvdj_kernel/host_stub.cpp.o /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_merge_obj_dir/device.o 0 /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/CMakeFiles/cgesvdj_kernel_host_stub_obj.dir/auto_gen/cgesvdj_kernel/host_stub.cpp.o
+recompile: /usr/bin/ar qc lib/libcgesvdj_kernel.a CMakeFiles/cgesvdj_kernel_host_stub_obj.dir/auto_gen/cgesvdj_kernel/host_stub.cpp.o /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_kernel_host_dir/objects-Release/host_bisheng_obj/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/src/kernel.cpp.o  elf_tool.c.o ascendc_runtime.cpp.o
+recompile: /usr/bin/ranlib lib/libcgesvdj_kernel.a
+[ 95%] Built target cgesvdj_kernel
+[ 97%] Building CXX object CMakeFiles/cgesvdj_main.dir/src/main.cpp.o
+[100%] Linking CXX executable cgesvdj_main
+[100%] Built target cgesvdj_main

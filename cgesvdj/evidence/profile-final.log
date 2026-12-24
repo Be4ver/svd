@@ -1,0 +1,17 @@
+{
+  "application": [
+    "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_main",
+    "1",
+    "257",
+    "129",
+    "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/input",
+    "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/output"
+  ],
+  "csv_files": [
+    "raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/mindstudio_profiler_output/op_summary_20261224060002.csv",
+    "raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/mindstudio_profiler_output/api_statistic_20261224060002.csv",
+    "raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/mindstudio_profiler_output/op_statistic_20261224060002.csv",
+    "raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/mindstudio_profiler_output/task_time_20261224060002.csv"
+  ],
+  "cgesvdj_op_summary_rows": 1
+}

@@ -1,0 +1,459 @@
+#include "kernel_operator.h"
+#include "contract.hpp"
+#include "cube_product.hpp"
+
+using namespace AscendC;
+namespace cgesvdj {
+using Plan = const __gm__ Args*;
+constexpr int C = 1024;
+constexpr int64_t kTimerHz = 50000000;
+
+template<class T> __aicore__ inline GlobalTensor<T> Global(uint64_t address) {
+    GlobalTensor<T> x;
+    x.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(address));
+    return x;
+}
+template<class T> __aicore__ inline void Clean(GlobalTensor<T> x, int offset=0) {
+    DataSyncBarrier<MemDsbT::DDR>();
+    DataCacheCleanAndInvalid<T, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(x[offset]);
+    DataSyncBarrier<MemDsbT::DDR>();
+}
+__aicore__ inline int64_t Read(GlobalTensor<int64_t> x,int offset) {
+    Clean(x,offset);
+    return *reinterpret_cast<volatile __gm__ int64_t*>(x[offset].GetPhyAddr(0));
+}
+__aicore__ inline void Write(GlobalTensor<int64_t> x,int offset,int64_t value) {
+    x.SetValue(offset,value);
+    Clean(x,offset);
+}
+// All launched AIVs, including lanes with no assigned columns, arrive once.
+// This orders MTE3 writes of a round before the next matching's MTE2 reads.
+__aicore__ inline void VectorBarrier() {
+#ifdef __DAV_C220_VEC__
+    PipeBarrier<PIPE_ALL>();
+    CrossCoreSetFlag<0x0, PIPE_MTE3>(0);
+    CrossCoreWaitFlag(0);
+#endif
+}
+// Copied from paco-mixed-only/src/fused_common.hpp. Every resident AIC and
+// AIV joins this phase, including zero-work endpoints. Flags 0..3 reserved.
+__aicore__ inline void MixedBarrier() {
+    PipeBarrier<PIPE_ALL>();
+#ifdef __DAV_C220_VEC__
+    CrossCoreSetFlag<0x0, PIPE_MTE3>(0);
+    CrossCoreWaitFlag(0);
+    CrossCoreSetFlag<0x2, PIPE_MTE3>(2);
+    CrossCoreWaitFlag(3);
+#else
+    CrossCoreWaitFlag(2);
+    CrossCoreSetFlag<0x0, PIPE_FIX>(1);
+    CrossCoreWaitFlag(1);
+    CrossCoreSetFlag<0x2, PIPE_FIX>(3);
+#endif
+}
+
+#ifdef __DAV_C220_VEC__
+class VectorSolver {
+    Plan p;
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> work, candidate;
+    LocalTensor<float> z, cr, ci;
+    GlobalTensor<float> a,b,v,product,uout,vout,norms,sigma;
+    GlobalTensor<int32_t> order;
+    GlobalTensor<int64_t> lanes,status,trace;
+    int lane,workers;
+    int64_t compute=0,waiting=0,tasks=0,mte=0;
+
+    __aicore__ inline float Sum(LocalTensor<float> x,int n) {
+        ReduceSum(z[11*C],x,z[10*C],n);
+        PipeBarrier<PIPE_V>();
+        return z.GetValue(11*C);
+    }
+    __aicore__ inline void AddKahan(float x,float& sum,float& error) {
+        const float y=x-error, t=sum+y;
+        error=(t-sum)-y;
+        sum=t;
+    }
+    __aicore__ inline void Load(GlobalTensor<float> x,int first,int second,int stride,int offset,int n) {
+        const int64_t start=GetSystemCycle();
+        DataCopy(z,x[first*stride+offset],n);
+        DataCopy(z[C],x[p->kp*stride+first*stride+offset],n);
+        DataCopy(z[2*C],x[second*stride+offset],n);
+        DataCopy(z[3*C],x[p->kp*stride+second*stride+offset],n);
+        PipeBarrier<PIPE_ALL>();
+        mte+=GetSystemCycle()-start;
+    }
+    __aicore__ inline void Gram(int first,int second,float& alpha,float& beta,float& gr,float& gi) {
+        alpha=beta=gr=gi=0;
+        float ea=0,eb=0,er=0,ei=0;
+        for(int off=0;off<p->hp;off+=C) {
+            const int n=min(C,p->hp-off);
+            Load(b,first,second,p->hp,off,n);
+            Mul(z[4*C],z,z,n); Mul(z[5*C],z[C],z[C],n);
+            Add(z[4*C],z[4*C],z[5*C],n);
+            AddKahan(Sum(z[4*C],n),alpha,ea);
+            Mul(z[4*C],z[2*C],z[2*C],n); Mul(z[5*C],z[3*C],z[3*C],n);
+            Add(z[4*C],z[4*C],z[5*C],n);
+            AddKahan(Sum(z[4*C],n),beta,eb);
+            Mul(z[4*C],z,z[2*C],n); Mul(z[5*C],z[C],z[3*C],n);
+            Add(z[4*C],z[4*C],z[5*C],n);
+            AddKahan(Sum(z[4*C],n),gr,er);
+            Mul(z[4*C],z,z[3*C],n); Mul(z[5*C],z[C],z[2*C],n);
+            Sub(z[4*C],z[4*C],z[5*C],n);
+            AddKahan(Sum(z[4*C],n),gi,ei);
+        }
+    }
+    __aicore__ inline void Rotate(GlobalTensor<float> x,int first,int second,int stride,
+                                  float c,float sr,float si) {
+        for(int off=0;off<stride;off+=C) {
+            const int n=min(C,stride-off);
+            Load(x,first,second,stride,off,n);
+            // J = [[c,s],[-conj(s),c]], s = c*t*gamma/abs(gamma).
+            Muls(z[4*C],z,c,n);
+            Muls(z[8*C],z[2*C],sr,n); Sub(z[4*C],z[4*C],z[8*C],n);
+            Muls(z[8*C],z[3*C],si,n); Sub(z[4*C],z[4*C],z[8*C],n);
+            Muls(z[5*C],z[C],c,n);
+            Muls(z[8*C],z[3*C],sr,n); Sub(z[5*C],z[5*C],z[8*C],n);
+            Muls(z[8*C],z[2*C],si,n); Add(z[5*C],z[5*C],z[8*C],n);
+            Muls(z[6*C],z[2*C],c,n);
+            Muls(z[8*C],z,sr,n); Add(z[6*C],z[6*C],z[8*C],n);
+            Muls(z[8*C],z[C],si,n); Sub(z[6*C],z[6*C],z[8*C],n);
+            Muls(z[7*C],z[3*C],c,n);
+            Muls(z[8*C],z[C],sr,n); Add(z[7*C],z[7*C],z[8*C],n);
+            Muls(z[8*C],z,si,n); Add(z[7*C],z[7*C],z[8*C],n);
+            PipeBarrier<PIPE_ALL>();
+            const int64_t start=GetSystemCycle();
+            DataCopy(x[first*stride+off],z[4*C],n);
+            DataCopy(x[p->kp*stride+first*stride+off],z[5*C],n);
+            DataCopy(x[second*stride+off],z[6*C],n);
+            DataCopy(x[p->kp*stride+second*stride+off],z[7*C],n);
+            PipeBarrier<PIPE_ALL>();
+            mte+=GetSystemCycle()-start;
+        }
+    }
+    __aicore__ inline void NormalizeColumns() {
+        // Apply the same positive scaling to B and V to preserve B=A*V.
+        // This corrects FP32 norm drift without changing column directions.
+        const int64_t start=GetSystemCycle();
+        for(int col=lane;col<p->k;col+=workers) {
+            float norm=0,error=0;
+            for(int off=0;off<p->kp;off+=C) {
+                const int n=min(C,p->kp-off);
+                DataCopy(z,v[col*p->kp+off],n);
+                DataCopy(z[C],v[p->kp*p->kp+col*p->kp+off],n);
+                PipeBarrier<PIPE_ALL>();
+                Mul(z[4*C],z,z,n); Mul(z[5*C],z[C],z[C],n);
+                Add(z[4*C],z[4*C],z[5*C],n);
+                AddKahan(Sum(z[4*C],n),norm,error);
+            }
+            float factor=1.f/sqrt(norm);
+            factor*=1.5f-0.5f*norm*factor*factor;
+            for(int which=0;which<2;++which) {
+                auto x=which?v:b; const int stride=which?p->kp:p->hp;
+                for(int off=0;off<stride;off+=C) {
+                    const int n=min(C,stride-off);
+                    DataCopy(z,x[col*stride+off],n);
+                    DataCopy(z[C],x[p->kp*stride+col*stride+off],n);
+                    PipeBarrier<PIPE_ALL>();
+                    Muls(z,z,factor,n); Muls(z[C],z[C],factor,n);
+                    PipeBarrier<PIPE_ALL>();
+                    DataCopy(x[col*stride+off],z,n);
+                    DataCopy(x[p->kp*stride+col*stride+off],z[C],n);
+                    PipeBarrier<PIPE_ALL>();
+                }
+            }
+        }
+        // Normalization transfer/compute time has its own scope and is
+        // included in ComputeTicks, outside the pair-only MteTicks scope.
+        compute+=GetSystemCycle()-start;
+        WaitRound();
+    }
+    __aicore__ inline void WaitRound() {
+        const int64_t t=GetSystemCycle();
+        VectorBarrier();
+        waiting+=GetSystemCycle()-t;
+    }
+    __aicore__ inline void SetPhase(int phase) {
+        if(lane==0) Write(status,PhaseId,phase);
+    }
+public:
+    __aicore__ inline VectorSolver(Plan plan):p(plan) {
+        lane=GetBlockIdx(); workers=2*p->cores;
+        pipe.InitBuffer(work,12*C*sizeof(float));
+        pipe.InitBuffer(candidate,2*kMaxDimension*sizeof(float));
+        z=work.Get<float>(); cr=candidate.Get<float>(); ci=cr[kMaxDimension];
+        a=Global<float>(p->a); b=Global<float>(p->b); v=Global<float>(p->v);
+        product=Global<float>(p->product); uout=Global<float>(p->uout); vout=Global<float>(p->vout);
+        norms=Global<float>(p->norms); sigma=Global<float>(p->sigma); order=Global<int32_t>(p->order);
+        lanes=Global<int64_t>(p->lanes); status=Global<int64_t>(p->status); trace=Global<int64_t>(p->trace);
+    }
+    __aicore__ inline void InitializeMatrix() {
+        SetPhase(Initialize);
+        for(int j=lane;j<p->kp;j+=workers) {
+            for(int off=0;off<p->hp;off+=C) {
+                const int n=min(C,p->hp-off);
+                DataCopy(z,a[j*p->hp+off],n);
+                DataCopy(z[C],a[p->hp*p->kp+j*p->hp+off],n);
+                PipeBarrier<PIPE_ALL>();
+                DataCopy(b[j*p->hp+off],z,n);
+                DataCopy(b[p->hp*p->kp+j*p->hp+off],z[C],n);
+                PipeBarrier<PIPE_ALL>();
+            }
+            for(int off=0;off<p->kp;off+=C) {
+                const int n=min(C,p->kp-off);
+                Duplicate(z,0.f,n); Duplicate(z[C],0.f,n);
+                PipeBarrier<PIPE_V>();
+                if(j<p->k && j>=off && j<off+n) z.SetValue(j-off,1.f);
+                PipeBarrier<PIPE_ALL>();
+                DataCopy(v[j*p->kp+off],z,n);
+                DataCopy(v[p->kp*p->kp+j*p->kp+off],z[C],n);
+                PipeBarrier<PIPE_ALL>();
+            }
+        }
+        WaitRound();
+    }
+    __aicore__ inline void Diagonalize(int limit,int prior=0) {
+        SetPhase(Jacobi);
+        const int even=p->k+(p->k&1);
+        // The final iteration only checks convergence. maxSweeps is the
+        // maximum number of applying sweeps, with no off-by-one rotation.
+        for(int sweep=0;sweep<=limit;++sweep) {
+            int active=0;
+            for(int round=0;round<even-1;++round) {
+                const int64_t begin=GetSystemCycle();
+                for(int pair=lane;pair<even/2;pair+=workers) {
+                    const int first=pair==0?even-1:(round+pair)%(even-1);
+                    const int second=pair==0?round:(round+even-1-pair)%(even-1);
+                    if(first>=p->k || second>=p->k) continue;
+                    float alpha,beta,gr,gi;
+                    Gram(first,second,alpha,beta,gr,gi);
+                    ++tasks;
+                    if(alpha<=p->floorSquared || beta<=p->floorSquared) continue;
+                    const float rho=sqrt(gr*gr+gi*gi);
+                    if(rho<=p->tolerance*sqrt(alpha)*sqrt(beta)) continue;
+                    ++active;
+                    if(sweep==limit) continue;
+                    const float delta=beta-alpha;
+                    float t=2*rho/(abs(delta)+sqrt(delta*delta+4*rho*rho));
+                    if(delta<0) t=-t;
+                    float c=1.f/sqrt(1.f+t*t);
+                    c*=1.5f-0.5f*(1.f+t*t)*c*c;
+                    const float scale=c*t/rho;
+                    Rotate(b,first,second,p->hp,c,scale*gr,scale*gi);
+                    Rotate(v,first,second,p->kp,c,scale*gr,scale*gi);
+                }
+                compute+=GetSystemCycle()-begin;
+                WaitRound();
+            }
+            Write(lanes,lane*8,active);
+            WaitRound();
+            if(lane==0) {
+                int total=0;
+                for(int i=0;i<workers;++i) total+=Read(lanes,i*8);
+                status.SetValue(Sweeps,prior+sweep+(total && sweep<limit?1:0));
+                status.SetValue(Converged,total==0?1:0);
+                Clean(status);
+            }
+            WaitRound();
+            if(Read(status,Converged)) break;
+            if(sweep<limit) NormalizeColumns();
+        }
+        Write(trace,lane*8+ComputeTicks,compute);
+        Write(trace,lane*8+WaitTicks,waiting);
+        Write(trace,lane*8+Tasks,tasks);
+        Write(trace,lane*8+MteTicks,mte);
+        Write(trace,lane*8+ArithmeticTicks,max(int64_t(0),compute-mte));
+    }
+    __aicore__ inline void MergeRefresh() {
+        const int size=p->hp*p->kp;
+        for(int off=lane*C;off<size;off+=workers*C) {
+            const int n=min(C,size-off);
+            for(int q=0;q<4;++q) DataCopy(z[q*C],product[q*size+off],n);
+            PipeBarrier<PIPE_ALL>();
+            Sub(z[4*C],z,z[C],n);
+            Add(z[5*C],z[2*C],z[3*C],n);
+            PipeBarrier<PIPE_ALL>();
+            DataCopy(b[off],z[4*C],n); DataCopy(b[size+off],z[5*C],n);
+            PipeBarrier<PIPE_ALL>();
+        }
+        WaitRound();
+    }
+    __aicore__ inline void NormsAndSort() {
+        SetPhase(Output);
+        for(int j=lane;j<p->k;j+=workers) {
+            float alpha,beta,gr,gi;
+            Gram(j,j,alpha,beta,gr,gi);
+            norms.SetValue(j*16,sqrt(max(0.f,alpha)));
+            Clean(norms,j*16);
+        }
+        WaitRound();
+        if(lane==0) {
+            auto ix=ci.ReinterpretCast<int32_t>();
+            for(int j=0;j<p->k;++j) {
+                Clean(norms,j*16);
+                cr.SetValue(j,norms.GetValue(j*16)); ix.SetValue(j,j);
+            }
+            for(int j=1;j<p->k;++j) {
+                const float s=cr.GetValue(j); const int index=ix.GetValue(j);
+                int q=j;
+                while(q>0 && cr.GetValue(q-1)<s) {
+                    cr.SetValue(q,cr.GetValue(q-1)); ix.SetValue(q,ix.GetValue(q-1)); --q;
+                }
+                cr.SetValue(q,s); ix.SetValue(q,index);
+            }
+            for(int j=0;j<p->k;++j) { sigma.SetValue(j,cr.GetValue(j)); order.SetValue(j,ix.GetValue(j)); }
+            for(int j=0;j<p->kp;j+=16) { Clean(sigma,j); Clean(order,j); }
+        }
+        WaitRound();
+        for(int j=lane;j<p->k;j+=workers) {
+            Clean(order,j); Clean(sigma,j);
+            const int from=order.GetValue(j); const float s=sigma.GetValue(j);
+            for(int off=0;off<p->hp;off+=C) {
+                const int n=min(C,p->hp-off);
+                DataCopy(z,b[from*p->hp+off],n);
+                DataCopy(z[C],b[p->hp*p->kp+from*p->hp+off],n);
+                PipeBarrier<PIPE_ALL>();
+                Muls(z,z,s>0?1.f/s:0.f,n); Muls(z[C],z[C],s>0?1.f/s:0.f,n);
+                PipeBarrier<PIPE_ALL>();
+                DataCopy(uout[j*p->hp+off],z,n);
+                DataCopy(uout[p->hp*p->kp+j*p->hp+off],z[C],n);
+                PipeBarrier<PIPE_ALL>();
+            }
+            for(int off=0;off<p->kp;off+=C) {
+                const int n=min(C,p->kp-off);
+                DataCopy(z,v[from*p->kp+off],n);
+                DataCopy(z[C],v[p->kp*p->kp+from*p->kp+off],n);
+                PipeBarrier<PIPE_ALL>();
+                DataCopy(vout[j*p->kp+off],z,n);
+                DataCopy(vout[p->kp*p->kp+j*p->kp+off],z[C],n);
+                PipeBarrier<PIPE_ALL>();
+            }
+        }
+        WaitRound();
+    }
+    __aicore__ inline float CandidateNorm() {
+        float s=0;
+        for(int off=0;off<p->hp;off+=C) {
+            const int n=min(C,p->hp-off);
+            Mul(z[4*C],cr[off],cr[off],n); Mul(z[5*C],ci[off],ci[off],n);
+            Add(z[4*C],z[4*C],z[5*C],n); s+=Sum(z[4*C],n);
+        }
+        return sqrt(max(0.f,s));
+    }
+    __aicore__ inline void Orthogonalize(int col) {
+        for(int pass=0;pass<2;++pass) for(int prev=0;prev<col;++prev) {
+            float gr=0,gi=0;
+            for(int off=0;off<p->hp;off+=C) {
+                const int n=min(C,p->hp-off);
+                DataCopy(z,uout[prev*p->hp+off],n);
+                DataCopy(z[C],uout[p->hp*p->kp+prev*p->hp+off],n);
+                PipeBarrier<PIPE_ALL>();
+                Mul(z[4*C],z,cr[off],n); Mul(z[5*C],z[C],ci[off],n);
+                Add(z[4*C],z[4*C],z[5*C],n); gr+=Sum(z[4*C],n);
+                Mul(z[4*C],z,ci[off],n); Mul(z[5*C],z[C],cr[off],n);
+                Sub(z[4*C],z[4*C],z[5*C],n); gi+=Sum(z[4*C],n);
+            }
+            for(int off=0;off<p->hp;off+=C) {
+                const int n=min(C,p->hp-off);
+                DataCopy(z,uout[prev*p->hp+off],n);
+                DataCopy(z[C],uout[p->hp*p->kp+prev*p->hp+off],n);
+                PipeBarrier<PIPE_ALL>();
+                Muls(z[4*C],z,gr,n); Muls(z[5*C],z[C],gi,n);
+                Sub(z[4*C],z[4*C],z[5*C],n); Sub(cr[off],cr[off],z[4*C],n);
+                Muls(z[4*C],z,gi,n); Muls(z[5*C],z[C],gr,n);
+                Add(z[4*C],z[4*C],z[5*C],n); Sub(ci[off],ci[off],z[4*C],n);
+            }
+        }
+    }
+    __aicore__ inline void CompleteWeak() {
+        const int64_t start=GetSystemCycle();
+        const int hp=p->hp;
+        if(lane==0) {
+            Clean(sigma); const float largest=sigma.GetValue(0);
+            int weak=0;
+            for(int j=0;j<p->k;++j) {
+                Clean(sigma,j);
+                if(sigma.GetValue(j)>largest*p->weakRelative) continue;
+                ++weak;
+                // Deterministic complement. Zero matrices use the direct
+                // identity shortcut and keep every singular value at zero.
+                float norm=0;
+                // For an orthonormal prefix of j<h columns, some coordinate
+                // has complement norm >=sqrt((h-j)/h)>=1/sqrt(h).
+                const float minimum=0.5f/sqrt(float(p->h));
+                for(int attempt=0;attempt<p->h;++attempt) {
+                    Duplicate(cr,0.f,hp); Duplicate(ci,0.f,hp);
+                    PipeBarrier<PIPE_V>();
+                    cr.SetValue((j+attempt)%p->h,1.f);
+                    PipeBarrier<PIPE_ALL>();
+                    if(largest>0) Orthogonalize(j);
+                    norm=CandidateNorm();
+                    if(norm>minimum) break;
+                }
+                if(norm<=minimum) { Write(status,Error,1); break; }
+                Muls(cr,cr,1.f/norm,hp); Muls(ci,ci,1.f/norm,hp);
+                PipeBarrier<PIPE_ALL>();
+                DataCopy(uout[j*p->hp],cr,p->hp);
+                DataCopy(uout[p->hp*p->kp+j*p->hp],ci,p->hp);
+                PipeBarrier<PIPE_ALL>();
+            }
+            Write(status,WeakColumns,weak);
+            SetPhase(Complete);
+        }
+        WaitRound();
+        Write(trace,lane*8+FinalizeTicks,GetSystemCycle()-start);
+    }
+};
+#endif
+
+// No row/column permutations occur while Cube consumes V and the immutable A.
+// Each real product has a fresh TPipe and completes its Fixpipe events.
+__aicore__ inline void RefreshProduct(Plan p,int part) {
+#ifdef __DAV_C220_CUBE__
+    const int64_t start=GetSystemCycle();
+    TPipe pipe;
+    RowProduct<float,64> product;
+    const int h=p->hp,k=p->kp;
+    const int vp=(part==1 || part==3)?1:0;
+    const int ap=(part==1 || part==2)?1:0;
+    product.Run(pipe,reinterpret_cast<GM_ADDR>(p->v+int64_t(vp)*k*k*4),
+                reinterpret_cast<GM_ADDR>(p->acube+int64_t(ap)*h*k*4),
+                reinterpret_cast<GM_ADDR>(p->product+int64_t(part)*h*k*4),
+                h,64,0,k,k);
+    auto trace=Global<int64_t>(p->trace);
+    const int off=(2*p->cores+GetBlockIdx())*8;
+    const int64_t prior=part?Read(trace,off+RefreshTicks):0;
+    Write(trace,off+RefreshTicks,prior+GetSystemCycle()-start);
+#endif
+}
+} // namespace cgesvdj
+
+extern "C" __global__ __aicore__ void cgesvdj_kernel(GM_ADDR descriptor) {
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
+    using namespace cgesvdj;
+    Plan p=reinterpret_cast<Plan>(descriptor);
+    if(p->abi!=kAbi) return;
+#ifdef __DAV_C220_VEC__
+    VectorSolver solver(p);
+    solver.InitializeMatrix();
+    solver.Diagonalize(p->refresh?min(2,int(p->maxSweeps)):int(p->maxSweeps));
+#endif
+    MixedBarrier(); // JACOBI_DONE publishes B and V to all engines.
+    if(p->refresh) {
+#ifdef __DAV_C220_VEC__
+        if(GetBlockIdx()==0) Write(Global<int64_t>(p->status),PhaseId,CubeRefresh);
+#endif
+        for(int part=0;part<4;++part) RefreshProduct(p,part);
+        MixedBarrier(); // REFRESH_DONE publishes four Fixpipe planes to AIV.
+#ifdef __DAV_C220_VEC__
+        solver.MergeRefresh();
+        const int prior=Read(Global<int64_t>(p->status),Sweeps);
+        solver.Diagonalize(p->maxSweeps-prior,prior);
+#endif
+    }
+#ifdef __DAV_C220_VEC__
+    solver.NormsAndSort();
+    solver.CompleteWeak();
+#endif
+    MixedBarrier(); // OUTPUT_DONE releases all buffers to the host.
+}

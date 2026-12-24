@@ -1,0 +1,263 @@
+{
+  "sources": [
+    {
+      "file": "device.csv",
+      "cases": 158
+    }
+  ],
+  "all": {
+    "cases": 158,
+    "maxima": {
+      "residual": {
+        "value": 0.0002592221428098801,
+        "case": {
+          "m": "7",
+          "n": "1",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "spectrum": {
+        "value": 0.0002591803497985353,
+        "case": {
+          "m": "7",
+          "n": "1",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "u_orthogonality": {
+        "value": 1.2359197442013043e-05,
+        "case": {
+          "m": "257",
+          "n": "129",
+          "kind": "condition10000",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "vh_orthogonality": {
+        "value": 5.615142878539605e-06,
+        "case": {
+          "m": "65",
+          "n": "129",
+          "kind": "condition10000",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "right_triplet": {
+        "value": 0.0002592221428098801,
+        "case": {
+          "m": "7",
+          "n": "1",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "left_triplet": {
+        "value": 0.0002591385682015754,
+        "case": {
+          "m": "7",
+          "n": "1",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "kernel_ms": {
+        "value": 20.0317802,
+        "case": {
+          "m": "257",
+          "n": "129",
+          "kind": "rank",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "sweeps": {
+        "value": 17.0,
+        "case": {
+          "m": "257",
+          "n": "129",
+          "kind": "condition10000",
+          "cores": "20",
+          "refresh": "True"
+        }
+      }
+    }
+  },
+  "normal_range": {
+    "cases": 143,
+    "maxima": {
+      "residual": {
+        "value": 2.0979066464426366e-06,
+        "case": {
+          "m": "257",
+          "n": "129",
+          "kind": "duplicate",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "spectrum": {
+        "value": 2.1136609232426616e-07,
+        "case": {
+          "m": "81",
+          "n": "79",
+          "kind": "rank",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "u_orthogonality": {
+        "value": 1.2359197442013043e-05,
+        "case": {
+          "m": "257",
+          "n": "129",
+          "kind": "condition10000",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "vh_orthogonality": {
+        "value": 5.615142878539605e-06,
+        "case": {
+          "m": "65",
+          "n": "129",
+          "kind": "condition10000",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "right_triplet": {
+        "value": 3.101682510511613e-06,
+        "case": {
+          "m": "65",
+          "n": "129",
+          "kind": "condition10000",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "left_triplet": {
+        "value": 4.376079623708578e-06,
+        "case": {
+          "m": "256",
+          "n": "128",
+          "kind": "condition10000",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "kernel_ms": {
+        "value": 20.0317802,
+        "case": {
+          "m": "257",
+          "n": "129",
+          "kind": "rank",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "sweeps": {
+        "value": 17.0,
+        "case": {
+          "m": "257",
+          "n": "129",
+          "kind": "condition10000",
+          "cores": "20",
+          "refresh": "True"
+        }
+      }
+    }
+  },
+  "subnormal": {
+    "cases": 15,
+    "maxima": {
+      "residual": {
+        "value": 0.0002592221428098801,
+        "case": {
+          "m": "7",
+          "n": "1",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "spectrum": {
+        "value": 0.0002591803497985353,
+        "case": {
+          "m": "7",
+          "n": "1",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "u_orthogonality": {
+        "value": 7.1672313315091405e-06,
+        "case": {
+          "m": "256",
+          "n": "128",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "vh_orthogonality": {
+        "value": 4.3418191495930234e-06,
+        "case": {
+          "m": "65",
+          "n": "129",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "right_triplet": {
+        "value": 0.0002592221428098801,
+        "case": {
+          "m": "7",
+          "n": "1",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "left_triplet": {
+        "value": 0.0002591385682015754,
+        "case": {
+          "m": "7",
+          "n": "1",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "kernel_ms": {
+        "value": 6.86744022,
+        "case": {
+          "m": "257",
+          "n": "129",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      },
+      "sweeps": {
+        "value": 9.0,
+        "case": {
+          "m": "81",
+          "n": "79",
+          "kind": "subnormal",
+          "cores": "20",
+          "refresh": "True"
+        }
+      }
+    }
+  }
+}

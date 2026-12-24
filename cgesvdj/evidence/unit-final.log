@@ -1,0 +1,9 @@
+test_complex_phase_sign_and_equal_norms (test_reference.Contracts) ... ok
+test_dense_one_dimensional_complement (test_reference.Contracts) ... ok
+test_every_pair_once_and_disjoint_rounds (test_reference.Contracts) ... ok
+test_tall_wide_odd_and_singleton (test_reference.Contracts) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.854s
+
+OK
