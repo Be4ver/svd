@@ -10,13 +10,17 @@
     "extended-final.log",
     "cli-final.log",
     "unit-final.log",
-    "final-summary.json"
+    "final-summary.json",
+    "profile-final/summary.json",
+    "profile-final/trace.csv",
+    "profile-final/metrics.json",
+    "profile-final/exports/*.csv"
   ],
   "msprof_cgesvdj_op_summary_rows": 1,
   "unit_tests": 4,
   "cli": "passed",
   "npu_large_cases": 5,
-  "evidence_note": "All final numerical CSVs and test logs were recovered during a brief SSH reconnection. Profiler raw exports remain pending.",
+  "evidence_note": "Final numerical CSVs, test logs and profiler raw exports were recovered after SSH reconnected.",
   "clean_build": "passed",
   "observed_final_test_process_exit_code": 0,
   "npu_extended_cases": 15,
@@ -29,7 +33,7 @@
   ],
   "date_utc": "2026-12-24",
   "source_manifest": "../SOURCE_MANIFEST.json",
-  "evidence_complete": false,
+  "evidence_complete": true,
   "server_directory": "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj",
   "npu_full_shards": [
     46,
@@ -37,14 +41,10 @@
     37,
     37
   ],
-  "pending_downloads": [
-    "profile-final/exports/*.csv",
-    "profile-final/output/trace.csv",
-    "profile-final/output/metrics.json",
-    "profile-final/summary.json"
-  ],
+  "pending_downloads": [],
   "build_directory": "build-final",
   "npu_raw_evidence_complete": true,
   "local_unit_tests": 6,
-  "comparison_status": "Prepared and CPU-tested, NPU execution blocked by SSH timeouts"
+  "comparison_status": "Native complex/real comparison prepared, baseline compiling on server",
+  "msprof_runtime_kernel_launches": 1
 }

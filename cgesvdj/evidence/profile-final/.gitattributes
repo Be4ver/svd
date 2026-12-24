@@ -1,0 +1,3 @@
+# Preserve profiler-generated tabs and spaces in raw evidence.
+*.csv -whitespace
+msprof.log -whitespace

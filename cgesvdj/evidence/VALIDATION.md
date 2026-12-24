@@ -16,7 +16,7 @@
 | NPU large | 5 个数值用例通过 | 1024×320、320×1024、512×512、8192×3、3×8192 |
 | NPU extended | 15 个数值用例通过 | 条件数 1e6/1e8、额外种子、秩亏、8191 尾块、Fourier 弱方向 |
 | CLI | 通过 | 4 个向量输出组合、覆盖后清除关闭文件、未收敛返回码、非法参数、尺寸/文件错误、NaN/Inf、谱溢出 |
-| msprof | 通过 | 导出一个 cgesvdj op_summary 记录，MIX 任务 |
+| msprof | 通过 | 一个 cgesvdj MIX 任务，KernelLaunchWithHandle 计数为 1 |
 | 本地静态检查 | 通过 | Ruff、Python 编译、源文件哈希 |
 
 最终版本共通过 178 个数值用例。完整数值结果见 [full 集](final-device.csv)、[large 集](large-final.csv)、[extended 集](extended-final.csv)与[汇总](final-summary.json)。核数测试覆盖 1、2、7、20 个 AIC，各对应 2、4、14、40 个 AIV，分别开启与关闭 Cube 刷新，且每组合完整求解 4 次。扩展集每用例完整求解 3 次。
@@ -56,7 +56,7 @@ full 最终回归使用 4 个独立进程分片执行，结果分别为 46、38�
 
 功能与 profiler 检查均已在服务器返回成功。下载期间服务器 SSH 端口 20016 与 Ping 间歇失去响应。恢复连接时已补齐全部数值 CSV、分片退出码与 full、extended、large、CLI、CPU 原始日志。
 
-尚缺 profiler 导出 CSV 与 trace/metrics 原始文件，成功运行时的导出列表保存在 [profile-final.log](profile-final.log)。当前证据下载状态记录于 [final-run-status.json](final-run-status.json)。
+profiler 导出 CSV、[端点 trace](profile-final/trace.csv)、[metrics](profile-final/metrics.json)与[摘要](profile-final/summary.json)也已补齐。API 统计确认 KernelLaunchWithHandle 计数为 1，op_summary 对应一个 MIX_AIC 任务，Block Dim 为 20，Mix Block Dim 为 40。当前证据下载状态记录于 [final-run-status.json](final-run-status.json)。
 
 服务器工程保留在 `/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj`。最终产物位于 `build-final`，分片为 `device-final-0` 至 `device-final-3`，扩展集为 `extended-final`，profiler 位于 `profile-final`。
 
@@ -64,7 +64,7 @@ full 最终回归使用 4 个独立进程分片执行，结果分别为 46、38�
 
 ## 与实数基线对比
 
-用户追加要求对比 64、4096、8192 阶等方阵及不同条件数。独立对比工具及两项 CPU 检查已完成。尚未在 NPU 上执行，当前没有该组性能数据，详见[对比方案与状态](../docs/COMPARISON.md)。
+用户追加要求对比 64、4096、8192 阶等方阵及不同条件数。独立对比工具及两项 CPU 检查已完成，按澄清使用原生复数与原生实数输入，详见[对比方案与状态](../docs/COMPARISON.md)。
 
 ## 范围限制
 

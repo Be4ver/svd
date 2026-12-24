@@ -1,4 +1,4 @@
-"""Compare complex and real solvers on identical real dense inputs.
+"""Compare native complex and real solvers at matched shapes and spectra.
 
 Large cases use the prescribed spectrum as a construction reference and
 independent Gaussian probes. They do not run a cubic CPU reference SVD.
@@ -25,16 +25,24 @@ def digest(path):
     return result.hexdigest()
 
 
-def bases(size, seed):
+def bases(size, seed, complex_input=False):
     rng = np.random.default_rng(seed)
-    return tuple(np.linalg.qr(rng.standard_normal((size, size)))[0] for _ in range(2))
+    result = []
+    for _ in range(2):
+        x = rng.standard_normal((size, size))
+        if complex_input:
+            x = x + 1j * rng.standard_normal((size, size))
+        result.append(np.linalg.qr(x)[0])
+    return tuple(result)
 
 
 def controlled_matrix(left, right, condition):
     spectrum = np.geomspace(1.0, 1.0 / condition, left.shape[1])
-    exact = (left * spectrum) @ right.T
-    rounded = exact.astype(np.float32)
-    rounding = float(np.linalg.norm(rounded.astype(np.float64) - exact) / np.linalg.norm(spectrum))
+    exact = (left * spectrum) @ right.conj().T
+    complex_input = np.iscomplexobj(exact)
+    rounded = exact.astype(np.complex64 if complex_input else np.float32)
+    promoted = rounded.astype(np.complex128 if complex_input else np.float64)
+    rounding = float(np.linalg.norm(promoted - exact) / np.linalg.norm(spectrum))
     return rounded, spectrum, rounding
 
 
@@ -48,12 +56,12 @@ def accuracy(a, spectrum, u, s, vh, probes=16):
     def relative(error, target):
         return float(norm(error) / max(norm(target), tiny))
 
-    ax, ahy = a @ x, a.T @ y
+    ax, ahy = a @ x, a.conj().T @ y
     vx = vh @ x
     uy = u.conj().T @ y
     av = a @ (vh.conj().T @ x)
     us = u @ (s[:, None] * x)
-    ahu = a.T @ (u @ y)
+    ahu = a.conj().T @ (u @ y)
     vs = vh.conj().T @ (s[:, None] * y)
     return {
         "finite": bool(all(np.isfinite(z).all() for z in (u, s, vh))),
@@ -141,6 +149,7 @@ def summarize(root, rows):
         complex_ms = line["cgesvdj_kernel_ms_median"]
         real_ms = line["paco-mixed-only_kernel_ms_median"]
         line["complex_over_real_time"] = complex_ms / real_ms if complex_ms and real_ms else None
+        line["real_over_complex_time"] = real_ms / complex_ms if complex_ms and real_ms else None
         summaries.append(line)
     (root / "summary.json").write_text(json.dumps(summaries, indent=2))
     if summaries:
@@ -167,7 +176,8 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("comparison"))
     parser.add_argument("--work-dir", type=Path)
     args = parser.parse_args()
-    if min(args.sizes) < 1 or max(args.sizes) > 8192 or min(args.conditions) < 1:
+    if (min(args.sizes) < 1 or max(args.sizes) > 8192 or min(args.conditions) < 1
+            or not np.isfinite(args.conditions).all()):
         parser.error("sizes must be 1..8192 and conditions at least 1")
     if min(args.small_samples, args.large_samples, args.probes, args.timeout) < 1:
         parser.error("sample counts, probes and timeout must be positive")
@@ -183,7 +193,7 @@ def main():
     manifest.update(complex_binary_sha256=digest(args.complex_binary),
                     real_binary_sha256=digest(args.real_binary), numpy=np.__version__,
                     timing="ACL stream event, --repeat 1, includes device completion, excludes host IO",
-                    input="Identical float32 real entries, complex64 imaginary entries are zero")
+                    input="Native float32 real and complex64 complex matrices, matched shape and prescribed spectrum")
     (root / "configuration.json").write_text(json.dumps(manifest, indent=2))
     rows = []
     with tempfile.TemporaryDirectory(prefix="cgesvdj-comparison-", dir=args.work_dir) as folder:
@@ -193,24 +203,34 @@ def main():
         complex_in.mkdir()
         for size in args.sizes:
             print(f"GENERATE orthogonal bases size={size}", flush=True)
-            left, right = bases(size, args.seed + size)
+            real_bases = bases(size, args.seed + size)
+            complex_bases = bases(size, args.seed + size + 1, complex_input=True)
             for condition in args.conditions:
                 case = f"{size}x{size}-cond{condition:g}"
                 record = root / case
                 record.mkdir()
-                a, intended, rounding = controlled_matrix(left, right, condition)
-                spectrum = np.linalg.svd(a.astype(np.float64), compute_uv=False) if size <= 512 else intended
-                a.tofile(real_in / "A_batch.bin")
-                a.astype(np.complex64).tofile(complex_in / "A_batch.bin")
+                real_a, intended, real_rounding = controlled_matrix(*real_bases, condition)
+                complex_a, _, complex_rounding = controlled_matrix(*complex_bases, condition)
+                matrices = {"paco-mixed-only": real_a, "cgesvdj": complex_a}
+                spectra = {solver: np.linalg.svd(a.astype(np.complex128 if np.iscomplexobj(a)
+                           else np.float64), compute_uv=False) if size <= 512 else intended
+                           for solver, a in matrices.items()}
+                real_a.tofile(real_in / "A_batch.bin")
+                complex_a.tofile(complex_in / "A_batch.bin")
                 (record / "input.json").write_text(json.dumps({
                     "shape": [size, size], "target_condition": condition, "seed": args.seed + size,
                     "spectrum_reference": "NumPy float64 SVD of rounded input" if size <= 512
                     else "prescribed spectrum before float32 rounding",
-                    "input_rounding_relative": rounding,
+                    "real_input_rounding_relative": real_rounding,
+                    "complex_input_rounding_relative": complex_rounding,
+                    "complex_imaginary_frobenius_fraction": float(
+                        np.linalg.norm(complex_a.imag) / np.linalg.norm(complex_a)),
                     "real_input_sha256": digest(real_in / "A_batch.bin"),
                     "complex_input_sha256": digest(complex_in / "A_batch.bin"),
                 }, indent=2))
-                np.savetxt(record / "reference-spectrum.csv", spectrum, header="sigma", comments="")
+                for solver, spectrum in spectra.items():
+                    np.savetxt(record / f"{solver}-reference-spectrum.csv", spectrum,
+                               header="sigma", comments="")
                 samples = args.small_samples if size <= 512 else args.large_samples
                 warmups = args.small_warmups if size <= 512 else args.large_warmups
                 for sample in range(-warmups, samples):
@@ -219,14 +239,15 @@ def main():
                         solvers.reverse()
                     for solver in solvers:
                         inp = complex_in if solver == "cgesvdj" else real_in
-                        result = measure(args, solver, case, sample, inp, scratch, record, a, spectrum)
+                        result = measure(args, solver, case, sample, inp, scratch, record,
+                                         matrices[solver], spectra[solver])
                         rows.append(result)
                         with (root / "records.jsonl").open("a") as handle:
                             handle.write(json.dumps(result) + "\n")
                         summarize(root, rows)
-                del a, spectrum
+                del matrices, spectra, real_a, complex_a, spectrum
                 gc.collect()
-            del left, right
+            del real_bases, complex_bases
             gc.collect()
     measured = [r for r in rows if r["sample"] >= 0]
     if not all(r["converged"] and r["accuracy_pass"] for r in measured):

@@ -1,0 +1,30 @@
+[INFO] Start profiling...
+cgesvdj 257x129 sweeps=9 converged=1 kernel_ms=7.45708
+[INFO] Start export data in PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC.
+Thu 24 Dec 2026 06:00:00 [INFO] [MSVP] [483584] msprof_common.py: Start analyzing data in "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/host" ...
+Thu 24 Dec 2026 06:00:00 [INFO] [MSVP] [483584] msprof_common.py: It may take few minutes, please be patient ...
+Thu 24 Dec 2026 06:00:00 [INFO] [MSVP] [483584] msprof_common.py: Analysis data in "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/host" finished.
+Thu 24 Dec 2026 06:00:00 [INFO] [MSVP] [483584] msprof_common.py: Start analyzing data in "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/device_1" ...
+Thu 24 Dec 2026 06:00:00 [INFO] [MSVP] [483584] msprof_common.py: It may take few minutes, please be patient ...
+Thu 24 Dec 2026 06:00:00 [INFO] [MSVP] [483584] msprof_common.py: Analysis data in "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/device_1" finished.
+Thu 24 Dec 2026 06:00:00 [INFO] [MSVP] [483584] msprof_export.py: All collected data will be exported, path is: /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/device_1.
+Thu 24 Dec 2026 06:00:00 [INFO] [MSVP] [483584] msprof_export.py: There is no timeline data to export for "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/host"
+Thu 24 Dec 2026 06:00:02 [INFO] [MSVP] [483740] msprof_export.py: The data in "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/host" has been analyzed. Parsing phase will be skipped.
+Thu 24 Dec 2026 06:00:02 [INFO] [MSVP] [483740] msprof_export.py: The data in "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/device_1" has been analyzed. Parsing phase will be skipped.
+Thu 24 Dec 2026 06:00:02 [INFO] [MSVP] [483740] msprof_export.py: All collected data will be exported, path is: /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/device_1.
+Thu 24 Dec 2026 06:00:02 [INFO] [MSVP] [483740] msprof_export.py: There is no summary data to export for "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/host"
+Thu 24 Dec 2026 06:00:02 [INFO] [MSVP] [483740] msprof_export.py: All collected data will be exported, path is: /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/device_1.
+Thu 24 Dec 2026 06:00:02 [INFO] [MSVP] [483740] msprof_export.py: There is no summary data to export for "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/device_1"
+Thu 24 Dec 2026 06:00:02 [INFO] [MSVP] [483740] msprof_common.py: Start exporting summary output_file.
+Thu 24 Dec 2026 06:00:02 [INFO] [MSVP] [483740] msprof_common.py: End exporting summary output_file.The file is stored in the /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC/mindstudio_profiler_output path.
+[INFO] Export all data in PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC done.
+[INFO] Start query data in PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC.
+Job Info	Device ID	Dir Name	Collection Time           	Model ID	Iteration Number	Top Time Iteration	Rank ID	
+
+NA      	         	host    	2026-12-24 05:59:56.763172	N/A     	N/A             	N/A               	-1     	
+
+NA      	1        	device_1	2026-12-24 05:59:57.095359	N/A     	N/A             	N/A               	-1     	
+
+[INFO] Query all data in PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC done.
+[INFO] Profiling finished.
+[INFO] Process profiling data complete. Data is saved in /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/profile-final/raw/PROF_000001_20261224055956740_OBOLRCMDMBPDNRJC
