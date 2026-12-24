@@ -1,0 +1,30 @@
+Thu Dec 24 06:30:10 UTC 2026
++------------------------------------------------------------------------------------------------+
+| npu-smi 25.5.1                   Version: 25.5.1                                               |
++---------------------------+---------------+----------------------------------------------------+
+| NPU   Name                | Health        | Power(W)    Temp(C)           Hugepages-Usage(page)|
+| Chip                      | Bus-Id        | AICore(%)   Memory-Usage(MB)  HBM-Usage(MB)        |
++===========================+===============+====================================================+
+| 6     910B3               | OK            | 96.2        37                0    / 0             |
+| 0                         | 0000:41:00.0  | 0           0    / 0          60897/ 65536         |
++===========================+===============+====================================================+
+| 7     910B3               | OK            | 203.3       57                0    / 0             |
+| 0                         | 0000:42:00.0  | 100         0    / 0          59687/ 65536         |
++===========================+===============+====================================================+
++---------------------------+---------------+----------------------------------------------------+
+| NPU     Chip              | Process id    | Process name             | Process memory(MB)      |
++===========================+===============+====================================================+
+| 6       0                 | 3301330       | python3                  | 799                     |
+| 6       0                 | 3276176       | python3                  | 418                     |
+| 6       0                 | 3269918       | python3                  | 418                     |
+| 6       0                 | 3302732       | python3                  | 799                     |
++===========================+===============+====================================================+
+| 7       0                 | 506456        | batch_bench              | 119                     |
+| 7       0                 | 506380        | cgesvdj_main             | 1155                    |
++===========================+===============+====================================================+
+ 500148  493378     295 python3 -u cgesvdj/tests/benchmark_compare.py /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_main paco-mixed-only/build/jacobi_svd_main --device 1 --sizes 64 512 4096 8192 --conditions 100 10000 --output results --work-dir /home/zhushengrui
+ 506380  500148      28 /home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_main 1 4096 4096 /home/zhushengrui/cgesvdj-comparison-n6y_5pgf/complex-input /home/zhushengrui/cgesvdj-comparison-n6y_5pgf/cgesvdj --compute-u on --repeat 1 --compute-vh on
+ 506449  506448      22 bash -c source /usr/local/Ascend/ascend-toolkit/set_env.sh; cd ~/unified-batch-20261224; python3 -c "import ctypes; r=ctypes.CDLL(\"libruntime.so\"); [(lambda p: print(i,r.rtGetDevicePhyIdByIndex(i,ctypes.byref(p)),p.value))(ctypes.c_uint32()) for i in range(2)]" > device-map.log 2>&1; cat device-map.log; ./build-release/batch_bench 1 20 2 3 smoke/all.manifest smoke/release > smoke/release.log 2>&1; rc=$?; tail -55 smoke/release.log; echo release_result=$rc; if test $rc -eq 0; then OPENBLAS_NUM_THREADS=2 python3 validate.py smoke/cases.json smoke/release > smoke/validation-release.log 2>&1; tail -8 smoke/validation-release.log; fi; ./build-legacy/batch_bench 1 20 2 3 smoke/legacy.manifest smoke/legacy > smoke/legacy.log 2>&1; tail -12 smoke/legacy.log; OPENBLAS_NUM_THREADS=2 python3 validate.py smoke/cases.json smoke/legacy > smoke/validation-legacy.log 2>&1; tail -5 smoke/validation-legacy.log
+ 506456  506449      21 ./build-release/batch_bench 1 20 2 3 smoke/all.manifest smoke/release
+ 506576  506575       1 bash -c cd /home/zhushengrui/cgesvdj-comparison-20261224 && { date -u; npu-smi info; ps -u zhushengrui -o pid,ppid,etimes,args | grep -E "(batch_bench|cgesvdj_main|benchmark_compare)" | head -12; } > environment-during.txt && cat environment-during.txt
+ 506590  506576       0 grep -E (batch_bench|cgesvdj_main|benchmark_compare)

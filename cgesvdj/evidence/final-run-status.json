@@ -14,7 +14,11 @@
     "profile-final/summary.json",
     "profile-final/trace.csv",
     "profile-final/metrics.json",
-    "profile-final/exports/*.csv"
+    "profile-final/exports/*.csv",
+    "comparison-native/results/summary.json",
+    "comparison-native/results/comparison.csv",
+    "comparison-native/results/records.jsonl",
+    "comparison-native/results-recheck/summary.json"
   ],
   "msprof_cgesvdj_op_summary_rows": 1,
   "unit_tests": 4,
@@ -45,6 +49,17 @@
   "build_directory": "build-final",
   "npu_raw_evidence_complete": true,
   "local_unit_tests": 6,
-  "comparison_status": "Native complex/real comparison prepared, baseline compiling on server",
-  "msprof_runtime_kernel_launches": 1
+  "comparison_status": "Native complex/real comparison complete, 8 configurations passed",
+  "msprof_runtime_kernel_launches": 1,
+  "comparison_configurations": 8,
+  "comparison_measured_solver_calls": 32,
+  "comparison_warmup_solver_calls": 8,
+  "comparison_recheck_solver_calls": 2,
+  "comparison_exit_code": 0,
+  "comparison_recheck_exit_code": 0,
+  "comparison_evidence": "comparison-native/README.md",
+  "largest_square_probe_validated": 8192,
+  "largest_square_full_cpu_reference_validated": 512,
+  "comparison_shared_device": true,
+  "optimization_target": "8192x8192 complex/real time ratio <= 4, optimization in progress"
 }

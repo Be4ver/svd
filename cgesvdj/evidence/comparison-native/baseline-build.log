@@ -1,0 +1,352 @@
+-- The CXX compiler identification is GNU 9.4.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.8s)
+-- Generating done (0.2s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build
+[  2%] Creating directories for 'blocked_fused_precompile'
+[  2%] Creating directories for 'mp_micro_precompile'
+[  3%] No download step for 'blocked_fused_precompile'
+[  4%] No download step for 'mp_micro_precompile'
+[  6%] No update step for 'mp_micro_precompile'
+[  6%] No update step for 'blocked_fused_precompile'
+[  9%] No patch step for 'blocked_fused_precompile'
+[  9%] No patch step for 'mp_micro_precompile'
+[ 10%] Performing configure step for 'mp_micro_precompile'
+[ 11%] Performing configure step for 'blocked_fused_precompile'
+-- The C compiler identification is GNU 9.4.0
+-- The C compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting C compiler ABI info - done
+-- Detecting CXX compiler ABI info
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.8s)
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.8s)
+-- Generating done (0.1s)
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    DYNAMIC_MODE
+    INCLUDE_DIR
+
+
+-- Build files have been written to: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_precompile-prefix/src/mp_micro_precompile-build
+[ 12%] Performing build step for 'mp_micro_precompile'
+-- Generating done (0.0s)
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    DYNAMIC_MODE
+    INCLUDE_DIR
+
+
+-- Build files have been written to: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_precompile-prefix/src/blocked_fused_precompile-build
+[ 13%] Performing build step for 'blocked_fused_precompile'
+[100%] Building CXX object CMakeFiles/precompile_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o
+[100%] Building CXX object CMakeFiles/precompile_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o
+[100%] Built target precompile_obj
+[100%] Built target precompile_obj
+[100%] Built target check_src_template
+[ 15%] No install step for 'mp_micro_precompile'
+[ 16%] Completed 'mp_micro_precompile'
+[ 16%] Built target mp_micro_precompile
+[ 17%] Creating directories for 'mp_micro_preprocess'
+[100%] Built target check_src_template
+[ 18%] No download step for 'mp_micro_preprocess'
+[ 19%] No install step for 'blocked_fused_precompile'
+[ 20%] No update step for 'mp_micro_preprocess'
+[ 22%] Completed 'blocked_fused_precompile'
+[ 23%] No patch step for 'mp_micro_preprocess'
+[ 23%] Built target blocked_fused_precompile
+[ 24%] Performing configure step for 'mp_micro_preprocess'
+[ 25%] Creating directories for 'blocked_fused_preprocess'
+[ 26%] No download step for 'blocked_fused_preprocess'
+[ 27%] No update step for 'blocked_fused_preprocess'
+[ 29%] No patch step for 'blocked_fused_preprocess'
+[ 30%] Performing configure step for 'blocked_fused_preprocess'
+-- The C compiler identification is GNU 9.4.0
+-- The C compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- Detecting C compiler ABI info
+-- The CXX compiler identification is GNU 9.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.7s)
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.7s)
+-- Generating done (0.1s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_preprocess-prefix/src/mp_micro_preprocess-build
+[ 31%] Performing build step for 'mp_micro_preprocess'
+[ 33%] Building CXX object CMakeFiles/preprocess_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o
+[ 66%] Building CXX object CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o
+[100%] Building CXX object CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o
+-- Generating done (0.2s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_preprocess-prefix/src/blocked_fused_preprocess-build
+[ 32%] Performing build step for 'blocked_fused_preprocess'
+[ 33%] Building CXX object CMakeFiles/preprocess_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o
+[100%] Built target preprocess_obj
+[ 66%] Building CXX object CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o
+[ 66%] Built target preprocess_obj
+[100%] Building CXX object CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o
+[100%] Built target aic_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_preprocess-prefix/src/mp_micro_preprocess-build/CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o -o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_preprocess-prefix/src/mp_micro_preprocess-build/CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o[100%] Built target merge_aic_obj_text
+[100%] Built target aiv_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_preprocess-prefix/src/mp_micro_preprocess-build/CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o -o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_preprocess-prefix/src/mp_micro_preprocess-build/CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o[100%] Built target merge_aiv_obj_text
+[100%] Built target _host_cpp
+[ 33%] No install step for 'mp_micro_preprocess'
+[ 34%] Completed 'mp_micro_preprocess'
+[ 34%] Built target mp_micro_preprocess
+[ 37%] Creating directories for 'mp_micro_aiv_device'
+[ 37%] Creating directories for 'mp_micro_aic_device'
+[ 39%] No download step for 'mp_micro_aiv_device'
+[ 39%] No download step for 'mp_micro_aic_device'
+[ 41%] No update step for 'mp_micro_aiv_device'
+[ 41%] No update step for 'mp_micro_aic_device'
+[ 44%] No patch step for 'mp_micro_aiv_device'
+[ 44%] No patch step for 'mp_micro_aic_device'
+[ 46%] Performing configure step for 'mp_micro_aic_device'
+[ 46%] Performing configure step for 'mp_micro_aiv_device'
+-- The C compiler identification is GNU 9.4.0
+-- The C compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- Detecting C compiler ABI info
+-- The CXX compiler identification is GNU 9.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.7s)
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Generating done (0.1s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_aiv_device-prefix/src/mp_micro_aiv_device-build
+-- Configuring done (0.7s)
+-- Generating done (0.0s)
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    BUILD_MODE
+
+
+-- Build files have been written to: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_aic_device-prefix/src/mp_micro_aic_device-build
+[ 47%] Performing build step for 'mp_micro_aiv_device'
+[ 48%] Performing build step for 'mp_micro_aic_device'
+[ 50%] No install step for 'mp_micro_aic_device'
+[100%] Building CXX object CMakeFiles/device_aiv_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/auto_gen/mp_micro/auto_gen_mp_micro_kernel.cpp.o
+[ 51%] Completed 'mp_micro_aic_device'
+[ 51%] Built target mp_micro_aic_device
+[ 52%] Creating directories for 'mp_micro_host'
+[ 53%] No download step for 'mp_micro_host'
+[ 54%] No update step for 'mp_micro_host'
+[ 55%] No patch step for 'mp_micro_host'
+[ 56%] Performing configure step for 'mp_micro_host'
+-- The C compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.8s)
+-- Generating done (0.0s)
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    ASCEND_PYTHON_EXECUTABLE
+
+
+-- Build files have been written to: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_host-prefix/src/mp_micro_host-build
+[ 58%] Performing build step for 'mp_micro_host'
+[100%] Building CXX object CMakeFiles/host_bisheng_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o
+[100%] Built target host_bisheng_obj
+[ 59%] Performing install step for 'mp_micro_host'
+[100%] Building CXX object CMakeFiles/host_bisheng_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o
+[100%] Built target host_bisheng_obj
+Install the project...
+-- Install configuration: "Release"
+-- Installing: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_host_dir/./objects-Release/host_bisheng_obj/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o
+[ 60%] Completed 'mp_micro_host'
+[ 60%] Built target mp_micro_host
+[100%] Built target device_aiv_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_aiv_device-prefix/src/mp_micro_aiv_device-build/CMakeFiles/device_aiv_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/auto_gen/mp_micro/auto_gen_mp_micro_kernel.cpp.o -static -o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_aiv_device_dir/device_aiv.o
+[100%] Built target merge_aiv_device_obj
+[ 61%] No install step for 'mp_micro_aiv_device'
+[ 62%] Completed 'mp_micro_aiv_device'
+[ 62%] Built target mp_micro_aiv_device
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -x -m aicorelinux   -Ttext=0 /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_aiv_device_dir/device_aiv.o -static -o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_merge_obj_dir/device_aiv.o
+[ 62%] Built target mp_micro_merge_obj
+[ 63%] Building CXX object CMakeFiles/mp_micro_host_stub_obj.dir/auto_gen/mp_micro/host_stub.cpp.o
+[ 63%] Built target mp_micro_host_stub_obj
+[ 65%] Linking CXX static library lib/libmp_micro.a
+/usr/local/Ascend/ascend-toolkit/latest/bin/ascendc_pack_kernel /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/CMakeFiles/mp_micro_host_stub_obj.dir/auto_gen/mp_micro/host_stub.cpp.o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_merge_obj_dir/device_aiv.o 1 /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/CMakeFiles/mp_micro_host_stub_obj.dir/auto_gen/mp_micro/host_stub.cpp.o
+recompile: /usr/bin/ar qc lib/libmp_micro.a CMakeFiles/mp_micro_host_stub_obj.dir/auto_gen/mp_micro/host_stub.cpp.o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/mp_micro_host_dir/objects-Release/host_bisheng_obj/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/mp_micro_kernel.cpp.o  elf_tool.c.o ascendc_runtime.cpp.o
+recompile: /usr/bin/ranlib lib/libmp_micro.a
+[ 65%] Built target mp_micro
+[100%] Built target aic_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_preprocess-prefix/src/blocked_fused_preprocess-build/CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o -o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_preprocess-prefix/src/blocked_fused_preprocess-build/CMakeFiles/aic_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o[100%] Built target merge_aic_obj_text
+[100%] Built target aiv_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -m aicorelinux -Ttext=0 /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_preprocess-prefix/src/blocked_fused_preprocess-build/CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o -o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_preprocess-prefix/src/blocked_fused_preprocess-build/CMakeFiles/aiv_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o[100%] Built target merge_aiv_obj_text
+[100%] Built target _host_cpp
+[ 66%] No install step for 'blocked_fused_preprocess'
+[ 67%] Completed 'blocked_fused_preprocess'
+[ 67%] Built target blocked_fused_preprocess
+[ 68%] Creating directories for 'blocked_fused_aic_device'
+[ 69%] Creating directories for 'blocked_fused_host'
+[ 70%] Creating directories for 'blocked_fused_aiv_device'
+[ 73%] No download step for 'blocked_fused_host'
+[ 73%] No download step for 'blocked_fused_aic_device'
+[ 74%] No download step for 'blocked_fused_aiv_device'
+[ 76%] No update step for 'blocked_fused_aic_device'
+[ 76%] No update step for 'blocked_fused_host'
+[ 77%] No update step for 'blocked_fused_aiv_device'
+[ 79%] No patch step for 'blocked_fused_aic_device'
+[ 80%] No patch step for 'blocked_fused_host'
+[ 81%] No patch step for 'blocked_fused_aiv_device'
+[ 82%] Performing configure step for 'blocked_fused_host'
+[ 84%] Performing configure step for 'blocked_fused_aiv_device'
+[ 84%] Performing configure step for 'blocked_fused_aic_device'
+-- The C compiler identification is GNU 9.4.0
+-- The C compiler identification is GNU 9.4.0
+-- The C compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- The CXX compiler identification is GNU 9.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Detecting C compiler ABI info - done
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Detecting CXX compiler ABI info - done
+-- Detecting CXX compiler ABI info - done
+-- Configuring done (0.8s)
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Configuring done (0.8s)
+-- Detecting CXX compile features - done
+-- Configuring done (0.8s)
+-- Generating done (0.1s)
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    ASCEND_PYTHON_EXECUTABLE
+
+
+-- Build files have been written to: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_host-prefix/src/blocked_fused_host-build
+-- Generating done (0.1s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_aic_device-prefix/src/blocked_fused_aic_device-build
+[ 86%] Performing build step for 'blocked_fused_host'
+-- Generating done (0.1s)
+-- Build files have been written to: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_aiv_device-prefix/src/blocked_fused_aiv_device-build
+[ 87%] Performing build step for 'blocked_fused_aic_device'
+[ 88%] Performing build step for 'blocked_fused_aiv_device'
+[100%] Building CXX object CMakeFiles/host_bisheng_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o
+[100%] Building CXX object CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/auto_gen/blocked_fused/auto_gen_blocked_jacobi_fused.cpp.o
+[100%] Building CXX object CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/auto_gen/blocked_fused/auto_gen_blocked_jacobi_fused.cpp.o
+[100%] Built target host_bisheng_obj
+[ 89%] Performing install step for 'blocked_fused_host'
+[100%] Building CXX object CMakeFiles/host_bisheng_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o
+[100%] Built target host_bisheng_obj
+Install the project...
+-- Install configuration: "Release"
+-- Installing: /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_host_dir/./objects-Release/host_bisheng_obj/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o
+[ 90%] Completed 'blocked_fused_host'
+[ 90%] Built target blocked_fused_host
+[100%] Built target device_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_aic_device-prefix/src/blocked_fused_aic_device-build/CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/auto_gen/blocked_fused/auto_gen_blocked_jacobi_fused.cpp.o -static -o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_aic_device_dir/device.o
+[100%] Built target merge_device_obj
+[ 91%] No install step for 'blocked_fused_aic_device'
+[ 93%] Completed 'blocked_fused_aic_device'
+[ 93%] Built target blocked_fused_aic_device
+[100%] Built target device_obj
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld  -m aicorelinux -r  -Ttext=0 /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_aiv_device-prefix/src/blocked_fused_aiv_device-build/CMakeFiles/device_obj.dir/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/auto_gen/blocked_fused/auto_gen_blocked_jacobi_fused.cpp.o -static -o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_aiv_device_dir/device.o
+[100%] Built target merge_device_obj
+[ 94%] No install step for 'blocked_fused_aiv_device'
+[ 95%] Completed 'blocked_fused_aiv_device'
+[ 95%] Built target blocked_fused_aiv_device
+/usr/local/Ascend/ascend-toolkit/latest/tools/ccec_compiler/bin/ld.lld -x -m aicorelinux   -Ttext=0 /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_aic_device_dir/device.o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_aiv_device_dir/device.o -static -o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_merge_obj_dir/device.o
+[ 95%] Built target blocked_fused_merge_obj
+[ 96%] Building CXX object CMakeFiles/blocked_fused_host_stub_obj.dir/auto_gen/blocked_fused/host_stub.cpp.o
+[ 96%] Built target blocked_fused_host_stub_obj
+[ 97%] Linking CXX static library lib/libblocked_fused.a
+/usr/local/Ascend/ascend-toolkit/latest/bin/ascendc_pack_kernel /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/CMakeFiles/blocked_fused_host_stub_obj.dir/auto_gen/blocked_fused/host_stub.cpp.o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_merge_obj_dir/device.o 0 /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/CMakeFiles/blocked_fused_host_stub_obj.dir/auto_gen/blocked_fused/host_stub.cpp.o
+recompile: /usr/bin/ar qc lib/libblocked_fused.a CMakeFiles/blocked_fused_host_stub_obj.dir/auto_gen/blocked_fused/host_stub.cpp.o /home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/blocked_fused_host_dir/objects-Release/host_bisheng_obj/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/src/blocked_jacobi_fused.cpp.o  elf_tool.c.o ascendc_runtime.cpp.o
+recompile: /usr/bin/ranlib lib/libblocked_fused.a
+[ 97%] Built target blocked_fused
+[ 98%] Building CXX object CMakeFiles/jacobi_svd_main.dir/src/main.cpp.o
+[100%] Linking CXX executable jacobi_svd_main
+[100%] Built target jacobi_svd_main

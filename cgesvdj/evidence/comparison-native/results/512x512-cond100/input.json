@@ -1,0 +1,14 @@
+{
+  "shape": [
+    512,
+    512
+  ],
+  "target_condition": 100.0,
+  "seed": 20261736,
+  "spectrum_reference": "NumPy float64 SVD of rounded input",
+  "real_input_rounding_relative": 2.535133452668654e-08,
+  "complex_input_rounding_relative": 2.5271565998929983e-08,
+  "complex_imaginary_frobenius_fraction": 0.706893265247345,
+  "real_input_sha256": "21472d92901aad18b5a57c155da5e9d33a1c305a2d89b249db5a5771479cb9e6",
+  "complex_input_sha256": "b6be5ba38922e4201e5d716836a9c13cce5b76cde2c87412aa8e734a7bc78d23"
+}

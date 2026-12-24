@@ -1,0 +1,29 @@
+{
+  "complex_binary": "/home/zhushengrui/cgesvdj-20261224.Uj4K0c/cgesvdj/build-final/cgesvdj_main",
+  "real_binary": "/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/jacobi_svd_main",
+  "device": 1,
+  "sizes": [
+    64,
+    512,
+    4096,
+    8192
+  ],
+  "conditions": [
+    100.0,
+    10000.0
+  ],
+  "seed": 20261224,
+  "small_samples": 3,
+  "large_samples": 1,
+  "small_warmups": 1,
+  "large_warmups": 0,
+  "probes": 16,
+  "timeout": 7200,
+  "output": "results",
+  "work_dir": "/home/zhushengrui",
+  "complex_binary_sha256": "d18a4e01f1eb0c20382d06ba06115b718a64426110ac6415ea4ff62c8430a3d1",
+  "real_binary_sha256": "8835a845c4f41cb0bf32a6f8d2c58dd60c3c9fa64ece3daae451dadbf4135752",
+  "numpy": "1.26.4",
+  "timing": "ACL stream event, --repeat 1, includes device completion, excludes host IO",
+  "input": "Native float32 real and complex64 complex matrices, matched shape and prescribed spectrum"
+}

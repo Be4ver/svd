@@ -1,0 +1,14 @@
+{
+  "shape": [
+    8192,
+    8192
+  ],
+  "target_condition": 10000.0,
+  "seed": 20269416,
+  "spectrum_reference": "prescribed spectrum before float32 rounding",
+  "real_input_rounding_relative": 2.5295412942524776e-08,
+  "complex_input_rounding_relative": 2.5322685493349764e-08,
+  "complex_imaginary_frobenius_fraction": 0.7746596932411194,
+  "real_input_sha256": "c65bc16b845db6c0c8a66c3bd7f67b2ea97f0982b359509416307b5284fed83e",
+  "complex_input_sha256": "5927fbb95f7e44c2a42edbba0811af52c860dc95916101ecf4d422e37b5661b2"
+}
