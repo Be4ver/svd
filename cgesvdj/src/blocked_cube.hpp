@@ -135,6 +135,10 @@ class ComplexBlockCube {
                 auto next=b1.AllocTensor<float>();
                 CopyComplex(next,x,width,col+256,min(256,width-col-256)); b1.EnQue(next); prefetched=true;
             }
+            LocalTensor<float> pendingR;
+            LocalTensor<float> pendingI;
+            int pendingOff=0, pendingNc=0;
+            bool hasPending=false;
             for(int off=0;off<count;off+=128) {
                 const int nc=min(128,count-off);
                 auto xr=b2.AllocTensor<float>(), xi=b2.AllocTensor<float>();
@@ -144,16 +148,30 @@ class ComplexBlockCube {
                 LoadData(xr,tile,xp); b2.EnQue(xr);
                 LoadData(xi,tile[d*count],xp); b2.EnQue(xi);
                 xr=b2.DeQue<float>(); xi=b2.DeQue<float>();
+                // Keep Fixpipe behind the next Cube launch.  The PACO
+                // resident tile loops use the same one-slot lookahead so the
+                // independent Fixpipe engine can drain the previous result
+                // while Cube consumes the current operands.
+                if(hasPending) {
+                    Scatter(x,pendingR,width,col+pendingOff,pendingNc);
+                    Scatter(x[p->kp*width],pendingI,width,col+pendingOff,pendingNc);
+                    c0.FreeTensor(pendingR); c0.FreeTensor(pendingI);
+                    hasPending=false;
+                }
                 auto zr=c0.AllocTensor<float>(), zi=c0.AllocTensor<float>();
                 MmadParams mm; mm.m=d; mm.n=nc; mm.k=d; mm.cmatrixInitVal=true;
                 Mmad(zr,ri,xr,mm); Mmad(zi,ri,xi,mm);
                 mm.cmatrixInitVal=false;
                 Mmad(zr,rn,xi,mm); Mmad(zi,ri[area],xr,mm);
                 c0.EnQue(zr); c0.EnQue(zi);
-                zr=c0.DeQue<float>(); zi=c0.DeQue<float>();
-                Scatter(x,zr,width,col+off,nc);
-                Scatter(x[p->kp*width],zi,width,col+off,nc);
-                c0.FreeTensor(zr); c0.FreeTensor(zi); b2.FreeTensor(xr); b2.FreeTensor(xi);
+                pendingR=c0.DeQue<float>(); pendingI=c0.DeQue<float>();
+                pendingOff=off; pendingNc=nc; hasPending=true;
+                b2.FreeTensor(xr); b2.FreeTensor(xi);
+            }
+            if(hasPending) {
+                Scatter(x,pendingR,width,col+pendingOff,pendingNc);
+                Scatter(x[p->kp*width],pendingI,width,col+pendingOff,pendingNc);
+                c0.FreeTensor(pendingR); c0.FreeTensor(pendingI);
             }
             b1.FreeTensor(tile);
         }

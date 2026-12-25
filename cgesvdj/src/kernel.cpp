@@ -535,22 +535,54 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                 const int count=nb/2,base=2*p->cores+count;
                 const int64_t epoch=sequence+round+1;
 #ifdef __DAV_C220_CUBE__
-                for(int pair=GetBlockIdx();pair<count;pair+=p->cores) {
-                    int64_t start=GetSystemCycle();
-                    if(p->pipeline==2) solver.WaitRows(pair,matching,epoch-1);
-                    waiting+=GetSystemCycle()-start; start=GetSystemCycle();
-                    solver.GramJob(pair,matching,sweep==limit || round==0);
-                    gramTicks+=GetSystemCycle()-start;
-                    // This pair's Fixpipe/queues have drained before publication.
-                    Write(lanes,(base+pair)*8,epoch);
-                }
-                for(int pair=GetBlockIdx();pair<count;pair+=p->cores) {
-                    int64_t start=GetSystemCycle();
-                    WaitEpoch(lanes,(base+count+pair)*8,epoch);
-                    waiting+=GetSystemCycle()-start; start=GetSystemCycle();
-                    if(sweep<limit) solver.ApplyJob(pair,matching);
-                    if(p->pipeline==2) solver.PublishRows(pair,matching,epoch);
-                    applyTicks+=GetSystemCycle()-start;
+                if(p->pipeline==2) {
+                    // One-pair lookahead.  AIC computes the next independent
+                    // Gram while the AIV assigned to the previous pair is
+                    // producing its rotation.  This keeps the Cube path
+                    // active without changing the per-pair mailbox contract.
+                    const int first=GetBlockIdx();
+                    int previous=-1;
+                    for(int pair=first;pair<count;pair+=p->cores) {
+                        int64_t start=GetSystemCycle();
+                        solver.WaitRows(pair,matching,epoch-1);
+                        waiting+=GetSystemCycle()-start; start=GetSystemCycle();
+                        solver.GramJob(pair,matching,sweep==limit || round==0);
+                        gramTicks+=GetSystemCycle()-start;
+                        Write(lanes,(base+pair)*8,epoch);
+
+                        if(previous>=0) {
+                            start=GetSystemCycle();
+                            WaitEpoch(lanes,(base+count+previous)*8,epoch);
+                            waiting+=GetSystemCycle()-start; start=GetSystemCycle();
+                            if(sweep<limit) solver.ApplyJob(previous,matching);
+                            solver.PublishRows(previous,matching,epoch);
+                            applyTicks+=GetSystemCycle()-start;
+                        }
+                        previous=pair;
+                    }
+                    if(previous>=0) {
+                        int64_t start=GetSystemCycle();
+                        WaitEpoch(lanes,(base+count+previous)*8,epoch);
+                        waiting+=GetSystemCycle()-start; start=GetSystemCycle();
+                        if(sweep<limit) solver.ApplyJob(previous,matching);
+                        solver.PublishRows(previous,matching,epoch);
+                        applyTicks+=GetSystemCycle()-start;
+                    }
+                } else {
+                    for(int pair=GetBlockIdx();pair<count;pair+=p->cores) {
+                        int64_t start=GetSystemCycle();
+                        solver.GramJob(pair,matching,sweep==limit || round==0);
+                        gramTicks+=GetSystemCycle()-start;
+                        // This pair's Fixpipe/queues have drained before publication.
+                        Write(lanes,(base+pair)*8,epoch);
+                    }
+                    for(int pair=GetBlockIdx();pair<count;pair+=p->cores) {
+                        int64_t start=GetSystemCycle();
+                        WaitEpoch(lanes,(base+count+pair)*8,epoch);
+                        waiting+=GetSystemCycle()-start; start=GetSystemCycle();
+                        if(sweep<limit) solver.ApplyJob(pair,matching);
+                        applyTicks+=GetSystemCycle()-start;
+                    }
                 }
 #else
                 const int worker=GetBlockIdx();
