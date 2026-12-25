@@ -139,33 +139,15 @@ class ComplexBlockCube {
             LocalTensor<float> pendingI;
             int pendingOff=0, pendingNc=0;
             bool hasPending=false;
-            bool prefetchedL0=false;
             for(int off=0;off<count;off+=128) {
                 const int nc=min(128,count-off);
-                LocalTensor<float> xr,xi;
-                if(prefetchedL0) {
-                    xr=b2.DeQue<float>(); xi=b2.DeQue<float>();
-                    prefetchedL0=false;
-                } else {
-                    xr=b2.AllocTensor<float>(); xi=b2.AllocTensor<float>();
-                    LoadData3DParamsV2Pro xp; xp.channelSize=count; xp.fMatrixCtrl=true;
-                    short (&ext)[4]=*reinterpret_cast<short (*)[4]>(&xp.extConfig);
-                    ext[0]=nc; ext[1]=d; ext[2]=off; ext[3]=0;
-                    LoadData(xr,tile,xp); b2.EnQue(xr);
-                    LoadData(xi,tile[d*count],xp); b2.EnQue(xi);
-                    xr=b2.DeQue<float>(); xi=b2.DeQue<float>();
-                }
-                const int nextOff=off+128;
-                if(nextOff<count) {
-                    const int nextNc=min(128,count-nextOff);
-                    auto nextR=b2.AllocTensor<float>(), nextI=b2.AllocTensor<float>();
-                    LoadData3DParamsV2Pro xp; xp.channelSize=count; xp.fMatrixCtrl=true;
-                    short (&ext)[4]=*reinterpret_cast<short (*)[4]>(&xp.extConfig);
-                    ext[0]=nextNc; ext[1]=d; ext[2]=nextOff; ext[3]=0;
-                    LoadData(nextR,tile,xp); b2.EnQue(nextR);
-                    LoadData(nextI,tile[d*count],xp); b2.EnQue(nextI);
-                    prefetchedL0=true;
-                }
+                auto xr=b2.AllocTensor<float>(), xi=b2.AllocTensor<float>();
+                LoadData3DParamsV2Pro xp; xp.channelSize=count; xp.fMatrixCtrl=true;
+                short (&ext)[4]=*reinterpret_cast<short (*)[4]>(&xp.extConfig);
+                ext[0]=nc; ext[1]=d; ext[2]=off; ext[3]=0;
+                LoadData(xr,tile,xp); b2.EnQue(xr);
+                LoadData(xi,tile[d*count],xp); b2.EnQue(xi);
+                xr=b2.DeQue<float>(); xi=b2.DeQue<float>();
                 // Keep Fixpipe behind the next Cube launch.  The PACO
                 // resident tile loops use the same one-slot lookahead so the
                 // independent Fixpipe engine can drain the previous result
