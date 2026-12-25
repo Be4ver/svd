@@ -204,3 +204,13 @@ is in [wait-poll-opt-20261225](../evidence/wait-poll-opt-20261225).
 A trial that widened `GramFused` K tiles from 512 to 1024 was reverted because
 8192 execution returned `aclrtSynchronizeStream` error `ACL 507015`. The
 validated source keeps the 512-wide tile.
+
+## 2026-12-25 Cube follow-up
+
+本轮进一步减少 AIC 控制和旋转矩阵搬运开销。`GramFused` 对一个 pair 的 512 列 K tile 复用 Fmatrix 描述符。Apply 阶段把同一个 3 平面旋转矩阵加载到 A2 一次，连续更新 B 和 V。
+
+8192 阶、条件数 10000 的 reduced-output 测试中，最近一次三样本中位数为 4975.012 ms，paco-mixed-only 中位数为 1252.218 ms，复数与实数耗时比为 3.973。与上一轮 wait-poll 优化的 4982.617 ms 相比，单轮中位数下降约 0.15%，共享设备抖动仍然明显，因此该差值应视为小幅收益。
+
+最近一次 trace 的 AIC 端点均值为 3265.7 ms Cube、1440.5 ms pair MTE、1670.7 ms Apply 和 618.7 ms 显式等待。之前有效的 `msprof op` 采样仍是当前管线瓶颈依据，AIC Cube 36.45%、AIC Scalar 32.17%。本轮重新采样由于服务器缺少 `libdcmi.so` 和 `libascend_hal.so` 无法获得新的 PMU 表。
+
+本轮 512×512 条件数 10000 及多个非方阵 blocked 回归通过。交错 Gram/Apply、跨 pair HF32 保持、raw mailbox load 和跨矩阵预取实验没有保留，因为它们没有稳定收益或改变了收敛轨迹。

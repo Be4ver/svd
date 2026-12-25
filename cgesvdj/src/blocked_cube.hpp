@@ -57,10 +57,13 @@ class ComplexBlockCube {
         static constexpr uint8_t pad[4]{};
         auto real=c0.AllocTensor<float>(), cross=c0.AllocTensor<float>();
         bool prefetched=false;
+        // The NZ layout is unchanged across all K tiles of one Gram. Set it
+        // once per pair instead of repeating the same control programming for
+        // every 512-column chunk.
+        SetFmatrix(1,512,pad,FmatrixMode::FMATRIX_RIGHT);
+        SetFmatrix(1,d,pad,FmatrixMode::FMATRIX_LEFT);
         for(int k=0;k<p->hp;k+=512) {
             const int nk=min(512,p->hp-k);
-            SetFmatrix(1,nk,pad,FmatrixMode::FMATRIX_RIGHT);
-            SetFmatrix(1,d,pad,FmatrixMode::FMATRIX_LEFT);
             LocalTensor<float> x,y;
             if(prefetched) {
                 y=b1.DeQue<float>();
@@ -117,21 +120,8 @@ class ComplexBlockCube {
         Fixpipe(dst[row0*width+col],out,fix);
         Fixpipe(dst[row1*width+col],out[block*16],fix);
     }
-    __aicore__ inline void ApplyMatrix(GlobalTensor<float> x,int width,GlobalTensor<float> r) {
-        static constexpr uint8_t pad[4]{};
-        SetFmatrix(1,d,pad,FmatrixMode::FMATRIX_RIGHT);
-        SetFmatrix(1,d,pad,FmatrixMode::FMATRIX_LEFT);
-        auto r1=a1.AllocTensor<float>();
-        Nd2NzParams cp;
-        cp.ndNum=1; cp.nValue=d; cp.dValue=d; cp.srcDValue=d; cp.dstNzC0Stride=d; cp.dstNzNStride=1;
-        for(int part=0;part<3;++part) DataCopy(r1[part*area],r[part*area],cp);
-        a1.EnQue(r1); r1=a1.DeQue<float>();
-        auto ri=a2.AllocTensor<float>();
-        auto rn=a2.AllocTensor<float>();
-        LoadData3DParamsV2Pro rp; rp.channelSize=d; rp.extConfig=(uint64_t(d)<<16)|d;
-        LoadData(ri,r1,rp); LoadData(ri[area],r1[area],rp); a2.EnQue(ri);
-        LoadData(rn,r1[2*area],rp); a2.EnQue(rn);
-        ri=a2.DeQue<float>(); rn=a2.DeQue<float>();
+    __aicore__ inline void ApplyMatrixResident(GlobalTensor<float> x,int width,
+                                               LocalTensor<float> ri,LocalTensor<float> rn) {
         bool prefetched=false;
         for(int col=0;col<width;col+=256) {
             const int count=min(256,width-col);
@@ -167,7 +157,6 @@ class ComplexBlockCube {
             }
             b1.FreeTensor(tile);
         }
-        a2.FreeTensor(ri); a2.FreeTensor(rn); a1.FreeTensor(r1);
     }
 public:
     __aicore__ inline ComplexBlockCube(Plan plan):p(plan) {
@@ -213,7 +202,26 @@ public:
         const int64_t flag=Read(lanes,(2*p->cores+pair)*8);
         if(flag<0) return;
         auto r=scratch[(pair*6+3)*area];
-        if(flag>0) { ApplyMatrix(b,p->hp,r); ApplyMatrix(v,p->kp,r); }
+        if(flag>0) {
+            static constexpr uint8_t pad[4]{};
+            SetFmatrix(1,d,pad,FmatrixMode::FMATRIX_RIGHT);
+            SetFmatrix(1,d,pad,FmatrixMode::FMATRIX_LEFT);
+            auto r1=a1.AllocTensor<float>();
+            Nd2NzParams cp;
+            cp.ndNum=1; cp.nValue=d; cp.dValue=d; cp.srcDValue=d;
+            cp.dstNzC0Stride=d; cp.dstNzNStride=1;
+            for(int part=0;part<3;++part) DataCopy(r1[part*area],r[part*area],cp);
+            a1.EnQue(r1); r1=a1.DeQue<float>();
+            auto ri=a2.AllocTensor<float>();
+            auto rn=a2.AllocTensor<float>();
+            LoadData3DParamsV2Pro rp; rp.channelSize=d; rp.extConfig=(uint64_t(d)<<16)|d;
+            LoadData(ri,r1,rp); LoadData(ri[area],r1[area],rp); a2.EnQue(ri);
+            LoadData(rn,r1[2*area],rp); a2.EnQue(rn);
+            ri=a2.DeQue<float>(); rn=a2.DeQue<float>();
+            ApplyMatrixResident(b,p->hp,ri,rn);
+            ApplyMatrixResident(v,p->kp,ri,rn);
+            a2.FreeTensor(ri); a2.FreeTensor(rn); a1.FreeTensor(r1);
+        }
         PipeBarrier<PIPE_ALL>();
         if(!p->pairCache) return;
         const int lo=min(row0,row1)/block*8, hi=max(row0,row1)/block*8;

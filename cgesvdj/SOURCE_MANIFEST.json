@@ -4,7 +4,7 @@
   "sha256": {
     "CMakeLists.txt": "c3edd3a9cd532441f993f9a35d655b5f50159fe5e09ab562cf4b098aeeacb069",
     "src/basis_triangle.hpp": "9dfe4687299a12352db863347d81e5cf7854ba4a1ab159c2773172efcd6c7156",
-    "src/blocked_cube.hpp": "535c1a64038ada4de35a8da9a34d188ffbaee57985ba89b89aec0d674b865c4c",
+    "src/blocked_cube.hpp": "a726491c534b0eb8c5fe47cbace5eb3aec031903036ca48688ab2c375bdfbce5",
     "src/blocked_vector.hpp": "9f1fb532c9118c373d192232be83601a6e3a9d296c5f8a498a707bbe749883a3",
     "src/contract.hpp": "631f7c4306f108f42ada06d87e20a58ff580c5259dd94e309d9f4c2776ded2b3",
     "src/cube_product.hpp": "c63eed5bbbc6d6370050e6715619591c20e9e5f3298d17b3509ab4c7d882ec63",

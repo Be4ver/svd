@@ -1,0 +1,6 @@
+2026-12-25 08:47:39 [WARN]  The option "--application" will be deprecated in future version. It is recommended to specify <app> [arguments] instead.
+2026-12-25 08:47:39 [WARN]  Can't find valid libdcmi.so, please check your LD_LIBRARY_PATH
+2026-12-25 08:47:39 [WARN]  Can't find valid libascend_hal.so, please check your LD_LIBRARY_PATH
+2026-12-25 08:47:39 [ERROR] Fail to get soc platform because of null ptr
+2026-12-25 08:47:39 [ERROR] Device profiling is not supported on current chip.
+2026-12-25 08:47:39 [INFO]  Use msprof op --help or msprof op simulator --help for more details
