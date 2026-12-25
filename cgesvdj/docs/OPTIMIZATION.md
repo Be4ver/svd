@@ -185,3 +185,22 @@ QR 2 步、band 4、coarse 2、粗阶段 HF32、最终 tolerance 3e-6 的候选
 9.2165e-5，同样被拒绝。其 U 正交探针为 8.6034e-5，重构为 8.8296e-6。
 拒绝结果保存在 local2-relaxed-validation 与 coarse3e6-validation，
 没有修改外部精度门槛，也没有将这两个候选计为有效加速。
+
+## 2026-12-25 follow-up
+
+A valid `msprof op` capture and the saved trace show that asynchronous AIV
+endpoints spend more time waiting for AIC Gram and Apply publication than doing
+local rotation work. The follow-up changed the pair mailbox and row-version
+pollers to amortize DDR cache invalidation over 32 volatile GM loads. Epoch
+publication, visibility and barrier participants are unchanged.
+
+The final follow-up build passed the 512×512 condition-10000 blocked numerical
+check. A 8192×8192 condition-10000 run with output vectors disabled measured
+4982.617 ms median over three samples. The previous delivery binary measured
+5002.372 ms under the same reduced-output setup. This is a 0.9961 time ratio,
+which is a small improvement within shared-device variation. The saved evidence
+is in [wait-poll-opt-20261225](../evidence/wait-poll-opt-20261225).
+
+A trial that widened `GramFused` K tiles from 512 to 1024 was reverted because
+8192 execution returned `aclrtSynchronizeStream` error `ACL 507015`. The
+validated source keeps the 512-wide tile.

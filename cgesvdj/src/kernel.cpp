@@ -22,6 +22,19 @@ __aicore__ inline int64_t Read(GlobalTensor<int64_t> x,int offset) {
     Clean(x,offset);
     return *reinterpret_cast<volatile __gm__ int64_t*>(x[offset].GetPhyAddr(0));
 }
+// Pair-mailbox polling is on the critical path of the asynchronous blocked
+// schedule.  A full Read() on every spin performs a DDR barrier and cache
+// invalidation, which is much more expensive than the volatile GM load itself.
+// Keep the same visibility operation, but amortize it over a short polling
+// window.  The producer still publishes with Write(), so no ordering contract
+// changes here.
+__aicore__ inline void WaitEpoch(GlobalTensor<int64_t> x,int offset,int64_t epoch) {
+    int spins=0;
+    for(;;++spins) {
+        if((spins&31)==0) Clean(x,offset);
+        if(*reinterpret_cast<volatile __gm__ int64_t*>(x[offset].GetPhyAddr(0))==epoch) return;
+    }
+}
 __aicore__ inline void Write(GlobalTensor<int64_t> x,int offset,int64_t value) {
     x.SetValue(offset,value);
     Clean(x,offset);
@@ -533,7 +546,7 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                 }
                 for(int pair=GetBlockIdx();pair<count;pair+=p->cores) {
                     int64_t start=GetSystemCycle();
-                    while(Read(lanes,(base+count+pair)*8)!=epoch) {}
+                    WaitEpoch(lanes,(base+count+pair)*8,epoch);
                     waiting+=GetSystemCycle()-start; start=GetSystemCycle();
                     if(sweep<limit) solver.ApplyJob(pair,matching);
                     if(p->pipeline==2) solver.PublishRows(pair,matching,epoch);
@@ -543,7 +556,7 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                 const int worker=GetBlockIdx();
                 for(int pair=worker/2+(worker%2)*p->cores;pair<count;pair+=2*p->cores) {
                     int64_t start=GetSystemCycle();
-                    while(Read(lanes,(base+pair)*8)!=epoch) {}
+                    WaitEpoch(lanes,(base+pair)*8,epoch);
                     waiting+=GetSystemCycle()-start; start=GetSystemCycle();
                     active+=solver.Rotations(prior+sweep,round,sweep==limit,pair);
                     compute+=GetSystemCycle()-start;

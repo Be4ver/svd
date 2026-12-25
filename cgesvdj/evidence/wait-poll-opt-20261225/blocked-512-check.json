@@ -1,0 +1,16 @@
+[
+  {
+    "size": 512,
+    "kind": "condition10000",
+    "cores": 20,
+    "residual": 1.4024919658563635e-06,
+    "spectrum": 1.6109491259412087e-07,
+    "u_orthogonality": 1.4799674616162109e-05,
+    "vh_orthogonality": 4.115856106107788e-06,
+    "right_triplet": 8.109400815692991e-07,
+    "left_triplet": 4.871314826692456e-06,
+    "kernel_ms": 34.2651787,
+    "sweeps": 12,
+    "completed": 0
+  }
+]

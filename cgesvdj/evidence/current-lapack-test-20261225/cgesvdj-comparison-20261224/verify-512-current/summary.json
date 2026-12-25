@@ -1,0 +1,23 @@
+[
+  {
+    "case": "512x512-cond10000",
+    "cgesvdj_samples": 3,
+    "cgesvdj_passed": true,
+    "cgesvdj_kernel_ms_median": 32.6610603,
+    "cgesvdj_spectrum_relative_max": 1.9146578984610283e-07,
+    "cgesvdj_smallest_relative_max": 7.702180079061094e-06,
+    "cgesvdj_reconstruction_probe_max": 1.4252171874985366e-06,
+    "cgesvdj_u_isometry_probe_max": 1.2490863404074186e-05,
+    "cgesvdj_vh_isometry_probe_max": 1.79437579132625e-06,
+    "paco-mixed-only_samples": 3,
+    "paco-mixed-only_passed": true,
+    "paco-mixed-only_kernel_ms_median": 9.78413963,
+    "paco-mixed-only_spectrum_relative_max": 1.66160630003659e-07,
+    "paco-mixed-only_smallest_relative_max": 1.845641233177986e-07,
+    "paco-mixed-only_reconstruction_probe_max": 1.221364255718198e-06,
+    "paco-mixed-only_u_isometry_probe_max": 1.2814697285230092e-06,
+    "paco-mixed-only_vh_isometry_probe_max": 1.4974304737740115e-06,
+    "complex_over_real_time": 3.3381637563567765,
+    "real_over_complex_time": 0.29956589100691255
+  }
+]

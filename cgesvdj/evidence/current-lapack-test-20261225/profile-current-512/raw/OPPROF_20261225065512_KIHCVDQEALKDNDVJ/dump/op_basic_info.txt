@@ -1,0 +1,8 @@
+Op Name=cgesvdj_kernel_0_mix_aic
+Block Dim=20
+Run Soc Version=Ascend910B3
+Device Id=1
+Current Freq=1800
+Rated Freq=1800
+Is MC2=0
+Is Lccl=0

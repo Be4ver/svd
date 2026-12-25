@@ -1,0 +1,37 @@
+{
+  "complex_binary": "/home/zhushengrui/cgesvdj-opt-20261224/delivery-source/build-delivery/cgesvdj_main",
+  "real_binary": "/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/jacobi_svd_main",
+  "device": 1,
+  "complex_block": 32,
+  "basis_steps": 2,
+  "band_passes": 5,
+  "band_cycle": "on",
+  "pipeline": "on",
+  "skip_unchanged": "on",
+  "initial_sweeps": 0,
+  "local_sweeps": 1,
+  "coarse_sweeps": 2,
+  "coarse_tolerance": 0.001,
+  "coarse_hf32": "on",
+  "tolerance": 2e-06,
+  "sizes": [
+    512
+  ],
+  "conditions": [
+    10000.0
+  ],
+  "seed": 20261224,
+  "small_samples": 3,
+  "large_samples": 3,
+  "small_warmups": 1,
+  "large_warmups": 1,
+  "probes": 16,
+  "timeout": 7200,
+  "output": "verify-512-current",
+  "work_dir": "/home/zhushengrui",
+  "complex_binary_sha256": "ff017f7bb9cbf58e8f7ae6c34b99208ec62e66567c53ca17488cf984dadae72e",
+  "real_binary_sha256": "8835a845c4f41cb0bf32a6f8d2c58dd60c3c9fa64ece3daae451dadbf4135752",
+  "numpy": "1.26.4",
+  "timing": "ACL stream event, --repeat 1, includes device completion, excludes host IO",
+  "input": "Native float32 real and complex64 complex matrices, matched shape and prescribed spectrum"
+}

@@ -1,0 +1,22 @@
+2026-12-25 06:57:56 [WARN]  The option "--application" will be deprecated in future version. It is recommended to specify <app> [arguments] instead.
+2026-12-25 06:57:56 [INFO]  Op profiling analysis start.
+2026-12-25 06:57:56 [INFO]  Running device task: DeviceProf
+[INFO] <ProfData> Start profiling on device 1, kernel: blocked_jacobi_fused_0_mix_aic
+run=0 seed=1 projections=1 high=12 converged=1 stream_ms=52.447
+[INFO] <ProfData> Start profiling on device 1, kernel: blocked_jacobi_fused_0_mix_aic
+run=0 seed=1 projections=1 high=12 converged=1 stream_ms=49.5662
+[INFO] <ProfData> Start profiling on device 1, kernel: blocked_jacobi_fused_0_mix_aic
+run=0 seed=1 projections=1 high=6 converged=1 stream_ms=58.6954
+[INFO] <ProfData> Start profiling on device 1, kernel: blocked_jacobi_fused_0_mix_aic
+run=0 seed=1 projections=1 high=6 converged=1 stream_ms=55.07
+2026-12-25 06:58:21 [INFO]  Profiling running finished. All task success.
+2026-12-25 06:58:21 [INFO]  Start analyze kernel on device: device1, kernel: blocked_jacobi_fused_0_mix_aic, name is: 0
+2026-12-25 06:58:21 [INFO]  Save profiling data with metric [PipeUtilization] success.
+2026-12-25 06:58:22 [INFO]  Performance Summary Report:
+
+	1) aicore compute usage lower than 20%.
+	2) aivector compute usage lower than 20%.
+
+2026-12-25 06:58:23 [INFO]  Profiling results saved in /home/zhushengrui/profile-real-512/raw/OPPROF_20261225065756_HJITIZAFJIRGTZAO
+2026-12-25 06:58:23 [INFO]  Profiling data parse finished.
+2026-12-25 06:58:23 [INFO]  Op profiling finish. Welcome to next use.

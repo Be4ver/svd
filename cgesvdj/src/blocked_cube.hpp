@@ -183,8 +183,8 @@ public:
     __aicore__ inline int64_t Skipped() const { return skipped; }
     __aicore__ inline void WaitRows(int pair,int round,int64_t epoch) {
         Pair(pair,round,p->kp/block);
-        while(Read(rowVersions,row0/block*8+1)!=epoch) {}
-        while(Read(rowVersions,row1/block*8+1)!=epoch) {}
+        WaitEpoch(rowVersions,row0/block*8+1,epoch);
+        WaitEpoch(rowVersions,row1/block*8+1,epoch);
     }
     __aicore__ inline void PublishRows(int pair,int round,int64_t epoch) {
         Pair(pair,round,p->kp/block);
