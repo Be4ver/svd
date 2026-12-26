@@ -87,11 +87,17 @@ def measure(args, solver, case, sample, inp, scratch, record, a, spectrum):
         "--compute-vt", "on", "--plan", "adaptive"]
     if solver == "cgesvdj" and getattr(args, "complex_block", 0):
         command += ["--block", str(args.complex_block)]
-    if solver == "cgesvdj" and getattr(args, "basis_steps", 0):
+    if solver == "cgesvdj" and getattr(args, "basis_steps", None) is not None:
         command += ["--basis-steps", str(args.basis_steps)]
     if solver == "cgesvdj" and getattr(args, "band_passes", 0):
         command += ["--band-passes", str(args.band_passes)]
     if solver == "cgesvdj":
+        if getattr(args, "plan", None):
+            command += ["--plan", args.plan]
+        if getattr(args, "basis_product", None):
+            command += ["--basis-product", args.basis_product]
+        if getattr(args, "fp16_sweeps", None) is not None:
+            command += ["--fp16-sweeps", args.fp16_sweeps]
         if getattr(args, "band_cycle", "off") == "on":
             command += ["--band-cycle", "on"]
         if getattr(args, "coarse_hf32", "off") == "on":
@@ -185,7 +191,10 @@ def main():
     parser.add_argument("real_binary", type=Path)
     parser.add_argument("--device", type=int, default=1)
     parser.add_argument("--complex-block", type=int, choices=[0, 32], default=0)
-    parser.add_argument("--basis-steps", type=int, default=0)
+    parser.add_argument("--plan", choices=["legacy", "adaptive"])
+    parser.add_argument("--basis-product", choices=["fp32", "structured-fp32"])
+    parser.add_argument("--basis-steps", type=int, choices=range(5))
+    parser.add_argument("--fp16-sweeps", choices=["0", "1", "2", "3", "4", "auto"])
     parser.add_argument("--band-passes", type=int, default=0)
     parser.add_argument("--band-cycle", choices=["on", "off"], default="off")
     parser.add_argument("--pipeline", choices=["on", "round", "off"], default="off")

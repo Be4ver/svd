@@ -1,0 +1,30 @@
+[
+  {
+    "size": 64,
+    "kind": "condition10000",
+    "cores": 20,
+    "residual": 8.362529218072859e-07,
+    "spectrum": 6.666761216009102e-08,
+    "u_orthogonality": 5.183426469003537e-06,
+    "vh_orthogonality": 3.0539730748299435e-06,
+    "right_triplet": 4.0266471619172923e-07,
+    "left_triplet": 2.404435235824531e-06,
+    "kernel_ms": 8.69569969,
+    "sweeps": 13,
+    "completed": 0
+  },
+  {
+    "size": 512,
+    "kind": "condition10000",
+    "cores": 20,
+    "residual": 2.808838464104841e-06,
+    "spectrum": 4.7512466708419187e-07,
+    "u_orthogonality": 1.8967327823195252e-05,
+    "vh_orthogonality": 1.3019288654403938e-05,
+    "right_triplet": 2.1414027749125006e-06,
+    "left_triplet": 9.534126394411438e-06,
+    "kernel_ms": 97.8100433,
+    "sweeps": 20,
+    "completed": 0
+  }
+]

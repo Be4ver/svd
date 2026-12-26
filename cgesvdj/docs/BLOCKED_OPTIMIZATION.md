@@ -1,12 +1,12 @@
 # 复数分块 Jacobi 协议
 
 目标为原生 complex64 的 8192 阶求解耗时不超过同机 paco-mixed-only 四倍。
-分块路径通过 --block 32 显式启用，默认逐列路径保持可用。
+联合计划默认启用符合条件的分块路径，也可通过 --block 32 显式启用。--block 0 保留逐列路径。
 
 ## 环境和数据
 
 CANN 8.2.RC1，Ascend C MIX_AIC_1_2。C 取 1..20，固定启动 C 个 AIC
-与 2C 个 AIV。QR 选基要求 C=20。Args ABI 为 4，固定 224 字节。
+与 2C 个 AIV。QR 选基要求 C=20。Args ABI 为 5，固定 240 字节。
 
 B、V 为列主序实虚分离平面，物理内存也可解释为每列对应一行。
 两个 32 列块构成 64 行局部矩阵，H=B_pair B_pairᴴ。AIC 计算
@@ -24,16 +24,90 @@ Hr=Br Brᵀ+Bi Biᵀ 与 C=Bi Brᵀ，AIV 合并 Hi=C−Cᵀ。
 | qrWork、qrGather、qrEye | 内置 QR 的 AIC、AIV | 阶段专用 GM 空间，QR_DONE 后才能复用 |
 | product、uout、vout | QR、矩阵乘和输出阶段 | 由阶段屏障转移所有权，uout 与初始化输入 a 同址 |
 
+主机以 16 行为一组，在交错复数和分离平面之间转换输入及 U。
+每列的平方范数仍按原始行序累加，末组仅处理有效行。宽矩阵仍先取共轭转置。
 所有 GM 分配至少 64 字节对齐。INITIALIZED 之后 a 已全部消费，
 允许复用为 QR 打包空间和最终长侧输出。每个 repeat 在计时外重新上传 a。
 只读 acube 始终独立保存原始输入，直到最后一次 A·V 刷新完成。
 
+## PACO 联合自适应计划
+
+令 H=max(M,N)，K=min(M,N)。默认 `--plan adaptive` 适用于 K≥512，
+排除 H>K 且 K≤512 的 PACO 直接 QR 范围。主机先按形状判断，20 核、开启
+刷新且未明确关闭分块或选基时启用联合计划。范围外沿用已有的复数路径。
+选基后端按逻辑 K 判定，K≥1024 时优先 structured-fp32，K 不能被 128
+整除时回退 fp32。手动指定 structured-fp32 的下限为 K=512，也要求对齐。
+
+在同一次 MIX 启动内，40 个 AIV 在初始化复用输入前，从缩放后的 A 或 Aᴴ
+的第 floor((2j+1)K/32) 列采样，j 取 0..15。各自覆盖连续且互不重叠的
+长边区间，将 16×16 复 Gram 写入 product 的独立片段，共用 80 KiB。
+全体 AIV 通过 PROBE_GRAM 后，AIV0 做树形归约，计算最大归一化内积模
+和所有非零列对的归一化内积模平方均值乘 K。联合计划的采样和归约使用
+FP32，临界点附近可能与主机 FP64 不同。
+
+下表与 PACO 的 `input_plan::Choose` 保持相同的优先级，E 在 K≤5120 时为 2，
+其余为 3。小列的平方范数不超过样本最大平方范数的 2⁻²⁰。
+
+| 依次判断 | 原因 | FP16 上限 | QR 步数 |
+|---|---|---:|---:|
+| 小列数≥4 或峰值≥0.999 | graded-or-dependent | 0 | E |
+| 峰值≤1e-5 | nearly-orthogonal | 0 | 1 |
+| 得分>1.8 | concentrated | 0 | E |
+| 其余 | general | K<1024 为 1，K=8192 为 4，其余为 2 | K≤3072 为 1，其余为 E |
+
+计划报告独占 64 字节。AIV0 写完后全体端点经 PLAN_READY 同步并失效标量
+缓存，按同一份报告执行。seedCap、basisSteps 为 −1 时取设备建议值，独立
+手动覆盖不影响另两项的决策。reserved2 的第 24 位表示结构化后端。
+每次 repeat 清空报告并重新采样，主机只在求解结束后下载报告做一致性检查。
+
+结构化后端复用 PACO 上三角任务映射。X 为稠密复数行视图，只有 Xr Xrᵀ、
+Xi Xiᵀ 两个实对称乘法只生成上三角块。AIV 在组成 QR 输入时将二者相加，
+再按需转置到下三角。Xi Xrᵀ 必须完整计算。FP16 后的首次交叉投影也保留
+全部四个实乘。PACO 中上三角 R₀ 的整块零区跳算不适用于此处的稠密 X。
+计数 `structured_gram_steps` 单独记录实际可利用对称性的步数。
+结构化后端在填充后的矩阵行、列和内积长度均为 128 的倍数时，对基变换
+和最终 A·V 刷新使用 128 分块。其他形状按 64 分块计算整个乘积。
+
+## 可选的 FP16 预处理
+
+`--fp16-sweeps` 通过 seedCap 传递设备上限。0 跳过试算阶段。
+启用后，先完成指定的 initial-sweeps，再把此时的 B 复制到与 a 同址的
+FP16 试算区。按默认推荐的 initial-sweeps=0，输入就是缩放后的原始矩阵。
+整个试算阶段只更新副本，不写 B 或 V。AIC 以 FP16 操作数和 FP32 累加器
+构造 Gram 并应用变换，AIV 用 FP32 求复数旋转，随后把实部、虚部及负虚部
+紧密打包到 scratch 平面 3 开始的连续半精度空间。Fixpipe 将结果舍入为 FP16。
+Gram 的 L1 和 L0 分块宽度为 1024 和 256，Apply 的 L1 分块宽度为 512。
+输入、输出与 FP32 阶段共用同一批 GM 分配。
+
+设 X 为 B 的行视图，Y 为试算结果转回 FP32 后按范数降序排列并归一化的行。
+零行保持为零。product 的前两个平面暂存未排序结果，后两个平面保存 Y。
+第一次 QR 的输入是 W = X Yᴴ。物理行序所需的 Wᵀ = conj(Y) Xᵀ 的实部为
+Yr Xrᵀ + Yi Xiᵀ，虚部为 Yr Xiᵀ − Yi Xrᵀ。这里两项交叉乘积必须独立计算。
+第一次 QR 之后，后续选基步骤仍用 Hermitian Gram，最终始终用原始 FP32
+输入刷新 A·V。排序以原始列号作为相等范数的次关键字。
+
+FP16 阶段有独立的早停标志和扫描计数。阶段间清空配对缓存和流水版本，
+FP32 最终完整检查独立判定收敛。`runs[].fp16_ms` 是 AIV0 从转换开始到
+排序发布的计时，含阶段屏障。交叉投影及 QR 仅计入总 kernel 时间和选基阶段，
+评估速度时应直接比较 `kernel_ms`。
+
 ## 局部传输与旋转
 
-Gram 在一次 K 遍历内共享实虚输入，累计两个 L0C 输出，减少重复 GM 读取。
-L1 实虚 tile 各使用两槽预取，L0A/L0B 各两槽。Apply 使用 64×128 输出
-tile 与四个实乘，输入实虚 tile 在原位存储前都已载入 L1。
-TQue 事件保护 GM→L1→L0 和 MMAD→Fixpipe 依赖与槽复用。
+Gram 在一次 K 遍历内共享实虚输入，累计两个 L0C 输出。
+L1 实虚 tile 各使用两槽预取，L0A/L0B 各两槽。MTE1 依次搬入
+Ax、Bx、Ay、By。Ax 和 Bx 就绪后即可启动第一条 MMAD。
+每个操作数在最后一次使用后释放，三次乘法的累加顺序保持不变。
+
+Apply 原位更新 B 和 V。每次从 GM 读入最多 256 列到 L1，在 L0B
+按最多 128 列分片。两个 L0C 队列槽各有 64 KiB，每槽保存同一片的实部和
+虚部，各占 64×128 个 FP32 元素。尾片只有 64 列时仍使用固定的虚部偏移，
+Fixpipe 只写有效列。四次实乘完成入队后才取出旧槽并写回，旧槽记录矩阵内
+绝对列号，允许跨 L1 分片保留。每个矩阵的末片单独排空，B 和 V 不共享待写结果。
+
+上述依赖由单个 AIC 上的 TQue 事件保护。可对照
+[`GramFused` 和 `StoreApply`](../src/blocked_cube.hpp) 的 EnQue、DeQue、
+FreeTensor 以及 [`RowProduct`](../src/cube_product.hpp) 的双槽 L0C 用法。
+ApplyJob 在发布行版本前沿用本核 PIPE_ALL，保证两侧 Fixpipe 写回已完成。
 
 AIV 的局部 64×64 Gram、旋转、临时数据和 Gather 索引全部位于 UB。
 首个匹配执行完整局部轮转，后续匹配只执行跨块轮转。
@@ -47,7 +121,10 @@ AIV 的局部 64×64 Gram、旋转、临时数据和 Gather 索引全部位于 U
 
 | 相位 | 参与集合 | 完成与可见性要求 |
 |---|---|---|
+| PROBE_GRAM | 40 AIV | 所有局部复 Gram 写完后 AIV0 归约 |
+| PLAN_READY | 20 AIC、40 AIV | 计划已发布，允许读计划和复用 product |
 | INITIALIZED | C AIC、2C AIV | B 与 V 初始化完成，随后全体 MIX 屏障 |
+| SEED_READY、SEED_UNPACKED、SEED_PROJECT | 同上 | 依次发布 FP16 副本、解包后的 FP32 行以及排序归一化的 Y |
 | CACHE_RESET、MAILBOX_RESET | 同上 | AIV 分区重置版本与 mailbox，全部端点到达后启动迭代 |
 | GRAM_READY | 每 pair 的 AIC、AIV | AIC 两个 Fixpipe 与本地队列完成后发布 epoch，AIV 等待匹配 epoch |
 | ROTATION_READY | 每 pair 的 AIV、AIC | AIV 完成 Q 的 MTE3 后发布 epoch，AIC 等待匹配 epoch |
@@ -69,7 +146,11 @@ AIV owner 为 2*(pair mod C)+(pair/C) mod 2。每个 owner 按轮与 pair 顺序
 处理，Gram 与局部旋转可重叠，空闲端点仍参加轮末屏障。
 
 `on` 用块完成版本连接相邻轮。AIC 在两个输入块 slot 1 均等于当前匹配
-序号后启动 Gram。Apply 完成后发布两个块的下一版本，恒等旋转与缓存跳过
+序号后启动 Gram。核号为 i 的 AIC 依次处理 i、i+C、i+2C 等配对，
+两个 AIV 交替接收。AIC 先发布当前 Gram，再消费同核序列中落后两对的
+旋转并更新 B、V。最后两次循环只排空剩余配对。任务不足两对的核只等待
+已发布的任务，空闲核仍参加扫描末的全体屏障。
+Apply 完成后发布两个块的下一版本，恒等旋转与缓存跳过
 也推进版本。每块每轮恰好一个 owner，依赖从前一轮指向后一轮。固定 pair
 的 scratch 在 owner 完成前一轮 Apply 后才复用。扫描末尾仍使用全体屏障。
 
@@ -79,7 +160,8 @@ epoch 按实际 matching 数递增。短 XOR 前缀的轮数变化不会产生�
 ## QR、前缀与停止
 
 刷新前可执行 0..8 次初始扫描。该阶段省去末尾随后会被刷新覆盖的只检查
-扫描。QR 选基将 B 的 Gram 做复数 Householder QR，并同时变换 B、V。
+扫描。QR 选基默认对 B 的 Gram 做复数 Householder QR，并同时变换 B、V。
+启用 FP16 预处理时，首次 QR 改用上文的交叉投影 W。
 最终在只读输入上刷新 B=A·V，再以相同 FP32 判据精化。
 
 首次 QR 前没有初始扫描且 K=Kpad 时，V 为完整单位矩阵，可将提取的 Qᴴ

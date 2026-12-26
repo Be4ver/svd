@@ -291,8 +291,12 @@ public:
         }
         WaitRound();
     }
-    __aicore__ inline void NormsAndSort() {
-        SetPhase(Output);
+    template<bool seed=false> __aicore__ inline void NormsAndSort() {
+        if constexpr(seed) {
+            // product has four disjoint planes until the first QR. Preserve B/V.
+            b=product;
+            uout=product[2*p->hp*p->kp];
+        } else SetPhase(Output);
         for(int j=lane;j<p->k;j+=workers) {
             float alpha,beta,gr,gi;
             Gram(j,j,alpha,beta,gr,gi);
@@ -306,21 +310,27 @@ public:
                 Clean(norms,j*16);
                 cr.SetValue(j,norms.GetValue(j*16)); ix.SetValue(j,j);
             }
-            for(int j=1;j<p->k;++j) {
-                const float s=cr.GetValue(j); const int index=ix.GetValue(j);
-                int q=j;
-                while(q>0 && cr.GetValue(q-1)<s) {
-                    cr.SetValue(q,cr.GetValue(q-1)); ix.SetValue(q,ix.GetValue(q-1)); --q;
+            // Shell sort, ordered by (-norm, original index) even on equal norms.
+            for(int gap=p->k/2;gap>0;gap/=2) {
+                for(int j=gap;j<p->k;++j) {
+                    const float s=cr.GetValue(j); const int index=ix.GetValue(j);
+                    int q=j;
+                    while(q>=gap) {
+                        const float prev=cr.GetValue(q-gap); const int id=ix.GetValue(q-gap);
+                        if(prev>s || (prev==s && id<index)) break;
+                        cr.SetValue(q,prev); ix.SetValue(q,id); q-=gap;
+                    }
+                    cr.SetValue(q,s); ix.SetValue(q,index);
                 }
-                cr.SetValue(q,s); ix.SetValue(q,index);
             }
             for(int j=0;j<p->k;++j) { sigma.SetValue(j,cr.GetValue(j)); order.SetValue(j,ix.GetValue(j)); }
             for(int j=0;j<p->kp;j+=16) { Clean(sigma,j); Clean(order,j); }
         }
         WaitRound();
-        for(int j=lane;j<p->k;j+=workers) {
+        for(int j=lane;j<(seed?p->kp:p->k);j+=workers) {
             Clean(order,j); Clean(sigma,j);
-            const int from=order.GetValue(j); const float s=sigma.GetValue(j);
+            const int from=j<p->k?order.GetValue(j):j;
+            const float s=j<p->k?sigma.GetValue(j):0.f;
             for(int off=0;off<p->hp;off+=C) {
                 const int n=min(C,p->hp-off);
                 DataCopy(z,b[from*p->hp+off],n);
@@ -332,6 +342,7 @@ public:
                 DataCopy(uout[p->hp*p->kp+j*p->hp+off],z[C],n);
                 PipeBarrier<PIPE_ALL>();
             }
+            if constexpr(seed) continue;
             for(int off=0;off<p->kp;off+=C) {
                 const int n=min(C,p->kp-off);
                 DataCopy(z,v[from*p->kp+off],n);
@@ -421,18 +432,17 @@ public:
 
 // No row/column permutations occur while Cube consumes V and the immutable A.
 // Each real product has a fresh TPipe and completes its Fixpipe events.
-__aicore__ inline void RefreshProduct(Plan p,int part) {
+__aicore__ inline void RefreshProduct(Plan p,int part,bool wideTiles=false) {
 #ifdef __DAV_C220_CUBE__
     const int64_t start=GetSystemCycle();
     TPipe pipe;
-    RowProduct<float,64> product;
     const int h=p->hp,k=p->kp;
     const int vp=(part==1 || part==3)?1:0;
     const int ap=(part==1 || part==2)?1:0;
-    product.Run(pipe,reinterpret_cast<GM_ADDR>(p->v+int64_t(vp)*k*k*4),
+    ProjectRows(pipe,reinterpret_cast<GM_ADDR>(p->v+int64_t(vp)*k*k*4),
                 reinterpret_cast<GM_ADDR>(p->acube+int64_t(ap)*h*k*4),
                 reinterpret_cast<GM_ADDR>(p->product+int64_t(part)*h*k*4),
-                h,64,0,k,k);
+                k,h,k,wideTiles);
     auto trace=Global<int64_t>(p->trace);
     const int off=(2*p->cores+GetBlockIdx())*8;
     const int64_t prior=Read(trace,off+RefreshTicks);
@@ -468,6 +478,7 @@ __aicore__ inline void SolveOriginal(cgesvdj::Plan p) {
     MixedBarrier(); // OUTPUT_DONE releases all buffers to the host.
 }
 
+#include "adaptive_plan.hpp"
 #include "blocked_cube.hpp"
 #include "blocked_vector.hpp"
 #include "qr_basis.hpp"
@@ -485,7 +496,9 @@ __aicore__ inline void FinalizeBlocked(Plan p) {
 #endif
     MixedBarrier(); // OUTPUT_DONE releases both singular-vector matrices.
 }
+template<class T=float>
 __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=false) {
+    constexpr bool seed=sizeof(T)==2;
     auto status=Global<int64_t>(p->status);
     auto lanes=Global<int64_t>(p->lanes);
     auto trace=Global<int64_t>(p->trace);
@@ -512,15 +525,15 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
         MixedBarrier(); // MAILBOX_RESET releases per-pair Gram/rotation epochs for this stage.
     }
 #ifdef __DAV_C220_VEC__
-    ComplexBlockVector solver(p,false);
-    if(GetBlockIdx()==0) Write(status,PhaseId,Jacobi);
+    ComplexBlockVector<T> solver(p,false);
+    if(GetBlockIdx()==0) Write(status,PhaseId,seed?SeedJacobi:Jacobi);
 #else
-    ComplexBlockCube solver(p);
+    ComplexBlockCube<T> solver(p);
 #endif
     int64_t sequence=0;
     // Refresh always follows the initial stage. Its terminal check would
     // be discarded, so only the final stage needs a check-only sweep.
-    const int stop=limit+(refinement || !p->refresh?1:0);
+    const int stop=seed?limit:limit+(refinement || !p->refresh?1:0);
     for(int sweep=0;sweep<stop;++sweep) {
         int active=0;
         const int nb=p->kp/32;
@@ -536,37 +549,29 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                 const int64_t epoch=sequence+round+1;
 #ifdef __DAV_C220_CUBE__
                 if(p->pipeline==2) {
-                    // One-pair lookahead.  AIC computes the next independent
-                    // Gram while the AIV assigned to the previous pair is
-                    // producing its rotation.  This keeps the Cube path
-                    // active without changing the per-pair mailbox contract.
+                    // Give both AIV lanes work before waiting for an Apply.
+                    // Each pair retains its own scratch, flag and epoch until
+                    // the same owner publishes its two updated rows.
                     const int first=GetBlockIdx();
-                    int previous=-1;
-                    for(int pair=first;pair<count;pair+=p->cores) {
-                        int64_t start=GetSystemCycle();
-                        solver.WaitRows(pair,matching,epoch-1);
-                        waiting+=GetSystemCycle()-start; start=GetSystemCycle();
-                        solver.GramJob(pair,matching,sweep==limit || round==0);
-                        gramTicks+=GetSystemCycle()-start;
-                        Write(lanes,(base+pair)*8,epoch);
-
+                    const int ahead=2*p->cores;
+                    for(int pair=first;pair<count+ahead;pair+=p->cores) {
+                        if(pair<count) {
+                            int64_t start=GetSystemCycle();
+                            solver.WaitRows(pair,matching,epoch-1);
+                            waiting+=GetSystemCycle()-start; start=GetSystemCycle();
+                            solver.GramJob(pair,matching,sweep==limit || round==0);
+                            gramTicks+=GetSystemCycle()-start;
+                            Write(lanes,(base+pair)*8,epoch);
+                        }
+                        const int previous=pair-ahead;
                         if(previous>=0) {
-                            start=GetSystemCycle();
+                            int64_t start=GetSystemCycle();
                             WaitEpoch(lanes,(base+count+previous)*8,epoch);
                             waiting+=GetSystemCycle()-start; start=GetSystemCycle();
                             if(sweep<limit) solver.ApplyJob(previous,matching);
                             solver.PublishRows(previous,matching,epoch);
                             applyTicks+=GetSystemCycle()-start;
                         }
-                        previous=pair;
-                    }
-                    if(previous>=0) {
-                        int64_t start=GetSystemCycle();
-                        WaitEpoch(lanes,(base+count+previous)*8,epoch);
-                        waiting+=GetSystemCycle()-start; start=GetSystemCycle();
-                        if(sweep<limit) solver.ApplyJob(previous,matching);
-                        solver.PublishRows(previous,matching,epoch);
-                        applyTicks+=GetSystemCycle()-start;
                     }
                 } else {
                     for(int pair=GetBlockIdx();pair<count;pair+=p->cores) {
@@ -635,12 +640,18 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
 #ifdef __DAV_C220_VEC__
         if(GetBlockIdx()==0) {
             int total=0; for(int i=0;i<2*p->cores;++i) total+=Read(lanes,i*8);
-            status.SetValue(Sweeps,prior+sweep+(total && sweep<limit?1:0));
-            status.SetValue(Converged,total==0?1:0); Clean(status);
+            if constexpr(seed) {
+                status.SetValue(SeedSweeps,sweep+1);
+                status.SetValue(SeedStopped,total==0?1:0);
+            } else {
+                status.SetValue(Sweeps,prior+sweep+(total && sweep<limit?1:0));
+                status.SetValue(Converged,total==0?1:0);
+            }
+            Clean(status);
         }
 #endif
         MixedBarrier(); // SWEEP_STATUS publishes the uniform stop decision.
-        if(!band && !coarse && Read(status,Converged)) break;
+        if(!band && !coarse && !(seed && p->fixedSeed) && Read(status,seed?SeedStopped:Converged)) break;
     }
 #ifdef __DAV_C220_VEC__
     const int offset=GetBlockIdx()*8;
@@ -656,21 +667,83 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
     Write(trace,offset+WaitTicks,Read(trace,offset+WaitTicks)+waiting);
     Write(trace,offset+Tasks,Read(trace,offset+Tasks)+tasks);
 }
+#ifdef __DAV_C220_VEC__
+// uout aliases the consumed input. The FP32 B and V remain unchanged
+// throughout the seed. Each lane owns disjoint chunks in both planes.
+template<bool pack> __aicore__ inline void ConvertSeed(Plan p) {
+    constexpr int chunk=8192;
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> work;
+    pipe.InitBuffer(work,chunk*(sizeof(float)+sizeof(half)));
+    auto x=work.Get<float>();
+    auto y=x[chunk].ReinterpretCast<half>();
+    auto fp=Global<float>(pack?p->b:p->product);
+    auto low=Global<half>(p->uout);
+    const int size=2*p->hp*p->kp;
+    for(int off=GetBlockIdx()*chunk;off<size;off+=2*p->cores*chunk) {
+        const int n=min(chunk,size-off);
+        if constexpr(pack) {
+            DataCopy(x,fp[off],n); PipeBarrier<PIPE_ALL>();
+            Cast(y,x,RoundMode::CAST_RINT,n); PipeBarrier<PIPE_ALL>();
+            DataCopy(low[off],y,n);
+        } else {
+            DataCopy(y,low[off],n); PipeBarrier<PIPE_ALL>();
+            Cast(x,y,RoundMode::CAST_NONE,n); PipeBarrier<PIPE_ALL>();
+            DataCopy(fp[off],x,n);
+        }
+        PipeBarrier<PIPE_ALL>(); // Drain the lane's store before reusing its UB.
+    }
+}
+#endif
+__aicore__ inline void SeedBasis(Plan p,int limit) {
+#ifdef __DAV_C220_VEC__
+    const int64_t start=GetSystemCycle();
+    ConvertSeed<true>(p);
+#endif
+    MixedBarrier(); // SEED_READY: all AIV stores to uout precede half Gram loads.
+    BlockedSweeps<half>(p,limit,0);
+    // The last SWEEP_STATUS follows all AIC Apply stores, including the tail.
+#ifdef __DAV_C220_VEC__
+    ConvertSeed<false>(p);
+#endif
+    MixedBarrier(); // SEED_UNPACKED publishes both FP32 planes to all sorting lanes.
+#ifdef __DAV_C220_VEC__
+    { VectorSolver solver(p); solver.NormsAndSort<true>(); }
+#endif
+    MixedBarrier(); // SEED_PROJECT publishes sorted unit rows to all AICs.
+#ifdef __DAV_C220_VEC__
+    if(GetBlockIdx()==0) Write(Global<int64_t>(p->status),SeedTicks,GetSystemCycle()-start);
+#endif
+}
 __aicore__ inline void SolveBlocked(Plan p) {
+    int seedCap=p->seedCap,steps=p->basisSteps;
+    bool structured=(p->reserved2&kStructured)!=0;
+    if(p->plan) {
+#ifdef __DAV_C220_VEC__
+        ProbePlan(p);
+#endif
+        MixedBarrier(); // PLAN_READY: all 60 endpoints consume the same plan before reusing product.
+        auto report=Global<int32_t>(p->plan);
+        Clean(report);
+        if(seedCap<0) seedCap=report.GetValue(adaptive::Cap);
+        if(steps<0) steps=report.GetValue(adaptive::Steps);
+        structured=report.GetValue(adaptive::Product)!=0;
+    }
     InitializeBlocked(p);
     BlockedSweeps(p,p->refresh?min(int(p->initialSweeps),int(p->maxSweeps)):int(p->maxSweeps),0);
+    if(seedCap) SeedBasis(p,seedCap);
 #ifdef __DAV_C220_CUBE__
     const int64_t basisStart=GetSystemCycle();
 #endif
-    for(int step=0;step<p->basisSteps;++step)
+    for(int step=0;step<steps;++step)
         QrBasis(p,step==0 && p->k==p->kp && min(int(p->initialSweeps),int(p->maxSweeps))==0,
-                step+1==p->basisSteps && p->refresh);
+                step+1==steps && p->refresh,step==0 && seedCap>0,structured);
 #ifdef __DAV_C220_CUBE__
-    if(p->basisSteps) Write(Global<int64_t>(p->trace),
+    if(steps) Write(Global<int64_t>(p->trace),
         (2*p->cores+GetBlockIdx())*8+FinalizeTicks,GetSystemCycle()-basisStart);
 #endif
     if(p->refresh) {
-        for(int part=0;part<4;++part) RefreshProduct(p,part);
+        for(int part=0;part<4;++part) RefreshProduct(p,part,structured);
         MixedBarrier(); // REFRESH_READY publishes the four complete products.
 #ifdef __DAV_C220_VEC__
         { VectorSolver solver(p); solver.MergeRefresh(); }

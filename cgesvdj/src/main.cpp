@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -16,10 +17,14 @@
 #include <acl/acl.h>
 #include "aclrtlaunch_cgesvdj_kernel.h"
 #include "contract.hpp"
+#include "adaptive_plan.hpp"
 
 namespace fs = std::filesystem;
 using Complex = std::complex<float>;
 static_assert(sizeof(Complex)==8, "complex64 file representation");
+// Limit the working set of strided reads/writes when converting between
+// interleaved rows and the device's planar column-major matrices.
+static constexpr int kPackRows=16;
 
 static void Check(aclError rc,const char* call) {
     if(rc!=ACL_SUCCESS) throw std::runtime_error(std::string(call)+" failed, ACL "+std::to_string(rc));
@@ -83,6 +88,11 @@ static bool Switch(const std::string& value) {
 }
 struct Config {
     int device=0,m=0,n=0,cores=20,sweeps=100,repeat=1,block=0,basis=0,band=0,pipeline=0,initial=2,local=1,coarse=0;
+    int fp16=0;
+    bool adaptive=true,tune=false,structured=false;
+    bool manualBlock=false,manualBasis=false,manualSeed=false,manualProduct=false;
+    bool manualInitial=false,manualPipeline=false;
+    std::string product="fp32";
     float tolerance=1e-6f,weak=1e-6f,coarseTolerance=1e-3f;
     bool refresh=true,wantU=true,wantVh=true,skipUnchanged=true,bandCycle=false,coarseHF32=false;
     fs::path input,output;
@@ -90,7 +100,8 @@ struct Config {
 static Config Parse(int argc,char** argv) {
     if(argc<6) throw std::runtime_error(
         "usage cgesvdj_main DEVICE M N INPUT_DIR OUTPUT_DIR [--cores 1..20] "
-        "[--max-sweeps N] [--tolerance T] [--weak-relative T] [--refresh on|off] "
+        "[--plan adaptive|legacy] [--basis-product fp32|structured-fp32] "
+        "[--max-sweeps N] [--tolerance T] [--weak-relative T] [--refresh on|off] [--fp16-sweeps 0..4|auto] "
         "[--compute-u on|off] [--compute-vh on|off] [--repeat N] [--block 0|32] [--basis-steps 0..4] [--band-passes 0..8] [--band-cycle on|off] [--skip-unchanged on|off] [--pipeline on|round|off] [--initial-sweeps 0..8] [--local-sweeps 1..4] [--coarse-sweeps 0..8] [--coarse-tolerance T] [--coarse-hf32 on|off]");
     Config c;
     c.device=Integer(argv[1]); c.m=Integer(argv[2]); c.n=Integer(argv[3]); c.input=argv[4]; c.output=argv[5];
@@ -105,10 +116,27 @@ static Config Parse(int argc,char** argv) {
         else if(key=="--compute-u") c.wantU=Switch(value);
         else if(key=="--compute-vh" || key=="--compute-vt") c.wantVh=Switch(value);
         else if(key=="--repeat") c.repeat=Integer(value);
-        else if(key=="--block") c.block=Integer(value);
-        else if(key=="--basis-steps") c.basis=Integer(value);
+        else if(key=="--block") { c.block=Integer(value); c.manualBlock=true; }
+        else if(key=="--basis-steps") { c.basis=Integer(value); c.manualBasis=true; }
+        else if(key=="--plan") {
+            if(value!="adaptive" && value!="legacy") throw std::runtime_error("expected adaptive or legacy");
+            c.adaptive=value=="adaptive";
+        }
+        else if(key=="--basis-product") {
+            if(value!="fp32" && value!="structured-fp32")
+                throw std::runtime_error("expected fp32 or structured-fp32");
+            c.manualProduct=true; c.product=value;
+        }
+        else if(key=="--fp16-sweeps") {
+            c.manualSeed=value!="auto";
+            if(value=="auto") c.fp16=-1;
+            else {
+                c.fp16=Integer(value);
+                if(c.fp16<0 || c.fp16>4) throw std::runtime_error("fp16 sweeps must be auto or 0..4");
+            }
+        }
         else if(key=="--band-passes") c.band=Integer(value);
-        else if(key=="--initial-sweeps") c.initial=Integer(value);
+        else if(key=="--initial-sweeps") { c.initial=Integer(value); c.manualInitial=true; }
         else if(key=="--local-sweeps") c.local=Integer(value);
         else if(key=="--coarse-sweeps") c.coarse=Integer(value);
         else if(key=="--coarse-tolerance") c.coarseTolerance=Positive(value);
@@ -116,6 +144,7 @@ static Config Parse(int argc,char** argv) {
         else if(key=="--coarse-hf32") c.coarseHF32=Switch(value);
         else if(key=="--skip-unchanged") c.skipUnchanged=Switch(value);
         else if(key=="--pipeline") {
+            c.manualPipeline=true;
             if(value!="off" && value!="round" && value!="on")
                 throw std::runtime_error("pipeline must be off, round or on");
             c.pipeline=value=="on"?2:value=="round"?1:0;
@@ -128,8 +157,28 @@ static Config Parse(int argc,char** argv) {
         throw std::runtime_error("invalid cores, max-sweeps or repeat");
     if(c.tolerance>=1 || c.weak>=1 || c.coarseTolerance>=1) throw std::runtime_error("relative thresholds must be smaller than 1");
     if(c.block!=0 && c.block!=32) throw std::runtime_error("block must be 0 or 32");
+    const int k=std::min(c.m,c.n);
+    // PACO excludes the rectangular direct-QR regime from its joint probe.
+    // On these inputs keep the existing complex path and user options.
+    const bool eligible=k>=512 && !(c.m!=c.n && k<=512);
+    c.tune=c.adaptive && eligible && c.cores==20 && c.refresh &&
+           (!c.manualBlock || c.block==32) && (!c.manualBasis || c.basis!=0);
+    if(c.tune) {
+        c.block=32;
+        if(!c.manualInitial) c.initial=0;
+        if(!c.manualPipeline) c.pipeline=2;
+        if(!c.manualSeed) c.fp16=-1;
+        if(!c.manualProduct && k>=1024) c.product="structured-fp32";
+    }
+    c.structured=c.product=="structured-fp32" && k>=512 && k%128==0 && eligible;
     if(c.basis<0 || c.basis>4 || (c.basis && (c.block!=32 || c.cores!=20 || !c.refresh)))
         throw std::runtime_error("basis steps require block 32, 20 cores and refresh on");
+    if(c.tune && !c.manualBasis) c.basis=-1; // The NPU supplies the effective step count.
+    if(c.manualProduct && !c.basis) throw std::runtime_error("basis product requires QR basis steps");
+    // An explicit auto request has the same fallback as an omitted cap on
+    // small and direct-QR shapes. A forced positive cap always needs a basis.
+    if(c.fp16 && !c.basis && !(c.adaptive && !eligible && c.fp16<0))
+        throw std::runtime_error("FP16 preprocessing requires --basis-steps 1..4");
     if(c.band<0 || c.band>8 || (c.band && (c.block!=32 || !c.refresh)))
         throw std::runtime_error("band passes require block 32 and refresh on");
     if(c.coarse<0 || c.coarse>8) throw std::runtime_error("coarse sweeps must be 0..8");
@@ -138,6 +187,51 @@ static Config Parse(int argc,char** argv) {
     if(fs::absolute(c.input).lexically_normal()==fs::absolute(c.output).lexically_normal())
         throw std::runtime_error("input and output directories must differ");
     return c;
+}
+
+struct SeedPlan {
+    int cap;
+    const char* reason;
+    double score=-1;
+};
+static SeedPlan SelectSeed(const Config& c,const std::vector<float>& packed,
+                           const std::vector<double>& squares,int h,int hp,int kp) {
+    if(c.fp16>=0) return {c.fp16,c.fp16?"fixed":"disabled"};
+    const int k=int(squares.size());
+    if(k<512) return {0,"small"};
+    // PACO's sample statistic, with squared magnitudes of complex inner products.
+    constexpr int samples=16;
+    std::array<int,samples> ix{};
+    double largest=0,peak=0,sum=0;
+    int small=0,pairs=0;
+    for(int j=0;j<samples;++j) {
+        ix[j]=(2*j+1)*k/(2*samples);
+        largest=std::max(largest,squares[ix[j]]);
+    }
+    const int plane=hp*kp;
+    for(int j:ix) {
+        if(squares[j]<=largest*0x1p-20) ++small;
+        for(int i:ix) {
+            if(i>=j || !squares[i] || !squares[j]) continue;
+            double re=0,im=0;
+            for(int r=0;r<h;++r) {
+                const int a=i*hp+r,b=j*hp+r;
+                const double ar=packed[a],ai=packed[plane+a],br=packed[b],bi=packed[plane+b];
+                re+=ar*br+ai*bi; im+=ar*bi-ai*br;
+            }
+            const double corr=(re*re+im*im)/(squares[i]*squares[j]);
+            peak=std::max(peak,corr); sum+=corr; ++pairs;
+        }
+    }
+    const double score=pairs?k*sum/pairs:0;
+    if(small>=4 || peak>=0.999*0.999) return {0,"graded-or-dependent",score};
+    if(peak<=1e-10) return {0,"nearly-orthogonal",score};
+    if(score>1.8) return {0,"concentrated",score};
+    // On 910B3 the conversion, sorting and projection barely break even at
+    // k=2048. Extra sweeps paid off only at the largest measured size.
+    if(k<4096) return {0,"small",score};
+    if(score<0.5) return {0,"weak-correlation",score};
+    return {k==cgesvdj::kMaxDimension?4:1,"general",score};
 }
 
 int main(int argc,char** argv) try {
@@ -162,18 +256,29 @@ int main(int argc,char** argv) try {
     const int h=std::max(c.m,c.n),k=std::min(c.m,c.n),hp=(h+63)/64*64,kp=(k+63)/64*64;
     const size_t hk=size_t(hp)*kp,kk=size_t(kp)*kp;
     std::vector<float> packed(2*hk,0.f),cube(c.refresh?2*hk:0,0.f);
-    double maxColumn=0;
-    for(int col=0;col<k;++col) {
-        double norm=0;
-        for(int row=0;row<h;++row) {
-            const auto x=wide?std::conj(raw[size_t(col)*c.n+row]):raw[size_t(row)*c.n+col];
-            const float re=static_cast<float>(x.real()/scale),im=static_cast<float>(x.imag()/scale);
-            packed[size_t(col)*hp+row]=re; packed[hk+size_t(col)*hp+row]=im;
-            if(c.refresh) { cube[size_t(row)*kp+col]=re; cube[hk+size_t(row)*kp+col]=im; }
-            norm+=double(re)*re+double(im)*im;
+    std::vector<double> columnSquares(k,0.0);
+    for(int first=0;first<h;first+=kPackRows) {
+        const int last=std::min(first+kPackRows,h);
+        for(int col=0;col<k;++col) {
+            double norm=columnSquares[col];
+            for(int row=first;row<last;++row) {
+                const auto x=wide?std::conj(raw[size_t(col)*c.n+row]):raw[size_t(row)*c.n+col];
+                const float re=static_cast<float>(x.real()/scale),im=static_cast<float>(x.imag()/scale);
+                packed[size_t(col)*hp+row]=re; packed[hk+size_t(col)*hp+row]=im;
+                if(c.refresh) { cube[size_t(row)*kp+col]=re; cube[hk+size_t(row)*kp+col]=im; }
+                norm+=double(re)*re+double(im)*im;
+            }
+            columnSquares[col]=norm;
         }
-        maxColumn=std::max(maxColumn,norm);
     }
+    const double maxColumn=*std::max_element(columnSquares.begin(),columnSquares.end());
+    auto seed=c.tune?SeedPlan{c.fp16,c.manualSeed?"fixed":"adaptive"}:
+              (c.adaptive && !c.basis && c.fp16<0)?SeedPlan{0,"standard"}:
+              SelectSeed(c,packed,columnSquares,h,hp,kp);
+    int steps=c.basis,sampleSmall=0;
+    double sampleMax=-1;
+    const char* reason="standard";
+    namespace ad=cgesvdj::adaptive;
     Runtime runtime(c.device);
     int64_t aic=0,aiv=0;
     ACL(aclrtGetDeviceInfo(c.device,ACL_DEV_ATTR_AICORE_CORE_NUM,&aic));
@@ -197,7 +302,7 @@ int main(int argc,char** argv) try {
         qrEye.Upload(eye.data());
     }
     const int blockCount=c.block?kp/32:0;
-    Buffer lanes((2*c.cores+(c.block?3*kp/64:0))*64),status(64),trace(3*c.cores*64),
+    Buffer report(64),lanes((2*c.cores+(c.block?3*kp/64:0))*64),status(64),trace(3*c.cores*64),
                  rowVersions(c.block?size_t(blockCount)*64:64),
                  pairCache(c.block?size_t(blockCount)*blockCount*64:64),descriptor(sizeof(cgesvdj::Args));
     if(c.refresh) acube.Upload(cube.data());
@@ -211,16 +316,22 @@ int main(int argc,char** argv) try {
     p.qrWork=qrWork.Address(); p.qrGather=qrGather.Address(); p.qrEye=qrEye.Address(); p.basisSteps=c.basis;
     p.bandPasses=c.band;
     p.reserved2=(debug && c.block && k==64?1u:0u)|(c.bandCycle?2u:0u)|(c.coarseHF32?4u:0u)|(uint32_t(c.local-1)<<8)|(uint32_t(c.coarse)<<16);
+    p.reserved2|=c.structured?cgesvdj::kStructured:0u;
+    p.plan=c.tune?report.Address():0;
+    p.seedCap=seed.cap;
+    p.fixedSeed=c.tune && c.manualSeed;
     p.h=h; p.k=k; p.hp=hp; p.kp=kp; p.cores=c.cores; p.maxSweeps=c.sweeps; p.refresh=c.refresh;
     p.tolerance=c.tolerance; p.weakRelative=c.weak; p.coarseTolerance=c.coarseTolerance;
     p.floorSquared=static_cast<float>(maxColumn*1e-14); p.abi=cgesvdj::kAbi;
     descriptor.Upload(&p);
     std::vector<float> milliseconds;
+    std::vector<double> probeMs(c.repeat);
     std::vector<std::array<int64_t,8>> summaries;
     for(int rep=0;rep<c.repeat;++rep) {
         a.Upload(packed.data()); // Restore the aliased input before each independent launch.
         ACL(aclrtMemset(status.ptr,status.bytes,0,status.bytes));
         ACL(aclrtMemset(trace.ptr,trace.bytes,0,trace.bytes));
+        if(c.tune) ACL(aclrtMemset(report.ptr,report.bytes,0,report.bytes));
         Event begin,end;
         ACL(aclrtRecordEvent(begin.value,runtime.stream));
         ACL(ACLRT_LAUNCH_KERNEL(cgesvdj_kernel)(c.cores,runtime.stream,descriptor.ptr));
@@ -228,6 +339,25 @@ int main(int argc,char** argv) try {
         ACL(aclrtSynchronizeStream(runtime.stream));
         float ms=0; ACL(aclrtEventElapsedTime(&ms,begin.value,end.value)); milliseconds.push_back(ms);
         const auto values=status.Download<int64_t>();
+        if(c.tune) {
+            const auto fields=report.Download<int32_t>();
+            auto real=[&](int i) { float x; std::memcpy(&x,&fields[i],sizeof(x)); return x; };
+            const int cap=c.manualSeed?c.fp16:fields[ad::Cap];
+            const int count=c.manualBasis?c.basis:fields[ad::Steps];
+            if(fields[ad::Version]!=ad::version || fields[ad::Product]!=int(c.structured) ||
+               cap<0 || cap>4 || count<1 || count>4 || !std::isfinite(real(ad::Score)) ||
+               !std::isfinite(real(ad::MaxCos)) || fields[ad::ReasonId]<ad::Graded ||
+               fields[ad::ReasonId]>ad::General || values[cgesvdj::SeedSweeps]>cap ||
+               (cap>0 && values[cgesvdj::SeedSweeps]<1) ||
+               (p.fixedSeed && values[cgesvdj::SeedSweeps]!=cap) ||
+               (rep && (seed.cap!=cap || steps!=count)))
+                throw std::runtime_error("invalid or inconsistent NPU schedule");
+            sampleMax=real(ad::MaxCos); sampleSmall=fields[ad::Small];
+            reason=ad::Name(fields[ad::ReasonId]);
+            seed={cap,c.manualSeed?"fixed":reason,real(ad::Score)};
+            steps=count;
+            probeMs[rep]=(fields[ad::SampleTicks]+fields[ad::GramWaitTicks]+fields[ad::DecisionTicks])/50000.0;
+        }
         std::array<int64_t,8> summary{}; std::copy(values.begin(),values.end(),summary.begin()); summaries.push_back(summary);
         if(summary[cgesvdj::Error] || summary[cgesvdj::PhaseId]!=cgesvdj::Complete)
             throw std::runtime_error("device output completion failed, error="+std::to_string(summary[cgesvdj::Error])+
@@ -254,10 +384,14 @@ int main(int argc,char** argv) try {
     Write(c.output/"sigma.bin",s);
     if(c.wantU) {
         std::vector<Complex> u(size_t(c.m)*k);
-        for(int row=0;row<c.m;++row) for(int col=0;col<k;++col) {
-            const auto& src=wide?shortSide:longSide;
-            const size_t plane=wide?kk:hk,offset=size_t(col)*(wide?kp:hp)+row;
-            u[size_t(row)*k+col]={src[offset],src[plane+offset]};
+        const auto& src=wide?shortSide:longSide;
+        const size_t plane=wide?kk:hk;
+        for(int first=0;first<c.m;first+=kPackRows) {
+            const int last=std::min(first+kPackRows,c.m);
+            for(int col=0;col<k;++col) for(int row=first;row<last;++row) {
+                const size_t offset=size_t(col)*(wide?kp:hp)+row;
+                u[size_t(row)*k+col]={src[offset],src[plane+offset]};
+            }
         }
         Write(c.output/"U.bin",u);
     } else fs::remove(c.output/"U.bin");
@@ -283,7 +417,14 @@ int main(int argc,char** argv) try {
     std::ofstream metrics(c.output/"metrics.json");
     metrics<<std::setprecision(9)<<"{\n  \"algorithm\": \"complex_one_sided_jacobi\",\n"
            <<"  \"cann\": \"8.2.RC1\",\n  \"abi\": "<<cgesvdj::kAbi<<",\n  \"block\": "<<c.block
-           <<",\n  \"basis_steps\": "<<c.basis<<",\n  \"band_passes\": "<<c.band
+           <<",\n  \"plan\": \""<<(c.adaptive?"adaptive":"legacy")<<"\",\n  \"adaptive_active\": "<<(c.tune?"true":"false")
+           <<",\n  \"plan_reason\": \""<<reason<<"\",\n  \"sample_max_cos\": "<<sampleMax
+           <<",\n  \"sample_small\": "<<sampleSmall<<",\n  \"basis_requested\": \""<<c.product<<"\""
+           <<",\n  \"basis_product\": \""<<(!steps?"none":c.structured?"structured-fp32":"fp32")<<"\""
+           <<",\n  \"structured_gram_steps\": "<<(c.structured?steps-int(seed.cap>0):0)
+           <<",\n  \"basis_steps\": "<<steps<<",\n  \"band_passes\": "<<c.band
+           <<",\n  \"fp16_mode\": \""<<(c.fp16<0?(c.tune?"adaptive":"auto"):"fixed")<<"\",\n  \"fp16_cap\": "<<seed.cap
+           <<",\n  \"fp16_reason\": \""<<seed.reason<<"\",\n  \"fp16_score\": "<<seed.score
            <<",\n  \"skip_unchanged\": "<<(c.skipUnchanged?"true":"false")
            <<",\n  \"pipeline_mode\": "<<c.pipeline
            <<",\n  \"initial_sweeps\": "<<c.initial
@@ -304,6 +445,9 @@ int main(int argc,char** argv) try {
     for(size_t i=0;i<milliseconds.size();++i) {
         if(i) metrics<<',';
         metrics<<"{\"kernel_ms\":"<<milliseconds[i]<<",\"sweeps\":"<<summaries[i][cgesvdj::Sweeps]
+               <<",\"probe_ms\":"<<probeMs[i]
+               <<",\"fp16_sweeps\":"<<summaries[i][cgesvdj::SeedSweeps]
+               <<",\"fp16_ms\":"<<summaries[i][cgesvdj::SeedTicks]/50000.0
                <<",\"converged\":"<<(summaries[i][cgesvdj::Converged]?"true":"false")<<'}';
         allConverged=allConverged && summaries[i][cgesvdj::Converged];
     }

@@ -134,5 +134,14 @@ public:
         for(int i=0;i<2;i++) WaitFlag<HardEvent::FIX_M>(i);
     }
 };
+
+// PACO's full products use 128-wide tiles when all three extents permit.
+// A 64-aligned tail keeps the original path for the entire multiplication.
+__aicore__ inline void ProjectRows(TPipe& pipe,GM_ADDR x,GM_ADDR y,GM_ADDR w,
+                                   int rows,int cols,int depth,bool wideTiles) {
+    if(wideTiles && (rows|cols|depth)%128==0)
+        RowProduct<float,128>().Run(pipe,x,y,w,cols,128,0,rows,depth);
+    else RowProduct<float,64>().Run(pipe,x,y,w,cols,64,0,rows,depth);
+}
 #endif
 } // namespace

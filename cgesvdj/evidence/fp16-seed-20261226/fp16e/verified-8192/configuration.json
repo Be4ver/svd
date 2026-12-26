@@ -1,0 +1,32 @@
+{
+  "complex_binary": "/home/zhushengrui/cgesvdj-opt-20261226.XQ3Jyt/fp16e/build/cgesvdj_main",
+  "real_binary": "/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/jacobi_svd_main",
+  "inputs": "gaussian-reference/8192",
+  "output": "fp16e/verified-8192",
+  "complex_block": 32,
+  "basis_steps": 2,
+  "fp16_sweeps": "auto",
+  "band_passes": 5,
+  "band_cycle": "on",
+  "pipeline": "on",
+  "skip_unchanged": "on",
+  "initial_sweeps": 0,
+  "local_sweeps": 1,
+  "coarse_sweeps": 2,
+  "coarse_tolerance": 0.001,
+  "coarse_hf32": "on",
+  "tolerance": 2e-06,
+  "kinds": [
+    "complex"
+  ],
+  "conditions": [
+    14094.306464240171
+  ],
+  "device": 0,
+  "probes": 16,
+  "timeout": 1800,
+  "samples": 1,
+  "complex_binary_sha256": "4d93bab352343bc597cc7a91ac6c834739c3f3904cabbf61f97893a0d0908c81",
+  "real_binary_sha256": "8835a845c4f41cb0bf32a6f8d2c58dd60c3c9fa64ece3daae451dadbf4135752",
+  "numpy": "1.26.4"
+}

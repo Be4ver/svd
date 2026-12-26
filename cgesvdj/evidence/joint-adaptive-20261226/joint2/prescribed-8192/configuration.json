@@ -1,0 +1,35 @@
+{
+  "complex_binary": "/home/zhushengrui/cgesvdj-opt-20261226.XQ3Jyt/joint2/build/cgesvdj_main",
+  "real_binary": "/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/jacobi_svd_main",
+  "inputs": "/home/zhushengrui/cgesvdj-opt-20261224/inputs-8192",
+  "output": "joint2/prescribed-8192",
+  "complex_block": 32,
+  "plan": "adaptive",
+  "basis_product": null,
+  "basis_steps": null,
+  "fp16_sweeps": null,
+  "band_passes": 5,
+  "band_cycle": "on",
+  "pipeline": "on",
+  "skip_unchanged": "on",
+  "initial_sweeps": 0,
+  "local_sweeps": 1,
+  "coarse_sweeps": 2,
+  "coarse_tolerance": 0.001,
+  "coarse_hf32": "on",
+  "tolerance": 2e-06,
+  "kinds": [
+    "complex"
+  ],
+  "conditions": [
+    100.0,
+    10000.0
+  ],
+  "device": 0,
+  "probes": 16,
+  "timeout": 1800,
+  "samples": 1,
+  "complex_binary_sha256": "345f38167b985eaaf624c8eafd9c0fb050c114c80f5beb071e61e8dfb9fabe03",
+  "real_binary_sha256": "8835a845c4f41cb0bf32a6f8d2c58dd60c3c9fa64ece3daae451dadbf4135752",
+  "numpy": "1.26.4"
+}

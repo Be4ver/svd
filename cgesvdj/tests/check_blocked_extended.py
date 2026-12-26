@@ -21,6 +21,17 @@ def main():
     for cores in [1, 2, 20]:
         cases.append((131, 195, "random", cores, False, 3,
                       ["--block", "32", "--pipeline", "on", "--skip-unchanged", "off"]))
+    # Five pairs split 3+2 across two owners exercise both the steady state
+    # and the drain. Widths 320 and 576 end in a single 64-column CO1 tile
+    # after one or two full 256-column L1 transfers.
+    for m, n, cores, mode, cache in [
+        (513, 257, 2, "on", "on"),
+        (257, 513, 1, "on", "off"),
+        (321, 257, 2, "round", "off"),
+        (257, 321, 7, "off", "on"),
+    ]:
+        cases.append((m, n, "random", cores, True, 2,
+                      ["--block", "32", "--pipeline", mode, "--skip-unchanged", cache]))
     for initial in [0, 1, 2]:
         for kind in ["random", "condition10000"]:
             cases.append((128, 128, kind, 20, True, 2,

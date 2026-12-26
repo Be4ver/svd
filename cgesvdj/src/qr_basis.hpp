@@ -6,15 +6,24 @@ namespace cgesvdj {
 // values. QR overwrites the second half with Q^H. AIV transposes this
 // half to row-major Q^H in vout, and Cube applies it to B and V.
 // All 20 AIC and 40 AIV endpoints join each named MixedBarrier phase.
-__aicore__ inline void BasisGram(Plan p,int part) {
+__aicore__ inline void BasisGram(Plan p,int part,bool seeded,bool structured) {
 #ifdef __DAV_C220_CUBE__
-    TPipe pipe; RowProduct<float,64> mm;
+    TPipe pipe;
     const int k=p->kp,h=p->hp;
-    const int lp=part==0?0:1,rp=part==1?1:0;
+    // X is the original row view, Y its approximately diagonalized copy.
+    // QR reads a column-major W=X Y^H. Store W^T=conj(Y) X^T.
+    // Only the unseeded Hermitian case can reuse a transposed cross term.
+    const int lp=part==1 || part==2,rp=part==1 || part==3;
+    const uint64_t left=seeded?p->product+int64_t(2)*h*k*4:p->b;
     const uint64_t out=part<2?p->uout+int64_t(part)*h*k*4:p->vout;
-    mm.Run(pipe,reinterpret_cast<GM_ADDR>(p->b+int64_t(lp)*h*k*4),
-           reinterpret_cast<GM_ADDR>(p->b+int64_t(rp)*h*k*4),
-           reinterpret_cast<GM_ADDR>(out),k,64,0,k,h);
+    auto x=reinterpret_cast<GM_ADDR>(left+int64_t(lp)*h*k*4);
+    auto y=reinterpret_cast<GM_ADDR>(p->b+int64_t(rp)*h*k*4);
+    auto w=reinterpret_cast<GM_ADDR>(out+(part==3?int64_t(k)*k*4:0));
+    // The complex solver starts with a dense row view, so no contraction
+    // panels can be elided. Only the two real self-products are symmetric.
+    const int shape=structured && !seeded && part<2?1:0;
+    if(structured && k%128==0 && h%128==0) RowProduct<float,128>().Run(pipe,x,y,w,k,128,shape,0,h);
+    else RowProduct<float,64>().Run(pipe,x,y,w,k,64,shape,0,h);
 #endif
 }
 #ifdef __DAV_C220_VEC__
@@ -40,23 +49,36 @@ public:
             DataCopy(dst[c*rows+r],y,{d,d/8,0,uint16_t((rows-d)/8)}); PipeBarrier<PIPE_ALL>();
         }
     }
-    __aicore__ inline void Augment() {
+    __aicore__ inline void Augment(bool seeded,bool structured) {
         const int k=p->kp,kk=k*k,hk=p->hp*k;
         auto real=Global<float>(p->uout),cross=Global<float>(p->vout),out=Global<float>(p->product);
         const int tc=k/d;
         for(int id=GetBlockIdx();id<tc*tc;id+=2*p->cores) {
             const int r=id/tc*d,c=id%tc*d,off=r*k+c;
-            DataCopy(x,real[off],{d,d/8,uint16_t((k-d)/8),0});
-            DataCopy(y,real[hk+off],{d,d/8,uint16_t((k-d)/8),0});
+            const bool mirror=structured && !seeded && r>c;
+            const int from=mirror?c*k+r:off;
+            DataCopy(x,real[from],{d,d/8,uint16_t((k-d)/8),0});
+            DataCopy(y,real[hk+from],{d,d/8,uint16_t((k-d)/8),0});
             PipeBarrier<PIPE_ALL>(); Add(z,x,y,area); PipeBarrier<PIPE_ALL>();
-            DataCopy(out[off],z,{d,d/8,0,uint16_t((k-d)/8)});
+            if(mirror) {
+                Gather(t,z,transpose,0,area);
+                PipeBarrier<PIPE_ALL>();
+                DataCopy(out[off],t,{d,d/8,0,uint16_t((k-d)/8)});
+            } else DataCopy(out[off],z,{d,d/8,0,uint16_t((k-d)/8)});
             DataCopy(x,cross[off],{d,d/8,uint16_t((k-d)/8),0});
-            DataCopy(y,cross[c*k+r],{d,d/8,uint16_t((k-d)/8),0});
-            PipeBarrier<PIPE_ALL>(); Gather(t,y,transpose,0,area); Sub(z,t,x,area); PipeBarrier<PIPE_ALL>();
+            DataCopy(y,cross[seeded?kk+off:c*k+r],{d,d/8,uint16_t((k-d)/8),0});
+            PipeBarrier<PIPE_ALL>();
+            if(seeded) Sub(z,y,x,area);
+            else { Gather(t,y,transpose,0,area); Sub(z,t,x,area); }
+            PipeBarrier<PIPE_ALL>();
             DataCopy(out[2*kk+off],z,{d,d/8,0,uint16_t((k-d)/8)});
             Duplicate(x,0.f,area); PipeBarrier<PIPE_ALL>();
             DataCopy(out[3*kk+off],x,{d,d/8,0,uint16_t((k-d)/8)});
-            if(r==c) { for(int j=0;j<d;++j) x.SetValue(j*d+j,1.f); PipeBarrier<PIPE_ALL>(); }
+            if(r==c) {
+                PipeBarrier<PIPE_ALL>(); // MTE3 must finish reading zeros before the real diagonal is set.
+                for(int j=0;j<d;++j) x.SetValue(j*d+j,1.f);
+                PipeBarrier<PIPE_ALL>();
+            }
             DataCopy(out[kk+off],x,{d,d/8,0,uint16_t((k-d)/8)}); PipeBarrier<PIPE_ALL>();
         }
     }
@@ -149,20 +171,20 @@ __aicore__ inline void OrthogonalizeBasis(Plan p) {
 #endif
     MixedBarrier(); // ORTHOGONAL_BASIS_READY publishes unitary V.
 }
-__aicore__ inline void BasisApply(Plan p,int which,int part) {
+__aicore__ inline void BasisApply(Plan p,int which,int part,bool structured) {
 #ifdef __DAV_C220_CUBE__
-    TPipe pipe; RowProduct<float,64> mm; const int k=p->kp,width=which?k:p->hp;
+    TPipe pipe; const int k=p->kp,width=which?k:p->hp;
     const int lp=part==1 || part==3, rp=part==1 || part==2;
-    mm.Run(pipe,reinterpret_cast<GM_ADDR>(p->vout+int64_t(lp)*k*k*4),
+    ProjectRows(pipe,reinterpret_cast<GM_ADDR>(p->vout+int64_t(lp)*k*k*4),
            reinterpret_cast<GM_ADDR>(p->uout+int64_t(rp)*k*width*4),
-           reinterpret_cast<GM_ADDR>(p->product+int64_t(part)*k*width*4),width,64,0,k,k);
+           reinterpret_cast<GM_ADDR>(p->product+int64_t(part)*k*width*4),k,width,k,structured);
 #endif
 }
-__aicore__ inline void QrBasis(Plan p,bool identity=false,bool final=false) {
-    for(int part=0;part<3;++part) BasisGram(p,part);
-    MixedBarrier(); // BASIS_GRAM_READY publishes three real products to AIV.
+__aicore__ inline void QrBasis(Plan p,bool identity,bool final,bool seeded,bool structured) {
+    for(int part=0;part<(seeded?4:3);++part) BasisGram(p,part,seeded,structured);
+    MixedBarrier(); // BASIS_GRAM_READY publishes all real products and releases Y before augmenting.
 #ifdef __DAV_C220_VEC__
-    { BasisVector op(p); op.Augment(); }
+    { BasisVector op(p); op.Augment(seeded,structured); }
 #endif
     MixedBarrier(); // QR_INPUT_READY publishes [H I] to the reference QR.
     AugmentedQr(p);
@@ -184,7 +206,7 @@ __aicore__ inline void QrBasis(Plan p,bool identity=false,bool final=false) {
         { BasisVector op(p); op.Pack(which); }
 #endif
         MixedBarrier(); // BASIS_PACK_READY publishes the transposed source.
-        for(int part=0;part<4;++part) BasisApply(p,which,part);
+        for(int part=0;part<4;++part) BasisApply(p,which,part,structured);
         MixedBarrier(); // BASIS_PRODUCT_READY publishes four output planes.
 #ifdef __DAV_C220_VEC__
         { BasisVector op(p); op.Merge(which); }

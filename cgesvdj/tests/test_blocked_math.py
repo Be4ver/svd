@@ -104,6 +104,23 @@ class TestBlockedMath(unittest.TestCase):
         h = x.real @ x.real.T + x.imag @ x.imag.T + 1j * (cross - cross.T)
         np.testing.assert_allclose(h, x @ x.conj().T, atol=2e-14)
 
+    def test_seed_cross_projection(self):
+        # A rotated copy is no longer interchangeable with the original.
+        # The two imaginary cross products must be computed independently.
+        rng = np.random.default_rng(482)
+        x = rng.normal(size=(16, 35)) + 1j * rng.normal(size=(16, 35))
+        p, _ = np.linalg.qr(x[:, :16])
+        y = p @ x
+        yr, yi = (part.astype(np.float16).astype(np.float64) for part in (y.real, y.imag))
+        physical = yr @ x.real.T + yi @ x.imag.T + 1j * (yr @ x.imag.T - yi @ x.real.T)
+        w = x @ (yr - 1j * yi).T
+        np.testing.assert_allclose(physical.T, w, atol=1e-13)
+        self.assertGreater(np.linalg.norm(w - w.conj().T), 1)
+        q, _ = np.linalg.qr(physical.T)
+        v = q.conj()
+        np.testing.assert_allclose((x.T @ v).T, q.conj().T @ x, atol=1e-13)
+        np.testing.assert_allclose(v.conj().T @ v, np.eye(16), atol=1e-13)
+
     def test_complex_apply(self):
         rng = np.random.default_rng(10)
         x = rng.normal(size=(8, 19)) + 1j * rng.normal(size=(8, 19))

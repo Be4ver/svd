@@ -3,7 +3,7 @@
 // paco-mixed-only/src/paco_gemm.hpp FP32 resident paired kernels.
 #ifdef __DAV_C220_CUBE__
 namespace cgesvdj {
-class ComplexBlockCube {
+template<class T> class ComplexBlockCube {
     TPipe pipe;
     TQue<TPosition::A1,2> a1;
     TQue<TPosition::B1,2> b1;
@@ -11,12 +11,14 @@ class ComplexBlockCube {
     TQue<TPosition::B2,2> b2;
     TQue<TPosition::CO1,2> c0;
     Plan p;
-    GlobalTensor<float> b,v,scratch;
+    GlobalTensor<T> b,v;
+    GlobalTensor<float> scratch;
     GlobalTensor<int64_t> rowVersions,pairCache,lanes;
     int row0,row1;
     int64_t skipped=0;
     bool coarse=false;
-    static constexpr int d=64, block=32, area=d*d;
+    bool leftFmatrixConfigured=false;
+    static constexpr int d=64, block=32, area=d*d, nz=32/sizeof(T);
     __aicore__ inline void Pair(int pair,int round,int nb) {
         if(p->bandPasses && (nb&(nb-1))==0) {
             const int mask=round+1;
@@ -45,13 +47,13 @@ class ComplexBlockCube {
         Write(lanes,(2*p->cores+pair)*8,skip?-1:0);
         return skip;
     }
-    __aicore__ inline void CopyPair(LocalTensor<float> dst,GlobalTensor<float> src,
+    __aicore__ inline void CopyPair(LocalTensor<T> dst,GlobalTensor<T> src,
                                    int width,int col,int count) {
         Nd2NzParams cp;
         cp.ndNum=1; cp.nValue=block; cp.dValue=count;
         cp.srcDValue=width; cp.dstNzC0Stride=d; cp.dstNzNStride=1;
         DataCopy(dst,src[row0*width+col],cp);
-        DataCopy(dst[block*8],src[row1*width+col],cp);
+        DataCopy(dst[block*nz],src[row1*width+col],cp);
     }
     __aicore__ inline void GramFused(GlobalTensor<float> out) {
         static constexpr uint8_t pad[4]{};
@@ -59,46 +61,53 @@ class ComplexBlockCube {
         bool prefetched=false;
         // The NZ layout is unchanged across all K tiles of one Gram. Set it
         // once per pair instead of repeating the same control programming for
-        // every 512-column chunk.
-        SetFmatrix(1,512,pad,FmatrixMode::FMATRIX_RIGHT);
-        SetFmatrix(1,d,pad,FmatrixMode::FMATRIX_LEFT);
-        for(int k=0;k<p->hp;k+=512) {
-            const int nk=min(512,p->hp-k);
-            LocalTensor<float> x,y;
+        // every chunk. Half tiles fit twice as many columns in the same L1/L0.
+        constexpr int tileK=131072/(d*sizeof(T)), innerK=32768/(d*sizeof(T));
+        SetFmatrix(1,tileK,pad,FmatrixMode::FMATRIX_RIGHT);
+        if(!leftFmatrixConfigured) {
+            SetFmatrix(1,d,pad,FmatrixMode::FMATRIX_LEFT);
+            leftFmatrixConfigured=true;
+        }
+        for(int k=0;k<p->hp;k+=tileK) {
+            const int nk=min(tileK,p->hp-k);
+            LocalTensor<T> x,y;
             if(prefetched) {
-                y=b1.DeQue<float>();
-                x=a1.DeQue<float>();
+                y=b1.DeQue<T>();
+                x=a1.DeQue<T>();
                 prefetched=false;
             } else {
-                x=a1.AllocTensor<float>(); CopyPair(x,b,p->hp,k,nk); a1.EnQue(x);
-                y=b1.AllocTensor<float>(); CopyPair(y,b[p->kp*p->hp],p->hp,k,nk); b1.EnQue(y);
-                x=a1.DeQue<float>(); y=b1.DeQue<float>();
+                x=a1.AllocTensor<T>(); CopyPair(x,b,p->hp,k,nk); a1.EnQue(x);
+                y=b1.AllocTensor<T>(); CopyPair(y,b[p->kp*p->hp],p->hp,k,nk); b1.EnQue(y);
+                x=a1.DeQue<T>(); y=b1.DeQue<T>();
             }
-            if(k+512<p->hp && min(512,p->hp-k-512)==nk) {
-                auto nextA=a1.AllocTensor<float>(); CopyPair(nextA,b,p->hp,k+512,nk); a1.EnQue(nextA);
-                auto nextB=b1.AllocTensor<float>(); CopyPair(nextB,b[p->kp*p->hp],p->hp,k+512,nk); b1.EnQue(nextB);
+            if(k+tileK<p->hp && min(tileK,p->hp-k-tileK)==nk) {
+                auto nextA=a1.AllocTensor<T>(); CopyPair(nextA,b,p->hp,k+tileK,nk); a1.EnQue(nextA);
+                auto nextB=b1.AllocTensor<T>(); CopyPair(nextB,b[p->kp*p->hp],p->hp,k+tileK,nk); b1.EnQue(nextB);
                 prefetched=true;
             }
-            for(int off=0;off<nk;off+=128) {
-                const int kc=min(128,nk-off);
-                auto ax=a2.AllocTensor<float>(), ay=a2.AllocTensor<float>();
+            for(int off=0;off<nk;off+=innerK) {
+                const int kc=min(innerK,nk-off);
+                auto ax=a2.AllocTensor<T>(), ay=a2.AllocTensor<T>();
                 LoadData3DParamsV2Pro ap;
                 ap.channelSize=nk;
                 short (&ext)[4]=*reinterpret_cast<short (*)[4]>(&ap.extConfig);
                 ext[0]=kc; ext[1]=d; ext[2]=off; ext[3]=0;
                 LoadData(ax,x,ap); a2.EnQue(ax);
-                LoadData(ay,y,ap); a2.EnQue(ay);
-                auto bx=b2.AllocTensor<float>(), by=b2.AllocTensor<float>();
+                auto bx=b2.AllocTensor<T>(), by=b2.AllocTensor<T>();
                 LoadData2dParams bp;
-                bp.startIndex=d*off/(16*8); bp.repeatTimes=d/16*(kc/8); bp.srcStride=1;
+                bp.startIndex=d*off/(16*nz); bp.repeatTimes=d/16*(kc/nz); bp.srcStride=1;
                 LoadData(bx,x,bp); b2.EnQue(bx);
+                LoadData(ay,y,ap); a2.EnQue(ay);
                 LoadData(by,y,bp); b2.EnQue(by);
-                ax=a2.DeQue<float>(); ay=a2.DeQue<float>();
-                bx=b2.DeQue<float>(); by=b2.DeQue<float>();
+                // Let Cube start on the real plane while MTE1 loads the imaginary one.
                 MmadParams mm; mm.m=d; mm.n=d; mm.k=kc; mm.cmatrixInitVal=k==0 && off==0;
-                Mmad(real,ax,bx,mm); Mmad(cross,ay,bx,mm);
+                ax=a2.DeQue<T>(); bx=b2.DeQue<T>();
+                Mmad(real,ax,bx,mm); a2.FreeTensor(ax);
+                ay=a2.DeQue<T>();
+                Mmad(cross,ay,bx,mm); b2.FreeTensor(bx);
+                by=b2.DeQue<T>();
                 mm.cmatrixInitVal=false; Mmad(real,ay,by,mm);
-                a2.FreeTensor(ax); a2.FreeTensor(ay); b2.FreeTensor(bx); b2.FreeTensor(by);
+                a2.FreeTensor(ay); b2.FreeTensor(by);
             }
             a1.FreeTensor(x); b1.FreeTensor(y);
         }
@@ -108,80 +117,77 @@ class ComplexBlockCube {
         Fixpipe(out,real,fix); Fixpipe(out[2*area],cross,fix);
         c0.FreeTensor(real); c0.FreeTensor(cross);
     }
-    __aicore__ inline void CopyComplex(LocalTensor<float> dst,GlobalTensor<float> x,
+    __aicore__ inline void CopyComplex(LocalTensor<T> dst,GlobalTensor<T> x,
                                       int width,int col,int count) {
         CopyPair(dst,x,width,col,count);
         CopyPair(dst[d*count],x[p->kp*width],width,col,count);
     }
-    __aicore__ inline void Scatter(GlobalTensor<float> dst,LocalTensor<float> out,
+    __aicore__ inline void Scatter(GlobalTensor<T> dst,LocalTensor<float> out,
                                   int width,int col,int count) {
         FixpipeParamsV220 fix;
         fix.mSize=block; fix.nSize=count; fix.srcStride=d; fix.dstStride=width;
+        if constexpr(sizeof(T)==2) fix.quantPre=QuantMode_t::F322F16;
         Fixpipe(dst[row0*width+col],out,fix);
         Fixpipe(dst[row1*width+col],out[block*16],fix);
     }
-    __aicore__ inline void ApplyMatrixResident(GlobalTensor<float> x,int width,
-                                               LocalTensor<float> ri,LocalTensor<float> rn) {
+    // A 64 KiB CO1 slot holds both FP32 planes, even for a full 128-column tile.
+    static constexpr int applyCols=128, plane=d*applyCols;
+    __aicore__ inline void StoreApply(GlobalTensor<T> x,int width,int col,int count) {
+        auto z=c0.DeQue<float>();
+        Scatter(x,z,width,col,count);
+        Scatter(x[p->kp*width],z[plane],width,col,count);
+        c0.FreeTensor(z);
+    }
+    __aicore__ inline void ApplyMatrixResident(GlobalTensor<T> x,int width,
+                                               LocalTensor<T> ri,LocalTensor<T> rn) {
         bool prefetched=false;
-        for(int col=0;col<width;col+=256) {
-            const int count=min(256,width-col);
-            LocalTensor<float> tile;
-            if(prefetched) { tile=b1.DeQue<float>(); prefetched=false; }
+        int pendingCol=0, pendingNc=0;
+        constexpr int tileCols=131072/(2*d*sizeof(T));
+        for(int col=0;col<width;col+=tileCols) {
+            const int count=min(tileCols,width-col);
+            LocalTensor<T> tile;
+            if(prefetched) { tile=b1.DeQue<T>(); prefetched=false; }
             else {
-                tile=b1.AllocTensor<float>(); CopyComplex(tile,x,width,col,count);
-                b1.EnQue(tile); tile=b1.DeQue<float>();
+                tile=b1.AllocTensor<T>(); CopyComplex(tile,x,width,col,count);
+                b1.EnQue(tile); tile=b1.DeQue<T>();
             }
-            if(col+256<width) {
-                auto next=b1.AllocTensor<float>();
-                CopyComplex(next,x,width,col+256,min(256,width-col-256)); b1.EnQue(next); prefetched=true;
+            if(col+tileCols<width) {
+                auto next=b1.AllocTensor<T>();
+                CopyComplex(next,x,width,col+tileCols,min(tileCols,width-col-tileCols)); b1.EnQue(next); prefetched=true;
             }
-            LocalTensor<float> pendingR;
-            LocalTensor<float> pendingI;
-            int pendingOff=0, pendingNc=0;
-            bool hasPending=false;
-            for(int off=0;off<count;off+=128) {
-                const int nc=min(128,count-off);
-                auto xr=b2.AllocTensor<float>(), xi=b2.AllocTensor<float>();
+            for(int off=0;off<count;off+=applyCols) {
+                const int nc=min(applyCols,count-off);
+                auto xr=b2.AllocTensor<T>(), xi=b2.AllocTensor<T>();
                 LoadData3DParamsV2Pro xp; xp.channelSize=count; xp.fMatrixCtrl=true;
                 short (&ext)[4]=*reinterpret_cast<short (*)[4]>(&xp.extConfig);
                 ext[0]=nc; ext[1]=d; ext[2]=off; ext[3]=0;
                 LoadData(xr,tile,xp); b2.EnQue(xr);
                 LoadData(xi,tile[d*count],xp); b2.EnQue(xi);
-                xr=b2.DeQue<float>(); xi=b2.DeQue<float>();
-                // Keep Fixpipe behind the next Cube launch.  The PACO
-                // resident tile loops use the same one-slot lookahead so the
-                // independent Fixpipe engine can drain the previous result
-                // while Cube consumes the current operands.
-                if(hasPending) {
-                    Scatter(x,pendingR,width,col+pendingOff,pendingNc);
-                    Scatter(x[p->kp*width],pendingI,width,col+pendingOff,pendingNc);
-                    c0.FreeTensor(pendingR); c0.FreeTensor(pendingI);
-                    hasPending=false;
-                }
-                auto zr=c0.AllocTensor<float>(), zi=c0.AllocTensor<float>();
+                auto zr=c0.AllocTensor<float>(), zi=zr[plane];
                 MmadParams mm; mm.m=d; mm.n=nc; mm.k=d; mm.cmatrixInitVal=true;
-                Mmad(zr,ri,xr,mm); Mmad(zi,ri,xi,mm);
+                xr=b2.DeQue<T>(); Mmad(zr,ri,xr,mm);
+                xi=b2.DeQue<T>(); Mmad(zi,ri,xi,mm);
                 mm.cmatrixInitVal=false;
                 Mmad(zr,rn,xi,mm); Mmad(zi,ri[area],xr,mm);
-                c0.EnQue(zr); c0.EnQue(zi);
-                pendingR=c0.DeQue<float>(); pendingI=c0.DeQue<float>();
-                pendingOff=off; pendingNc=nc; hasPending=true;
+                c0.EnQue(zr);
                 b2.FreeTensor(xr); b2.FreeTensor(xi);
-            }
-            if(hasPending) {
-                Scatter(x,pendingR,width,col+pendingOff,pendingNc);
-                Scatter(x[p->kp*width],pendingI,width,col+pendingOff,pendingNc);
-                c0.FreeTensor(pendingR); c0.FreeTensor(pendingI);
+                // The FIFO's older slot can drain while Cube works on this one.
+                // Keep it live across L1 tile boundaries, never across B and V.
+                if(pendingNc) StoreApply(x,width,pendingCol,pendingNc);
+                pendingCol=col+off; pendingNc=nc;
             }
             b1.FreeTensor(tile);
         }
+        if(pendingNc) StoreApply(x,width,pendingCol,pendingNc);
     }
 public:
     __aicore__ inline ComplexBlockCube(Plan plan):p(plan) {
         pipe.InitBuffer(a1,2,131072); pipe.InitBuffer(b1,2,131072);
         pipe.InitBuffer(a2,2,32768); pipe.InitBuffer(b2,2,32768);
-        pipe.InitBuffer(c0,2,65536);
-        b=Global<float>(p->b); v=Global<float>(p->v); scratch=Global<float>(p->scratch);
+        pipe.InitBuffer(c0,2,2*plane*sizeof(float));
+        // The low precision stage owns only a disposable copy of B in uout.
+        b=Global<T>(sizeof(T)==2?p->uout:p->b);
+        v=Global<T>(p->v); scratch=Global<float>(p->scratch);
         rowVersions=Global<int64_t>(p->rowVersions); pairCache=Global<int64_t>(p->pairCache);
         lanes=Global<int64_t>(p->lanes);
         SetHF32Mode(false);
@@ -206,7 +212,7 @@ public:
         auto g=scratch[pair*6*area];
         // Reduced mantissa is confined to coarse Gram construction.
         // The complete Gram drains before restoring FP32 for B/V Apply.
-        SetHF32Mode(coarse && (p->reserved2&4u));
+        if constexpr(sizeof(T)==4) SetHF32Mode(coarse && (p->reserved2&4u));
         GramFused(g);
         PipeBarrier<PIPE_ALL>();
         SetHF32Mode(false);
@@ -219,25 +225,24 @@ public:
         Pair(pair,round,nb);
         const int64_t flag=Read(lanes,(2*p->cores+pair)*8);
         if(flag<0) return;
-        auto r=scratch[(pair*6+3)*area];
+        auto r=Global<T>(p->scratch)[(pair*6+3)*area*(4/sizeof(T))];
         if(flag>0) {
             static constexpr uint8_t pad[4]{};
             SetFmatrix(1,d,pad,FmatrixMode::FMATRIX_RIGHT);
-            SetFmatrix(1,d,pad,FmatrixMode::FMATRIX_LEFT);
-            auto r1=a1.AllocTensor<float>();
+            auto r1=a1.AllocTensor<T>();
             Nd2NzParams cp;
             cp.ndNum=1; cp.nValue=d; cp.dValue=d; cp.srcDValue=d;
             cp.dstNzC0Stride=d; cp.dstNzNStride=1;
             for(int part=0;part<3;++part) DataCopy(r1[part*area],r[part*area],cp);
-            a1.EnQue(r1); r1=a1.DeQue<float>();
-            auto ri=a2.AllocTensor<float>();
-            auto rn=a2.AllocTensor<float>();
+            a1.EnQue(r1); r1=a1.DeQue<T>();
+            auto ri=a2.AllocTensor<T>();
+            auto rn=a2.AllocTensor<T>();
             LoadData3DParamsV2Pro rp; rp.channelSize=d; rp.extConfig=(uint64_t(d)<<16)|d;
             LoadData(ri,r1,rp); LoadData(ri[area],r1[area],rp); a2.EnQue(ri);
             LoadData(rn,r1[2*area],rp); a2.EnQue(rn);
-            ri=a2.DeQue<float>(); rn=a2.DeQue<float>();
+            ri=a2.DeQue<T>(); rn=a2.DeQue<T>();
             ApplyMatrixResident(b,p->hp,ri,rn);
-            ApplyMatrixResident(v,p->kp,ri,rn);
+            if constexpr(sizeof(T)==4) ApplyMatrixResident(v,p->kp,ri,rn);
             a2.FreeTensor(ri); a2.FreeTensor(rn); a1.FreeTensor(r1);
         }
         PipeBarrier<PIPE_ALL>();

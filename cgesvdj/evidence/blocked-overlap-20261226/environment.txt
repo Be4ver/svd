@@ -1,0 +1,27 @@
+Sat Dec 26 04:38:57 UTC 2026
+aarch64
+# version: 1.0
+runtime_running_version=[8.2.0.0.201:8.2.RC1]
+compiler_running_version=[8.2.0.0.201:8.2.RC1]
+hccl_running_version=[8.2.0.0.201:8.2.RC1]
+opp_running_version=[8.2.0.0.201:8.2.RC1]
+toolkit_running_version=[8.2.0.0.201:8.2.RC1]
+2025-07-23T11:24:13+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+Thread model: posix
+InstalledDir: /usr/local/Ascend/ascend-toolkit/latest/compiler/ccec_compiler/bin
+g++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0
+Python 3.9.2
+NumPy 1.26.4
+c01e00f58bea214a77ad42ca21209e243bad864d8792f3923e6e7d4336d504ad  baseline/build/cgesvdj_main
+7f01cc9d047faf5df8523a757deceeddfab4112c74192f1592379901cb69de24  cube/build/cgesvdj_main
+b485df476c6889b1cf5844a475405b0fcbdcae5fbdc624a6e1caa2019cb9f057  fma/build/cgesvdj_main
+47188c440bb19ca9967e033d13f025f384eba97432cf69a4717773321b89fdcb  ahead/build/cgesvdj_main
+9fab330b0d6ce82fc5cc3c33f830ed097fc37bbedf69af6f8ca8e02c3ff43e77  balance/build/cgesvdj_main
+396a78ee838cc183546ff9d4b9bbcb59d7735d132d68f2a6011ebe5c22d88780  stack/build/cgesvdj_main
+52fc51b39a1011119fc134f70f9561e458bdd6ccf0de4f9dc173f6e5e4e67cdb  two/build/cgesvdj_main
+40ad4c54dbcb5821d308f3a2425ca2ffa35b08fbc855c289608d3c5121b3294c  /home/zhushengrui/cgesvdj-opt-20261224/inputs-4096/complex-4096-cond100/A_batch.bin
+4f115c91c0c31b2331a01fea9a02aba41f1d651fa1d660922bfc740df36bb13f  /home/zhushengrui/cgesvdj-opt-20261224/inputs-4096/complex-4096-cond10000/A_batch.bin
+e996f0b2e3cc75ff9ee14d070b3a98c1a2eb1d30f048f9a6e359c93fe28dcdcf  /home/zhushengrui/cgesvdj-opt-20261224/inputs-8192/complex-8192-cond100/A_batch.bin
+5927fbb95f7e44c2a42edbba0811af52c860dc95916101ecf4d422e37b5661b2  /home/zhushengrui/cgesvdj-opt-20261224/inputs-8192/complex-8192-cond10000/A_batch.bin
+4f264be20cf1f6fbf9f8cd1b0214ce0ada4124a9ff0f9fd0be2e35c68070cb33  /home/zhushengrui/project/cgesvdj-opt/cgesvdj/build/input-8192-negimag/A_batch.bin

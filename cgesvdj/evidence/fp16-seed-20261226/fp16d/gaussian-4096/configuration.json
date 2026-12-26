@@ -1,0 +1,32 @@
+{
+  "complex_binary": "/home/zhushengrui/cgesvdj-opt-20261226.XQ3Jyt/fp16d/build/cgesvdj_main",
+  "real_binary": "/home/zhushengrui/cgesvdj-comparison-20261224/paco-mixed-only/build/jacobi_svd_main",
+  "inputs": "gaussian-reference/4096",
+  "output": "fp16d/gaussian-4096",
+  "complex_block": 32,
+  "basis_steps": 2,
+  "fp16_sweeps": "auto",
+  "band_passes": 5,
+  "band_cycle": "on",
+  "pipeline": "on",
+  "skip_unchanged": "on",
+  "initial_sweeps": 0,
+  "local_sweeps": 1,
+  "coarse_sweeps": 2,
+  "coarse_tolerance": 0.001,
+  "coarse_hf32": "on",
+  "tolerance": 2e-06,
+  "kinds": [
+    "complex"
+  ],
+  "conditions": [
+    4847.270038148446
+  ],
+  "device": 1,
+  "probes": 16,
+  "timeout": 1800,
+  "samples": 1,
+  "complex_binary_sha256": "269d47e6e6d95b2c6fd9afbff2566a58fbc07eb8a2d49ff565544883bc98b733",
+  "real_binary_sha256": "8835a845c4f41cb0bf32a6f8d2c58dd60c3c9fa64ece3daae451dadbf4135752",
+  "numpy": "1.26.4"
+}

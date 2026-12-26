@@ -1,7 +1,7 @@
 #pragma once
 #ifdef __DAV_C220_VEC__
 namespace cgesvdj {
-class ComplexBlockVector {
+template<class T> class ComplexBlockVector {
     static constexpr int d=64,n=d/2,area=d*d,half=area/2;
     TPipe pipe;
     TBuf<TPosition::VECCALC> buffer;
@@ -137,7 +137,10 @@ public:
         Maps(across);
     }
     __aicore__ inline void SetCoarse(bool coarse) {
-        tolerance=coarse?max(p->tolerance,p->coarseTolerance):p->tolerance;
+        // A 1e-2 cutoff omits many correlations at h=8192. Keep the
+        // tentative rotation threshold close to half storage precision.
+        if constexpr(sizeof(T)==2) tolerance=1e-3f;
+        else tolerance=coarse?max(p->tolerance,p->coarseTolerance):p->tolerance;
     }
     __aicore__ inline int Rotations(int sweep,int matching,bool checkOnly,int only=-1) {
         // The first matching also refines each diagonal block. Later
@@ -199,10 +202,24 @@ public:
                 Mul(rr,rr,tr,uint64_t(d),d,{1,1,0,8,8,1});
                 Mul(ri,ri,tr,uint64_t(d),d,{1,1,0,8,8,1});
                 Muls(ti,ri,-1.f,area);
-                PipeBarrier<PIPE_ALL>();
-                DataCopy(scratch[offset+3*area],rr,area);
-                DataCopy(scratch[offset+4*area],ri,area);
-                DataCopy(scratch[offset+5*area],ti,area);
+                if constexpr(sizeof(T)==2) {
+                    // The local Gram is dead. Pack all three rotation planes
+                    // into its UB storage before MTE3 publishes this pair.
+                    auto q=gr.ReinterpretCast<T>();
+                    auto neg=gi.ReinterpretCast<T>();
+                    Cast(q,rr,RoundMode::CAST_RINT,area);
+                    Cast(q[area],ri,RoundMode::CAST_RINT,area);
+                    Cast(neg,ti,RoundMode::CAST_RINT,area);
+                    PipeBarrier<PIPE_ALL>();
+                    auto out=Global<T>(p->scratch)[2*(offset+3*area)];
+                    DataCopy(out,q,2*area);
+                    DataCopy(out[2*area],neg,area);
+                } else {
+                    PipeBarrier<PIPE_ALL>();
+                    DataCopy(scratch[offset+3*area],rr,area);
+                    DataCopy(scratch[offset+4*area],ri,area);
+                    DataCopy(scratch[offset+5*area],ti,area);
+                }
                 PipeBarrier<PIPE_ALL>();
             }
         }

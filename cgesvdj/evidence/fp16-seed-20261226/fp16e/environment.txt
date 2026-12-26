@@ -1,0 +1,17 @@
+CANN version and compiler
+runtime_running_version=[8.2.0.0.201:8.2.RC1]
+compiler_running_version=[8.2.0.0.201:8.2.RC1]
+opp_running_version=[8.2.0.0.201:8.2.RC1]
+toolkit_running_version=[8.2.0.0.201:8.2.RC1]
+2025-07-23T11:24:13+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+g++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0
+Python 3.9.2
+NumPy 1.26.4
+fp16e timings, check_fp16 and verified/prescribed full solver runs: ACL 0 (physical 6, Ascend 910B3).
+The first ACL 1 validation attempt hit aclrtMalloc ACL 207001 while another job was active. No time or accuracy sample was collected.
+bdf570b02f29393c27fae543a8a905d5620e5c5895e58ad17c07116b54fb3121  fp16d/build/lib/libcgesvdj_kernel.a
+bdf570b02f29393c27fae543a8a905d5620e5c5895e58ad17c07116b54fb3121  fp16e/build/lib/libcgesvdj_kernel.a
+4d93bab352343bc597cc7a91ac6c834739c3f3904cabbf61f97893a0d0908c81  fp16e/build/cgesvdj_main
+6755c6c4c7efdcba0feb1563a084779c09091f82be9803b7a862bb9835da23cf  fp16e/SOURCE_MANIFEST.json
+72c26504bd6aa9772b32116266ebc4cfef2045eafaa12fc3bf3e787463b1fe17  gaussian-8192-20261227/A_batch.bin

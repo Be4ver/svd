@@ -1,0 +1,26 @@
+Sat Dec 26 05:14:54 UTC 2026
+aarch64
+runtime_running_version=[8.2.0.0.201:8.2.RC1]
+compiler_running_version=[8.2.0.0.201:8.2.RC1]
+opp_running_version=[8.2.0.0.201:8.2.RC1]
+toolkit_running_version=[8.2.0.0.201:8.2.RC1]
+2025-07-23T11:24:13+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+g++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0
+Python 3.9.2
+NumPy 1.26.4
+| npu-smi 25.5.1                   Version: 25.5.1                                               |
+| 6     910B3               | OK            | 327.0       57                0    / 0             |
+| 0                         | 0000:41:00.0  | 100         0    / 0          64616/ 65536         |
+| 7     910B3               | OK            | 95.0        42                0    / 0             |
+| 0                         | 0000:42:00.0  | 0           0    / 0          58519/ 65536         |
+fp16a, fp16b, fp16c, fp16d gaussian/full and extended regressions: ACL 1 (physical 7).
+fp16d timing and check_fp16: ACL 0 (physical 6).
+f49e289d2bff8cd629eb7c58dbd208cf188a8b2a6c9c2bce0bb905af5b7394e3  fp16a/build/cgesvdj_main
+4e0b0ace3dc7e6c59baf26b4d6dfce14ada75cad87dde9dc6ed4cb71cd22d822  fp16b/build/cgesvdj_main
+ea7ccf79e1a30079abe7f623d2de7f4257359e290388499584e94393d7b96960  fp16c/build/cgesvdj_main
+269d47e6e6d95b2c6fd9afbff2566a58fbc07eb8a2d49ff565544883bc98b733  fp16d/build/cgesvdj_main
+f8662a434ff575062edc2780730b380cd42e8bcdbc64db374dd825709a764ca5  fp16d/SOURCE_MANIFEST.json
+2b80b86608323d1f2a1cf0cdab1a2fe19705fc9f85403e3840a104ddf4e2bbac  gaussian-2048/A_batch.bin
+046e158e593678e27af806a7b078081e7080f49c0c8df25d8b069b5d323cfd29  gaussian-reference/4096/input/A_batch.bin
+4f264be20cf1f6fbf9f8cd1b0214ce0ada4124a9ff0f9fd0be2e35c68070cb33  gaussian-reference/8192/input/A_batch.bin

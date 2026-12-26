@@ -86,10 +86,17 @@ def check(executable, device, a, cores=20, refresh=True, repeat=1, options=(), e
         assert spectrum < bound, ("spectrum", spectrum)
         assert ou < 5e-4 and ov < 5e-4, ("orthogonality", ou, ov)
         assert triplet < bound and adjoint < bound, ("triplets", triplet, adjoint)
+        seed = {}
+        if "--fp16-sweeps" in options:
+            seed = {key: metrics[key] for key in ("fp16_cap", "fp16_reason", "fp16_score", "runs")}
+        if "--plan" in options or "--basis-product" in options:
+            seed.update({key: metrics[key] for key in (
+                "plan", "adaptive_active", "plan_reason", "sample_small", "sample_max_cos",
+                "fp16_cap", "fp16_score", "basis_steps", "basis_product", "structured_gram_steps", "runs")})
         return dict(residual=residual, spectrum=spectrum, u_orthogonality=ou,
                     vh_orthogonality=ov, right_triplet=triplet, left_triplet=adjoint,
                     kernel_ms=metrics["runs"][-1]["kernel_ms"], sweeps=metrics["sweeps"],
-                    completed=metrics["completed_weak_columns"])
+                    completed=metrics["completed_weak_columns"], **seed)
 
 
 def main():

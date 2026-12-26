@@ -1,0 +1,18 @@
+Sat Dec 26 05:47:53 UTC 2026
+aarch64
+runtime_running_version=[8.2.0.0.201:8.2.RC1]
+compiler_running_version=[8.2.0.0.201:8.2.RC1]
+opp_running_version=[8.2.0.0.201:8.2.RC1]
+toolkit_running_version=[8.2.0.0.201:8.2.RC1]
+2025-07-23T11:24:13+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+Target: aarch64-unknown-linux-gnu
+g++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0
+Python 3.9.2
+NumPy 1.26.4
+Benchmark ACL 0 (physical 6, Ascend 910B3), small regression ACL 1 (physical 7)
+c242e8955fdd764cb58633526e38db9e2882b607264c6b1aa204870aa87b96a0  joint1/build/cgesvdj_main
+345f38167b985eaaf624c8eafd9c0fb050c114c80f5beb071e61e8dfb9fabe03  joint2/build/cgesvdj_main
+4d93bab352343bc597cc7a91ac6c834739c3f3904cabbf61f97893a0d0908c81  fp16e/build/cgesvdj_main
+057c30e72c125c4fb624e1c29f643cc1766ea9dcc1f6c7543eb88f22a57c763c  joint1/SOURCE_MANIFEST.json
+f9a35c64df1f2f5d296114507113227603914fad7782116ce94e4a06330ed231  joint2/SOURCE_MANIFEST.json
+6755c6c4c7efdcba0feb1563a084779c09091f82be9803b7a862bb9835da23cf  fp16e/SOURCE_MANIFEST.json

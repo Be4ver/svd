@@ -16,7 +16,7 @@
 | project/test/cpotrf/cpotrf/gemm.hpp | 7fad20883f15e913bb090da7d0444f291807edbae8b495fb07f37962784af5ea |
 | project/test/cpotrf/cpotrf/cpotrf_kernel.cpp | 48709a2809b56b4b2634a42aa4f22a354ca4960ae7cfd94d059f1069f59786a9 |
 
-上述实现作为接口与复数运算参考。此工程独立构建，无 QR/Cholesky 运行时依赖。分块路径内置从 cgeqrf 适配的复数 QR 源文件。FP16 选基与 INT8 补偿投影未迁入。
+上述实现作为接口与复数运算参考。此工程独立构建，无 QR/Cholesky 运行时依赖。分块路径内置从 cgeqrf 适配的复数 QR 源文件。通用大矩阵路径使用设备端采样、FP16 预处理和 FP32 选基，详见[分块协议](BLOCKED_OPTIMIZATION.md)。
 
 ## 数学约定
 
@@ -59,7 +59,7 @@ Cube 实乘分别为 Xr Vr、Xi Vi、Xi Vr、Xr Vi。实部取第一项减第二
 
 ## 共享数据契约
 
-描述符为 `src/contract.hpp` 中的 Args，ABI=4，固定 224 字节。所有地址为 GM 地址，分配按至少 64 字节对齐。Hpad、Kpad 向上补到 64。有效矩形外全部为零。
+描述符为 `src/contract.hpp` 中的 Args，ABI=5，固定 240 字节。所有地址为 GM 地址，分配按至少 64 字节对齐。Hpad、Kpad 向上补到 64。有效矩形外全部为零。由主机和设备共同使用的描述符新增计划报告地址、试算上限和固定轮数标志，更新时应重新构建两端。
 
 | buffer | 布局与有效范围 | 生产者 | 消费者 | 复用与释放 |
 |---|---|---|---|---|
