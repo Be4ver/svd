@@ -23,7 +23,14 @@ template<class T> class ComplexBlockCube {
     __aicore__ inline void Pair(int pair,int round,int nb) {
         if(p->bandPasses && (nb&(nb-1))==0) {
             const int mask=round+1;
-            const int bit=mask&-mask,x=pair+(pair&-bit);
+            const int low=mask&-mask;
+            // Inserting a zero at the high bit keeps adjacent matchings
+            // local. Orient each pair as before (the low bit is clear).
+            const int high=mask>=128?128:mask>=64?64:mask>=32?32:mask>=16?16:
+                           mask>=8?8:mask>=4?4:mask>=2?2:1;
+            const int bit=(p->reserved2&kLargePipeline)?high:low;
+            int x=pair+(pair&-bit);
+            if(x&low) x^=mask;
             row0=x*block; row1=(x^mask)*block;
         } else {
             row0=(pair==0?nb-1:(round+pair)%(nb-1))*block;
@@ -37,15 +44,19 @@ template<class T> class ComplexBlockCube {
     __aicore__ inline bool SkipPair(int pair,int round,int nb,bool checkOnly) {
         if(!p->pairCache) return false;
         const int lo=min(row0,row1)/block*8, hi=max(row0,row1)/block*8;
-        const int64_t a=Read(rowVersions,lo), b=Read(rowVersions,hi);
-        const int64_t stamp=(a&0xffffffffLL)|((b&0xffffffffLL)<<32);
         const int index=CacheIndex(nb);
+        // The stamp and certificate occupy one private cache line. Acquire
+        // it once, and only read both row versions for a usable certificate.
         const int64_t certificate=Read(pairCache,index+1);
         const int64_t mode=certificate&3;
-        const bool skip=Read(pairCache,index)==stamp && (certificate>>2)==int(coarse) &&
-                        (mode==1 || (mode==2 && round>0 && !checkOnly));
+        bool skip=false;
+        if((certificate>>2)==int(coarse) && (mode==1 || (mode==2 && round>0 && !checkOnly))) {
+            const int64_t a=Read(rowVersions,lo), b=Read(rowVersions,hi);
+            const int64_t stamp=(a&0xffffffffLL)|((b&0xffffffffLL)<<32);
+            skip=pairCache.GetValue(index)==stamp;
+        }
         if(skip) ++skipped;
-        Write(lanes,(2*p->cores+pair)*8,skip?-1:0);
+        if(!(p->reserved2&kLargePipeline)) Write(lanes,(2*p->cores+pair)*8,skip?-1:0);
         return skip;
     }
     __aicore__ inline void CopyPair(LocalTensor<T> dst,GlobalTensor<T> src,
@@ -196,6 +207,10 @@ public:
     __aicore__ inline void SetCoarse(bool enabled) { coarse=enabled; }
     __aicore__ inline void SetNeedV(bool enabled) { needV=enabled; }
     __aicore__ inline int64_t Skipped() const { return skipped; }
+    __aicore__ inline bool RowsReady(int pair,int round,int64_t epoch) {
+        Pair(pair,round,p->kp/block);
+        return Read(rowVersions,row0/block*8+1)==epoch && Read(rowVersions,row1/block*8+1)==epoch;
+    }
     __aicore__ inline void WaitRows(int pair,int round,int64_t epoch) {
         Pair(pair,round,p->kp/block);
         WaitEpoch(rowVersions,row0/block*8+1,epoch);
@@ -207,10 +222,16 @@ public:
         Write(rowVersions,row0/block*8+1,epoch);
         Write(rowVersions,row1/block*8+1,epoch);
     }
-    __aicore__ inline void GramJob(int pair,int round,bool checkOnly) {
+    __aicore__ inline int GramJob(int pair,int round,bool checkOnly) {
         const int nb=p->kp/block;
         Pair(pair,round,nb);
-        if(SkipPair(pair,round,nb,checkOnly)) return;
+        // Remote blocks skipped in the coarse prefix receive no cache
+        // certificate. Every fine sweep visits the full XOR schedule.
+        if(coarse && p->coarseRadius && abs(row1-row0)>int(p->coarseRadius)*block) {
+            ++skipped;
+            return kPairSkipped;
+        }
+        if(SkipPair(pair,round,nb,checkOnly)) return kPairSkipped;
         auto g=scratch[pair*6*area];
         // Reduced mantissa is confined to coarse Gram construction.
         // The complete Gram drains before restoring FP32 for B/V Apply.
@@ -218,14 +239,15 @@ public:
         GramFused(g);
         PipeBarrier<PIPE_ALL>();
         SetHF32Mode(false);
+        return 0;
     }
     __aicore__ inline void Gram(int round,bool checkOnly=false) {
         for(int pair=GetBlockIdx();pair<p->kp/64;pair+=p->cores) GramJob(pair,round,checkOnly);
     }
-    __aicore__ inline void ApplyJob(int pair,int round) {
+    __aicore__ inline void ApplyJob(int pair,int round,int state=0) {
         const int nb=p->kp/block;
         Pair(pair,round,nb);
-        const int64_t flag=Read(lanes,(2*p->cores+pair)*8);
+        const int64_t flag=(p->reserved2&kLargePipeline)?state:Read(lanes,(2*p->cores+pair)*8);
         if(flag<0) return;
         auto r=Global<T>(p->scratch)[(pair*6+3)*area*(4/sizeof(T))];
         if(flag>0) {
@@ -260,7 +282,7 @@ public:
         if(flag==0) {
             const int64_t stamp=(na&0xffffffffLL)|((nbv&0xffffffffLL)<<32);
             const int index=CacheIndex(nb);
-            Write(pairCache,index,stamp);
+            pairCache.SetValue(index,stamp);
             Write(pairCache,index+1,(round==0?1:2)+(coarse?4:0));
         }
     }

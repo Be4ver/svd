@@ -1,0 +1,13 @@
+{
+  "input_sha256": "046e158e593678e27af806a7b078081e7080f49c0c8df25d8b069b5d323cfd29",
+  "size": 4096,
+  "numpy": "1.26.4",
+  "method": "numpy.linalg.svd(complex128, compute_uv=False)",
+  "seconds": 60.614308301359415,
+  "minimum": 0.03720404176405667,
+  "maximum": 180.33803694093535,
+  "kind": "complex",
+  "condition": 4847.270038148446,
+  "spectrum_reference": "numpy.linalg.svd(complex128, compute_uv=False)",
+  "distribution": "complex normal"
+}

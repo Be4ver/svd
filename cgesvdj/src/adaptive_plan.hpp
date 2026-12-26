@@ -126,6 +126,10 @@ __aicore__ inline void ProbePlan(Plan p) {
     }
     const float score=pairs?k*sum/pairs:0.f,cosine=sqrt(peak);
     auto choice=Choose(k,small,cosine,score);
+    // Moderately concentrated spectra benefit from another basis step
+    // before the 4096-square finish. Preserve the original seed policy.
+    if((p->reserved2&kLargePipeline) && k==4096 && choice.reason==Concentrated && score<6.f)
+        choice.steps=3;
     // The sample can bypass preconditioning, never the full FP32 sweep.
     if((p->reserved2&kAutoV2) && choice.reason==Orthogonal) choice.steps=0;
     fields.SetValue(Version,version);

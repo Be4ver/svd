@@ -187,7 +187,8 @@ static Config Parse(int argc,char** argv) {
         if(!c.manualSeed) c.fp16=-1;
         if(!c.manualProduct && k>=1024) c.product="structured-fp32";
         if(c.automatic && k>=1024 && (k&(k-1))==0 && c.sweeps>=12) {
-            c.band=5; c.bandCycle=true;
+            c.band=(h==k && k==4096)?3:5;
+            c.bandCycle=true;
             c.coarse=2; c.coarseHF32=true;
         }
     }
@@ -348,7 +349,9 @@ int main(int argc,char** argv) try {
         qrEye.Upload(eye.data());
     }
     const int blockCount=c.block?kp/32:0;
-    Buffer report(64),lanes((2*c.cores+(c.block?3*kp/64:0))*64),status(64),trace(3*c.cores*64),
+    const bool large=c.automatic && h==k && (k==4096 || k==8192) && c.band && c.pipeline==2;
+    const int traceLines=3*c.cores+(large?c.sweeps+1:0);
+    Buffer report(64),lanes((2*c.cores+(c.block?3*kp/64:0))*64),status(64),trace(traceLines*64),
                  rowVersions(c.block?size_t(blockCount)*64:64),
                  pairCache(c.block?size_t(blockCount)*blockCount*64:64),
                  descriptor((c.rectQr?2:1)*sizeof(cgesvdj::Args));
@@ -369,6 +372,10 @@ int main(int argc,char** argv) try {
     p.reserved2|=c.structured?cgesvdj::kStructured:0u;
     p.maps=precompute?maps.Address():0;
     if(c.automatic) p.reserved2|=cgesvdj::kAutoV2;
+    if(large) {
+        p.reserved2|=cgesvdj::kLargePipeline;
+        p.coarseRadius=k==4096?12:32;
+    }
     if(c.rectQr) p.reserved2|=cgesvdj::kRectQr;
     if(c.v2 && !debug) {
         if(!(wide?c.wantVh:c.wantU)) p.reserved2|=cgesvdj::kNoLong;
@@ -479,6 +486,17 @@ int main(int argc,char** argv) try {
         t<<'\n';
     }
     const auto result=summaries.back();
+    if(large) {
+        std::ofstream log(c.output/"sweeps.csv");
+        log<<"index,coarse,rounds,active_pairs,elapsed_ticks\n";
+        int64_t previous=0;
+        for(int i=3*c.cores;i<traceLines && times[i*8];++i) {
+            const auto *row=times.data()+i*8;
+            log<<i-3*c.cores<<','<<row[3]<<','<<row[2]<<','<<row[1]<<','<<row[0]-previous<<'\n';
+            previous=row[0];
+        }
+        if(!log) throw std::runtime_error("cannot write sweep profile");
+    } else fs::remove(c.output/"sweeps.csv");
     const bool direct=c.tune && !steps;
     const char* route=c.rectQr?"rect-qr":direct?"direct-check":c.tune?"joint":
                       c.block?(steps?"blocked-basis":"blocked"):"column";
@@ -496,6 +514,8 @@ int main(int argc,char** argv) try {
            <<",\n  \"fp16_reason\": \""<<seed.reason<<"\",\n  \"fp16_score\": "<<seed.score
            <<",\n  \"skip_unchanged\": "<<(c.skipUnchanged?"true":"false")
            <<",\n  \"pipeline_mode\": "<<c.pipeline
+           <<",\n  \"large_pipeline\": "<<(large?"true":"false")
+           <<",\n  \"coarse_radius_blocks\": "<<(direct?0:p.coarseRadius)
            <<",\n  \"initial_sweeps\": "<<c.initial
            <<",\n  \"local_sweeps\": "<<c.local
            <<",\n  \"coarse_sweeps\": "<<(direct?0:c.coarse)

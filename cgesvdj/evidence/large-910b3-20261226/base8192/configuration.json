@@ -1,0 +1,17 @@
+{
+  "device": 0,
+  "repeat": 3,
+  "sizes": [
+    8192
+  ],
+  "conditions": [
+    10000,
+    100
+  ],
+  "gaussian": true,
+  "binary_sha256": {
+    "real": "8835a845c4f41cb0bf32a6f8d2c58dd60c3c9fa64ece3daae451dadbf4135752",
+    "v2": "400b401752ec9f9e0be3319f87c94614e7dd30f10f00ccb007193404a9dc4d5b"
+  },
+  "numpy": "1.26.4"
+}

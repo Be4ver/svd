@@ -2,13 +2,19 @@
 #include <cstdint>
 
 namespace cgesvdj {
-constexpr uint32_t kAbi = 6;
+constexpr uint32_t kAbi = 7;
 constexpr int kMaxDimension = 8192;
 constexpr unsigned kStructured = 1u<<24;
 constexpr unsigned kAutoV2 = 1u<<25;
 constexpr unsigned kNoLong = 1u<<26;
 constexpr unsigned kNoShort = 1u<<27;
 constexpr unsigned kRectQr = 1u<<28;
+// Automatic 4096/8192 square solves only. Enables two-round overlap and
+// one additional trace line for each refinement sweep, including the check.
+constexpr unsigned kLargePipeline = 1u<<29;
+// Low two bits of each large-pipeline mailbox. The upper bits hold
+// the matching epoch. Ready and Idle share the zero payload.
+constexpr int kPairSkipped = 2;
 // All GM addresses have 64-byte alignment. Matrices are real/imaginary
 // FP32 planes in column-major order, with 64-element padded dimensions.
 struct Args {
@@ -22,7 +28,7 @@ struct Args {
     uint64_t plan; // One device report cache line. Nonzero enables the joint probe.
     int32_t seedCap, fixedSeed; // -1 in seedCap or basisSteps uses the device choice.
     uint64_t maps; // immutable 5 x 64 x 64 uint32 gather byte offsets, or zero
-    uint64_t reserved3; // keep consecutive QR/compact plans cache-line aligned
+    uint64_t coarseRadius; // maximum block distance in the optional coarse prefix, zero for all
 };
 static_assert(sizeof(Args) == 256, "cgesvdj descriptor ABI");
 // One cache line per scalar writer. status is written only by AIV0.

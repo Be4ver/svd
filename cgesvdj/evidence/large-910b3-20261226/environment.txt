@@ -1,0 +1,18 @@
+aarch64
+npu-smi 25.5.1
+physical_device 6 910B3
+acl_device 0
+# version: 1.0
+runtime_running_version=[8.2.0.0.201:8.2.RC1]
+compiler_running_version=[8.2.0.0.201:8.2.RC1]
+hccl_running_version=[8.2.0.0.201:8.2.RC1]
+opp_running_version=[8.2.0.0.201:8.2.RC1]
+toolkit_running_version=[8.2.0.0.201:8.2.RC1]
+2025-07-23T11:24:13+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+g++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0
+Python 3.9.2
+1.26.4
+8835a845c4f41cb0bf32a6f8d2c58dd60c3c9fa64ece3daae451dadbf4135752  real
+400b401752ec9f9e0be3319f87c94614e7dd30f10f00ccb007193404a9dc4d5b  v2
+069a64318635cb13f6032764b072974f5a0bdad71b8f229e23941fe9808b0d45  final/build/cgesvdj_main
+12b1974c1e655d95b7b3d5be00d44deb89f9c3200ef3dfe3669a827d30314159  final/SOURCE_MANIFEST.json

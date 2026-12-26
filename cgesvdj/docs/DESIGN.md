@@ -59,7 +59,7 @@ Cube 实乘分别为 Xr Vr、Xi Vi、Xi Vr、Xr Vi。实部取第一项减第二
 
 ## 共享数据契约
 
-MIX 描述符为 `src/contract.hpp` 中的 Args，ABI=6，固定 256 字节。所有地址为 GM 地址，分配按至少 64 字节对齐。Hpad、Kpad 向上补到 64。有效矩形外全部为零。新版本增加只读偏移表地址，矩形 QR 使用两份连续描述符，更新时应重新构建两端。自适应分流和单 AIV 例外见[分块协议](BLOCKED_OPTIMIZATION.md)。
+MIX 描述符为 `src/contract.hpp` 中的 Args，ABI=7，固定 256 字节。所有地址为 GM 地址，分配按至少 64 字节对齐。Hpad、Kpad 向上补到 64。有效矩形外全部为零。ABI 7 在最后一个字段传递粗扫描半径，大方阵流水模式扩展了 trace 并改变配对邮箱编码，主机和内核需要一起重编译。矩形 QR 使用两份连续描述符。自适应分流和单 AIV 例外见[分块协议](BLOCKED_OPTIMIZATION.md)。
 
 | buffer | 布局与有效范围 | 生产者 | 消费者 | 复用与释放 |
 |---|---|---|---|---|
@@ -73,7 +73,7 @@ MIX 描述符为 `src/contract.hpp` 中的 Args，ABI=6，固定 256 字节。�
 | sigma、order | Kpad FP32、Kpad int32 | AIV0 | 全体 AIV 与 host | 排序屏障后只读 |
 | lanes | 每 AIV 一个 64 字节缓存行 | 对应 AIV | AIV0 | sweep 发布完成后下一 sweep 重写 |
 | status | 一个 64 字节缓存行 | AIV0 | 全体端点、host | 只允许 AIV0 写 |
-| trace | 每端点一个 64 字节缓存行 | 对应端点 | host | 调用结束后读取 |
+| trace | 每端点一行，大方阵流水时另加 maxSweeps+1 行，每行 64 字节 | 对应端点，附加行由 AIV 0 写 | host | 调用结束后读取 |
 
 Args 在 kernel 内不可变。逐列路径使用固定全体屏障。分块路径的 scratch、QR 工作区、缓存与带版本 mailbox 的所有权见 [分块协议](BLOCKED_OPTIMIZATION.md)。每次独立调用由 host 恢复输入并清零 status、trace，设备重新初始化 B、V 与阶段版本。
 

@@ -24,6 +24,52 @@ def local_transform(x, sweeps=8):
 
 
 class TestBlockedMath(unittest.TestCase):
+    def test_large_pipeline_dependencies(self):
+        def jobs(count, mask, high):
+            low = mask & -mask
+            bit = 1 << (mask.bit_length() - 1) if high else low
+            for i in range(count):
+                x = i + (i & -bit)
+                if x & low:
+                    x ^= mask
+                yield x, x ^ mask
+
+        for count in (64, 128):
+            cores = 20
+            for mask in range(1, 2 * count):
+                pairs = list(jobs(count, mask, True))
+                self.assertCountEqual(pairs, jobs(count, mask, False))
+                owners = {x: i for i, pair in enumerate(pairs) for x in pair}
+                self.assertEqual(len(owners), 2 * count)
+                if (mask + 1) % 8 == 0:
+                    continue  # prefetch requires a nonblocking version check here
+                for i, pair in enumerate(jobs(count, mask + 1, True)):
+                    if i >= 2 * cores:
+                        break
+                    # Every producer runs before this drain step, even on
+                    # cores with one fewer slot. No circular wait is possible.
+                    frontier = count - 2 * cores + (i // cores) * cores
+                    self.assertLess(i, frontier)
+                    for x in pair:
+                        self.assertLess(owners[x], frontier)
+
+    def test_disjoint_complex_pivots(self):
+        g = np.diag(np.linspace(1, 3, 64)).astype(np.complex128)
+        g[63, 63] = g[0, 0]
+        q = np.eye(64, dtype=np.complex128)
+        for i, j, z in [(0, 63, 0.5j), (7, 32, -0.31 + 0.4j), (20, 48, 0.12 - 0.01j)]:
+            g[i, j], g[j, i] = z, z.conjugate()
+            d = (g[j, j].real - g[i, i].real) * 0.5
+            m = abs(z)
+            t = (-m if d < 0 else m) / (abs(d) + np.hypot(d, m))
+            c = 1.0 / np.sqrt(1 + t * t)
+            s = c * t * z / m
+            q[i, i] = q[j, j] = c
+            q[i, j], q[j, i] = -s, s.conjugate()
+        y = q @ g @ q.conj().T
+        np.testing.assert_allclose(q @ q.conj().T, np.eye(64), atol=1e-14)
+        np.testing.assert_allclose(y, np.diag(np.diag(y)), atol=1e-14)
+
     def test_coarse_cache_certificate_requires_matching_stage(self):
         for cached_coarse in [False, True]:
             for full in [False, True]:

@@ -29,6 +29,52 @@ template<class T> class ComplexBlockVector {
         PipeBarrier<PIPE_ALL>();
         return params.GetValue(1088)>0.f;
     }
+    // Active() leaves |Gij|^2 minus the squared threshold in rr, masked
+    // to the cross block. A matching of disjoint pivots needs just one
+    // layer of independent complex Givens rotations. Any change invalidates
+    // both row versions, so new correlations are checked on later sweeps.
+    // Use the existing 64x64 work plane for the bitset before Q is formed.
+    __aicore__ inline bool DisjointRotations() {
+        auto bits=tr.ReinterpretCast<uint8_t>();
+        CompareScalar(bits,rr,0.f,CMPMODE::GT,area);
+        PipeBarrier<PIPE_ALL>();
+        auto rows=bits.ReinterpretCast<uint64_t>();
+        uint64_t used=0;
+        int count=0;
+        for(int i=0;i<n;++i) {
+            const uint64_t a=rows.GetValue(i);
+            if(!a) continue;
+            if((a&(a-1)) || (used&a) || ++count>12) return false;
+            used|=a;
+        }
+        if(!count) return false;
+        Duplicate(rr,0.f,area); Duplicate(ri,0.f,area);
+        PipeBarrier<PIPE_ALL>();
+        for(int i=0;i<d;++i) rr.SetValue(i*d+i,1.f);
+        for(int i=0;i<n;++i) {
+            const uint64_t a=rows.GetValue(i);
+            if(!a) continue;
+            const int j=63-ScalarCountLeadingZero(a);
+            const float re=gr.GetValue(i*d+j), im=gi.GetValue(i*d+j);
+            const float aa=gr.GetValue(i*d+i),bb=gr.GetValue(j*d+j);
+            const float m=sqrt(re*re+im*im), delta=0.5f*(bb-aa);
+            // The squared prefilter can differ at a rounding boundary.
+            // Defer the entire tile to Angles() in that case.
+            if(aa<=p->floorSquared || bb<=p->floorSquared || !(m>tolerance*sqrt(aa*bb)+1e-30f)) {
+                PipeBarrier<PIPE_ALL>();
+                return false;
+            }
+            const float scale=max(1e-30f,max(abs(delta),m));
+            const float small=min(abs(delta),m)/scale;
+            const float t=(delta<0?-m:m)/(abs(delta)+scale*sqrt(1.f+small*small));
+            const float c=1.f/sqrt(1.f+t*t), s=c*t/max(m,1e-30f);
+            rr.SetValue(i*d+i,c); rr.SetValue(j*d+j,c);
+            rr.SetValue(i*d+j,-s*re); rr.SetValue(j*d+i,s*re);
+            ri.SetValue(i*d+j,-s*im); ri.SetValue(j*d+i,-s*im);
+        }
+        PipeBarrier<PIPE_ALL>();
+        return true;
+    }
     __aicore__ inline int Next(int i) {
         if(cross) return i<n?i:(i==d-1?n:i+1);
         return i==0?0:(i==1?n:(i==d-1?n-1:(i<n?i-1:i+1)));
@@ -163,43 +209,52 @@ public:
         const int first=only>=0?only:int(GetBlockIdx()),last=only>=0?only+1:count;
         for(int pair=first;pair<last;pair+=2*p->cores) {
             const int offset=pair*6*area;
-            if(Read(lanes,(2*p->cores+pair)*8)<0) continue;
+            const bool separateFlag=!(p->reserved2&kLargePipeline);
+            if(separateFlag && Read(lanes,(2*p->cores+pair)*8)<0) continue;
             DataCopy(gr,scratch[offset],area);
             DataCopy(tr,scratch[offset+2*area],area);
             PipeBarrier<PIPE_ALL>();
             Gather(ti,tr,transpose,0,area); Sub(gi,tr,ti,area);
-            if(!Active()) { Write(lanes,(2*p->cores+pair)*8,0); continue; }
-            Duplicate(rr,0.f,area); Duplicate(ri,0.f,area);
-            Duplicate(params[1024],0.f,n);
-            PipeBarrier<PIPE_ALL>();
-            for(int j=0;j<d;++j) rr.SetValue(j*d+j,1.f);
-            PipeBarrier<PIPE_ALL>();
-            // Each complete local schedule restores row order. Extra passes
-            // reuse the same UB Gram and accumulated Q. Shared ownership and
-            // the single ROTATION_READY publication are unchanged.
-            const int localPasses=checkOnly?1:1+int((p->reserved2>>8)&3u);
-            for(int pass=0;pass<localPasses;++pass)
-            for(int round=0;round<(cross?n:d-1);++round) {
-                Angles();
-                if((p->reserved2&1u) && sweep==0 && pair==0 && round<8) {
-                    PipeBarrier<PIPE_ALL>();
-                    DataCopy(Global<float>(p->product)[round*1152],params,1152);
-                    PipeBarrier<PIPE_ALL>();
-                }
-                if(!checkOnly) {
-                    Rows(rr,ri); Gather(rr,tr,rowMap,0,area); Gather(ri,ti,rowMap,0,area);
-                    Rows(gr,gi); Gather(gr,tr,transpose,0,area); Gather(gi,ti,transpose,0,area); Muls(gi,gi,-1.f,area);
-                    Rows(gr,gi); Gather(gr,tr,bothMap,0,area); Gather(gi,ti,bothMap,0,area);
-                } else {
-                    Gather(tr,gr,bothMap,0,area); Gather(ti,gi,bothMap,0,area);
-                    Adds(gr,tr,0.f,area); Adds(gi,ti,0.f,area);
-                }
+            if(!Active()) {
+                if(separateFlag) Write(lanes,(2*p->cores+pair)*8,0);
+                continue;
             }
-            WholeReduceMax(params[1088],params[1024],uint64_t(n),1,1,1,8,ReduceOrder::ORDER_ONLY_VALUE);
-            PipeBarrier<PIPE_ALL>();
-            const bool changed=params.GetValue(1088)>0;
+            bool changed=(p->reserved2&kLargePipeline) && cross && !checkOnly && DisjointRotations();
+            if(!changed) {
+                Duplicate(rr,0.f,area); Duplicate(ri,0.f,area);
+                Duplicate(params[1024],0.f,n);
+                PipeBarrier<PIPE_ALL>();
+                for(int j=0;j<d;++j) rr.SetValue(j*d+j,1.f);
+                PipeBarrier<PIPE_ALL>();
+                // Each complete local schedule restores row order. Extra passes
+                // reuse the same UB Gram and accumulated Q. Shared ownership and
+                // the single ROTATION_READY publication are unchanged.
+                const int localPasses=checkOnly?1:1+int((p->reserved2>>8)&3u);
+                for(int pass=0;pass<localPasses;++pass)
+                for(int round=0;round<(cross?n:d-1);++round) {
+                    Angles();
+                    if((p->reserved2&1u) && sweep==0 && pair==0 && round<8) {
+                        PipeBarrier<PIPE_ALL>();
+                        DataCopy(Global<float>(p->product)[round*1152],params,1152);
+                        PipeBarrier<PIPE_ALL>();
+                    }
+                    if(!checkOnly) {
+                        Rows(rr,ri); Gather(rr,tr,rowMap,0,area); Gather(ri,ti,rowMap,0,area);
+                        // Only Q is consumed after the last local rotation.
+                        if(round==(cross?n:d-1)-1 && pass+1==localPasses) continue;
+                        Rows(gr,gi); Gather(gr,tr,transpose,0,area); Gather(gi,ti,transpose,0,area); Muls(gi,gi,-1.f,area);
+                        Rows(gr,gi); Gather(gr,tr,bothMap,0,area); Gather(gi,ti,bothMap,0,area);
+                    } else {
+                        Gather(tr,gr,bothMap,0,area); Gather(ti,gi,bothMap,0,area);
+                        Adds(gr,tr,0.f,area); Adds(gi,ti,0.f,area);
+                    }
+                }
+                WholeReduceMax(params[1088],params[1024],uint64_t(n),1,1,1,8,ReduceOrder::ORDER_ONLY_VALUE);
+                PipeBarrier<PIPE_ALL>();
+                changed=params.GetValue(1088)>0;
+            }
             active+=changed?1:0;
-            Write(lanes,(2*p->cores+pair)*8,changed?1:0);
+            if(separateFlag) Write(lanes,(2*p->cores+pair)*8,changed?1:0);
             if(changed && !checkOnly) {
                 // Restore each accumulated row norm before Cube applies Q.
                 Mul(w,rr,rr,area); Mul(tr,ri,ri,area); Add(w,w,tr,area);

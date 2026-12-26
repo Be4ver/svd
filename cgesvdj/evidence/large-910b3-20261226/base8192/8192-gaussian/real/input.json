@@ -1,0 +1,11 @@
+{
+  "size": 8192,
+  "kind": "real",
+  "condition": 62829.44430524211,
+  "input_sha256": "92cb6f6cc7df2d120809fefa7a8a6827a9a4199d53013b7441d592b6871b571d",
+  "source_sha256": "4f264be20cf1f6fbf9f8cd1b0214ce0ada4124a9ff0f9fd0be2e35c68070cb33",
+  "spectrum_reference": "numpy.linalg.svd(float64, compute_uv=False)",
+  "distribution": "real part of complex normal",
+  "numpy": "1.26.4",
+  "seconds": 142.2791941165924
+}

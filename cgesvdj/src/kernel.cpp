@@ -28,11 +28,13 @@ __aicore__ inline int64_t Read(GlobalTensor<int64_t> x,int offset) {
 // Keep the same visibility operation, but amortize it over a short polling
 // window.  The producer still publishes with Write(), so no ordering contract
 // changes here.
-__aicore__ inline void WaitEpoch(GlobalTensor<int64_t> x,int offset,int64_t epoch) {
+template<int bits=0>
+__aicore__ inline int WaitEpoch(GlobalTensor<int64_t> x,int offset,int64_t epoch) {
     int spins=0;
     for(;;++spins) {
         if((spins&31)==0) Clean(x,offset);
-        if(*reinterpret_cast<volatile __gm__ int64_t*>(x[offset].GetPhyAddr(0))==epoch) return;
+        const auto word=*reinterpret_cast<volatile __gm__ int64_t*>(x[offset].GetPhyAddr(0));
+        if((word>>bits)==epoch) return int(word&((1<<bits)-1));
     }
 }
 __aicore__ inline void Write(GlobalTensor<int64_t> x,int offset,int64_t value) {
@@ -552,6 +554,9 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
     // be discarded, so only the final stage needs a check-only sweep.
     const int stop=seed?limit:limit+(refinement || !p->refresh?1:0);
     bool fineOnly=exact;
+    const bool large=p->reserved2&kLargePipeline;
+    const int64_t phaseStart=GetSystemCycle();
+    unsigned prefetched=0;
     for(int sweep=0;sweep<stop;++sweep) {
         int active=0;
         const int nb=p->kp/32;
@@ -570,23 +575,45 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                     // Give both AIV lanes work before waiting for an Apply.
                     // Each pair retains its own scratch, flag and epoch until
                     // the same owner publishes its two updated rows.
-                    const int first=GetBlockIdx();
-                    const int ahead=2*p->cores;
-                    for(int pair=first;pair<count+ahead;pair+=p->cores) {
-                        if(pair<count) {
+                    const int first=GetBlockIdx(),stride=p->cores;
+                    const int ahead=2*stride;
+                    const int span=((count-first+stride-1)/stride)*stride;
+                    for(int pair=first;pair<count+ahead;pair+=stride) {
+                        // While draining this matching's last two Apply jobs,
+                        // reuse the first two slots, already consumed by this
+                        // same AIC. Both slots stay private through epoch+1.
+                        int job=pair,match=matching;
+                        bool future=false;
+                        if(large && pair>=count && round+1<rounds) {
+                            job=pair-span;
+                            match=matching+1;
+                            // For consecutive XOR masks within a group of 8,
+                            // each input comes from the same group of 8 slots.
+                            // Slots 0..19 depend on 0..23, 20..39 on 16..39.
+                            // Both sets precede the respective drain frontier
+                            // (24 and 44, or 88 and 108). At the boundary,
+                            // never block on a row potentially still in flight.
+                            future=((match+1)&7)!=0 || solver.RowsReady(job,match,epoch);
+                        }
+                        const unsigned bit=job==first?1u:job==first+stride?2u:0u;
+                        if(pair<count && (prefetched&bit)) prefetched^=bit;
+                        else if(pair<count || future) {
                             int64_t start=GetSystemCycle();
-                            solver.WaitRows(pair,matching,epoch-1);
+                            solver.WaitRows(job,match,epoch-1+int64_t(future));
+                            if(future) prefetched|=bit;
                             waiting+=GetSystemCycle()-start; start=GetSystemCycle();
-                            solver.GramJob(pair,matching,sweep==limit || round==0);
+                            const int state=solver.GramJob(job,match,sweep==limit || (!future && round==0));
                             gramTicks+=GetSystemCycle()-start;
-                            Write(lanes,(base+pair)*8,epoch);
+                            const int64_t release=epoch+int64_t(future);
+                            Write(lanes,(base+job)*8,large?4*release+state:release);
                         }
                         const int previous=pair-ahead;
                         if(previous>=0) {
                             int64_t start=GetSystemCycle();
-                            WaitEpoch(lanes,(base+count+previous)*8,epoch);
+                            const int off=(base+count+previous)*8;
+                            const int state=large?WaitEpoch<2>(lanes,off,epoch):WaitEpoch(lanes,off,epoch);
                             waiting+=GetSystemCycle()-start; start=GetSystemCycle();
-                            if(sweep<limit) solver.ApplyJob(previous,matching);
+                            if(sweep<limit && state!=kPairSkipped) solver.ApplyJob(previous,matching,state);
                             solver.PublishRows(previous,matching,epoch);
                             applyTicks+=GetSystemCycle()-start;
                         }
@@ -611,12 +638,16 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                 const int worker=GetBlockIdx();
                 for(int pair=worker/2+(worker%2)*p->cores;pair<count;pair+=2*p->cores) {
                     int64_t start=GetSystemCycle();
-                    WaitEpoch(lanes,(base+pair)*8,epoch);
+                    const int off=(base+pair)*8;
+                    int state=large?WaitEpoch<2>(lanes,off,epoch):WaitEpoch(lanes,off,epoch);
                     waiting+=GetSystemCycle()-start; start=GetSystemCycle();
-                    active+=solver.Rotations(prior+sweep,round,sweep==limit,pair);
+                    if(state!=kPairSkipped) {
+                        state=solver.Rotations(prior+sweep,round,sweep==limit,pair);
+                        active+=state;
+                    }
                     compute+=GetSystemCycle()-start;
                     // Rotations drains MTE3 before releasing this private slot.
-                    Write(lanes,(base+count+pair)*8,epoch);
+                    Write(lanes,(base+count+pair)*8,large?4*epoch+state:epoch);
                 }
 #endif
                 const int64_t start=GetSystemCycle();
@@ -658,6 +689,15 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
 #ifdef __DAV_C220_VEC__
         if(GetBlockIdx()==0) {
             int total=0; for(int i=0;i<2*p->cores;++i) total+=Read(lanes,i*8);
+            if(large && refinement) {
+                // AIV 0 owns the per-sweep lines until host synchronization.
+                const int idx=(3*p->cores+sweep)*8;
+                trace.SetValue(idx,GetSystemCycle()-phaseStart);
+                trace.SetValue(idx+1,total);
+                trace.SetValue(idx+2,rounds);
+                trace.SetValue(idx+3,coarse);
+                Clean(trace,idx);
+            }
             if constexpr(seed) {
                 status.SetValue(SeedSweeps,sweep+1);
                 status.SetValue(SeedStopped,total==0?1:0);
