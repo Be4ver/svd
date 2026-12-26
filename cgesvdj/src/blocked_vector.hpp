@@ -33,12 +33,23 @@ template<class T> class ComplexBlockVector {
         if(cross) return i<n?i:(i==d-1?n:i+1);
         return i==0?0:(i==1?n:(i==d-1?n-1:(i<n?i-1:i+1)));
     }
-    __aicore__ inline void Maps(bool across) {
+    __aicore__ inline void Maps(bool across,bool first=false) {
         cross=across;
+        if(p->maps) {
+            auto src=Global<uint32_t>(p->maps);
+            // Static offsets are identical on every AIV. Only the two
+            // permutation tables depend on the current matching mode.
+            PipeBarrier<PIPE_ALL>(); // Finish Gather before reusing its UB offsets.
+            if(first) DataCopy(transpose,src,area);
+            DataCopy(rowMap,src[(across?3:1)*area],2*area);
+            PipeBarrier<PIPE_ALL>(); // MTE2 maps are ready for Vector Gather.
+            if(!first) return;
+        } else {
         for(int i=0;i<d;++i) for(int j=0;j<d;++j) {
             transpose.SetValue(i*d+j,(j*d+i)*4);
             rowMap.SetValue(i*d+j,(Next(i)*d+j)*4);
             bothMap.SetValue(i*d+j,(Next(i)*d+Next(j))*4);
+        }
         }
         for(int i=0;i<n;++i) {
             alphaIdx.SetValue(i,(i*d+i)*4);
@@ -134,7 +145,7 @@ public:
         }
         scratch=Global<float>(p->scratch); lanes=Global<int64_t>(p->lanes);
         tolerance=p->tolerance;
-        Maps(across);
+        Maps(across,true);
     }
     __aicore__ inline void SetCoarse(bool coarse) {
         // A 1e-2 cutoff omits many correlations at h=8192. Keep the

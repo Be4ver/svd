@@ -1,0 +1,12 @@
+{
+  "finite": true,
+  "sorted_nonnegative": true,
+  "spectrum_relative": 4.17786228283935e-06,
+  "smallest_relative": 1.8442515283823013e-06,
+  "reconstruction_probe": 1.0439461967774769e-05,
+  "adjoint_reconstruction_probe": 1.0555915893029951e-05,
+  "u_isometry_probe": 2.564128238131615e-05,
+  "vh_isometry_probe": 1.1419484844715168e-05,
+  "right_triplet_probe": 2.8785683546717658e-06,
+  "left_triplet_probe": 2.8541431130365065e-05
+}

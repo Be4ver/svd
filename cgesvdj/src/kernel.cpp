@@ -200,13 +200,27 @@ public:
         norms=Global<float>(p->norms); sigma=Global<float>(p->sigma); order=Global<int32_t>(p->order);
         lanes=Global<int64_t>(p->lanes); status=Global<int64_t>(p->status); trace=Global<int64_t>(p->trace);
     }
-    __aicore__ inline void InitializeMatrix() {
+    __aicore__ inline void InitializeMatrix(int qrStride=0) {
         SetPhase(Initialize);
         for(int j=lane;j<p->kp;j+=workers) {
             for(int off=0;off<p->hp;off+=C) {
                 const int n=min(C,p->hp-off);
-                DataCopy(z,a[j*p->hp+off],n);
-                DataCopy(z[C],a[p->hp*p->kp+j*p->hp+off],n);
+                if(qrStride) {
+                    // Only the leading j+1 entries of column j belong to R.
+                    // The reflectors below them must not enter the compact solve.
+                    Duplicate(z,0.f,n); Duplicate(z[C],0.f,n);
+                    PipeBarrier<PIPE_ALL>(); // Clear the UB tail before MTE2 copies the prefix.
+                    if(j<p->k && off<=j) {
+                        const int count=min(n,j+1-off);
+                        DataCopyExtParams cp{1,uint32_t(count*4),0,0,0};
+                        DataCopyPadExtParams<float> pad{true,0,uint8_t((8-count%8)%8),0.f};
+                        DataCopyPad(z,a[j*qrStride+off],cp,pad);
+                        DataCopyPad(z[C],a[(p->kp+j)*qrStride+off],cp,pad);
+                    }
+                } else {
+                    DataCopy(z,a[j*p->hp+off],n);
+                    DataCopy(z[C],a[p->hp*p->kp+j*p->hp+off],n);
+                }
                 PipeBarrier<PIPE_ALL>();
                 DataCopy(b[j*p->hp+off],z,n);
                 DataCopy(b[p->hp*p->kp+j*p->hp+off],z[C],n);
@@ -331,7 +345,7 @@ public:
             Clean(order,j); Clean(sigma,j);
             const int from=j<p->k?order.GetValue(j):j;
             const float s=j<p->k?sigma.GetValue(j):0.f;
-            for(int off=0;off<p->hp;off+=C) {
+            if(seed || !(p->reserved2&kNoLong)) for(int off=0;off<p->hp;off+=C) {
                 const int n=min(C,p->hp-off);
                 DataCopy(z,b[from*p->hp+off],n);
                 DataCopy(z[C],b[p->hp*p->kp+from*p->hp+off],n);
@@ -343,6 +357,7 @@ public:
                 PipeBarrier<PIPE_ALL>();
             }
             if constexpr(seed) continue;
+            if(p->reserved2&kNoShort) continue;
             for(int off=0;off<p->kp;off+=C) {
                 const int n=min(C,p->kp-off);
                 DataCopy(z,v[from*p->kp+off],n);
@@ -395,7 +410,7 @@ public:
         if(lane==0) {
             Clean(sigma); const float largest=sigma.GetValue(0);
             int weak=0;
-            for(int j=0;j<p->k;++j) {
+            for(int j=0;j<p->k && !(p->reserved2&kNoLong);++j) {
                 Clean(sigma,j);
                 if(sigma.GetValue(j)>largest*p->weakRelative) continue;
                 ++weak;
@@ -497,7 +512,7 @@ __aicore__ inline void FinalizeBlocked(Plan p) {
     MixedBarrier(); // OUTPUT_DONE releases both singular-vector matrices.
 }
 template<class T=float>
-__aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=false) {
+__aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=false,bool exact=false) {
     constexpr bool seed=sizeof(T)==2;
     auto status=Global<int64_t>(p->status);
     auto lanes=Global<int64_t>(p->lanes);
@@ -529,18 +544,21 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
     if(GetBlockIdx()==0) Write(status,PhaseId,seed?SeedJacobi:Jacobi);
 #else
     ComplexBlockCube<T> solver(p);
+    // Only after the last refresh may a values-only/long-only solve discard V.
+    solver.SetNeedV(!refinement || !(p->reserved2&kNoShort));
 #endif
     int64_t sequence=0;
     // Refresh always follows the initial stage. Its terminal check would
     // be discarded, so only the final stage needs a check-only sweep.
     const int stop=seed?limit:limit+(refinement || !p->refresh?1:0);
+    bool fineOnly=exact;
     for(int sweep=0;sweep<stop;++sweep) {
         int active=0;
         const int nb=p->kp/32;
         const int coarseSweeps=int((p->reserved2>>16)&15u);
-        const bool coarse=refinement && coarseSweeps && sweep<limit && sweep<p->bandPasses+coarseSweeps;
+        const bool coarse=!fineOnly && refinement && coarseSweeps && sweep<limit && sweep<p->bandPasses+coarseSweeps;
         solver.SetCoarse(coarse);
-        const bool band=refinement && sweep<p->bandPasses && sweep<limit && (nb&(nb-1))==0;
+        const bool band=!fineOnly && refinement && sweep<p->bandPasses && sweep<limit && (nb&(nb-1))==0;
         const int rounds=band?max(1,nb/16):nb-1;
         for(int round=0;round<rounds;++round) {
             const int matching=band && (p->reserved2&2u)?(sweep*rounds+round)%(nb-1):round;
@@ -651,6 +669,9 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
         }
 #endif
         MixedBarrier(); // SWEEP_STATUS publishes the uniform stop decision.
+        // An idle coarse sweep may end the prefix, but cannot certify the
+        // requested tolerance. All endpoints see the same published flag.
+        if(coarse && !band && (p->reserved2&kAutoV2) && Read(status,Converged)) fineOnly=true;
         if(!band && !coarse && !(seed && p->fixedSeed) && Read(status,seed?SeedStopped:Converged)) break;
     }
 #ifdef __DAV_C220_VEC__
@@ -729,8 +750,28 @@ __aicore__ inline void SolveBlocked(Plan p) {
         if(steps<0) steps=report.GetValue(adaptive::Steps);
         structured=report.GetValue(adaptive::Product)!=0;
     }
-    InitializeBlocked(p);
-    BlockedSweeps(p,p->refresh?min(int(p->initialSweeps),int(p->maxSweeps)):int(p->maxSweeps),0);
+    const bool compact=p->reserved2&kRectQr;
+    const bool direct=p->plan && steps==0 && seedCap==0;
+    if(compact) {
+        // Host provides a second immutable descriptor with hp=kp. QR may
+        // overwrite a, while acube retains the original A for the final AV.
+        AugmentedQr(p,true);
+        MixedBarrier(); // RECT_QR_READY publishes the R prefix of every column.
+        Plan small=p+1;
+#ifdef __DAV_C220_VEC__
+        { VectorSolver solver(small); solver.InitializeMatrix(p->hp); }
+#endif
+        MixedBarrier(); // RECT_R_READY publishes compact R and identity V.
+        BlockedSweeps(small,p->maxSweeps,0,true);
+        if(p->reserved2&kNoLong) {
+            FinalizeBlocked(small);
+            return;
+        }
+    } else {
+        InitializeBlocked(p);
+        const int initial=p->refresh?min(int(p->initialSweeps),int(p->maxSweeps)):int(p->maxSweeps);
+        if(initial || !p->refresh) BlockedSweeps(p,initial,0);
+    }
     if(seedCap) SeedBasis(p,seedCap);
 #ifdef __DAV_C220_CUBE__
     const int64_t basisStart=GetSystemCycle();
@@ -742,7 +783,7 @@ __aicore__ inline void SolveBlocked(Plan p) {
     if(steps) Write(Global<int64_t>(p->trace),
         (2*p->cores+GetBlockIdx())*8+FinalizeTicks,GetSystemCycle()-basisStart);
 #endif
-    if(p->refresh) {
+    if(p->refresh && !direct) {
         for(int part=0;part<4;++part) RefreshProduct(p,part,structured);
         MixedBarrier(); // REFRESH_READY publishes the four complete products.
 #ifdef __DAV_C220_VEC__
@@ -751,6 +792,10 @@ __aicore__ inline void SolveBlocked(Plan p) {
         MixedBarrier(); // REFRESH_MERGED publishes B before block Gram reads.
         const int prior=Read(Global<int64_t>(p->status),Sweeps);
         BlockedSweeps(p,p->maxSweeps-prior,prior,true);
+    } else if(direct) {
+        // Every block pair, including pairs invisible to the probe, must
+        // pass the regular FP32 test. Rotate any that fail it as usual.
+        BlockedSweeps(p,p->maxSweeps,0,true,true);
     }
     FinalizeBlocked(p);
 }

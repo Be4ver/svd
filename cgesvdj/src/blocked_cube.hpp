@@ -17,6 +17,7 @@ template<class T> class ComplexBlockCube {
     int row0,row1;
     int64_t skipped=0;
     bool coarse=false;
+    bool needV=true;
     bool leftFmatrixConfigured=false;
     static constexpr int d=64, block=32, area=d*d, nz=32/sizeof(T);
     __aicore__ inline void Pair(int pair,int round,int nb) {
@@ -193,6 +194,7 @@ public:
         SetHF32Mode(false);
     }
     __aicore__ inline void SetCoarse(bool enabled) { coarse=enabled; }
+    __aicore__ inline void SetNeedV(bool enabled) { needV=enabled; }
     __aicore__ inline int64_t Skipped() const { return skipped; }
     __aicore__ inline void WaitRows(int pair,int round,int64_t epoch) {
         Pair(pair,round,p->kp/block);
@@ -242,7 +244,9 @@ public:
             LoadData(rn,r1[2*area],rp); a2.EnQue(rn);
             ri=a2.DeQue<T>(); rn=a2.DeQue<T>();
             ApplyMatrixResident(b,p->hp,ri,rn);
-            if constexpr(sizeof(T)==4) ApplyMatrixResident(v,p->kp,ri,rn);
+            if constexpr(sizeof(T)==4) {
+                if(needV) ApplyMatrixResident(v,p->kp,ri,rn);
+            }
             a2.FreeTensor(ri); a2.FreeTensor(rn); a1.FreeTensor(r1);
         }
         PipeBarrier<PIPE_ALL>();

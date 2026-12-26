@@ -125,7 +125,9 @@ __aicore__ inline void ProbePlan(Plan p) {
         }
     }
     const float score=pairs?k*sum/pairs:0.f,cosine=sqrt(peak);
-    const auto choice=Choose(k,small,cosine,score);
+    auto choice=Choose(k,small,cosine,score);
+    // The sample can bypass preconditioning, never the full FP32 sweep.
+    if((p->reserved2&kAutoV2) && choice.reason==Orthogonal) choice.steps=0;
     fields.SetValue(Version,version);
     meta.SetValue(Score,score);
     meta.SetValue(MaxCos,cosine);

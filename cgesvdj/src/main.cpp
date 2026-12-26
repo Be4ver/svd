@@ -90,6 +90,7 @@ struct Config {
     int device=0,m=0,n=0,cores=20,sweeps=100,repeat=1,block=0,basis=0,band=0,pipeline=0,initial=2,local=1,coarse=0;
     int fp16=0;
     bool adaptive=true,tune=false,structured=false;
+    bool v2=false,automatic=false,manualSchedule=false,rectQr=false;
     bool manualBlock=false,manualBasis=false,manualSeed=false,manualProduct=false;
     bool manualInitial=false,manualPipeline=false;
     std::string product="fp32";
@@ -100,7 +101,7 @@ struct Config {
 static Config Parse(int argc,char** argv) {
     if(argc<6) throw std::runtime_error(
         "usage cgesvdj_main DEVICE M N INPUT_DIR OUTPUT_DIR [--cores 1..20] "
-        "[--plan adaptive|legacy] [--basis-product fp32|structured-fp32] "
+        "[--plan adaptive-v2|adaptive|legacy] [--basis-product fp32|structured-fp32] "
         "[--max-sweeps N] [--tolerance T] [--weak-relative T] [--refresh on|off] [--fp16-sweeps 0..4|auto] "
         "[--compute-u on|off] [--compute-vh on|off] [--repeat N] [--block 0|32] [--basis-steps 0..4] [--band-passes 0..8] [--band-cycle on|off] [--skip-unchanged on|off] [--pipeline on|round|off] [--initial-sweeps 0..8] [--local-sweeps 1..4] [--coarse-sweeps 0..8] [--coarse-tolerance T] [--coarse-hf32 on|off]");
     Config c;
@@ -108,6 +109,9 @@ static Config Parse(int argc,char** argv) {
     for(int i=6;i<argc;i+=2) {
         if(i+1==argc) throw std::runtime_error("missing option value");
         std::string key=argv[i],value=argv[i+1];
+        if(key=="--band-passes" || key=="--band-cycle" || key=="--coarse-hf32" ||
+           key=="--coarse-sweeps" || key=="--coarse-tolerance" || key=="--local-sweeps" ||
+           key=="--skip-unchanged" || key=="--fp16-sweeps") c.manualSchedule=true;
         if(key=="--cores") c.cores=Integer(value);
         else if(key=="--max-sweeps") c.sweeps=Integer(value);
         else if(key=="--tolerance") c.tolerance=Positive(value);
@@ -119,8 +123,10 @@ static Config Parse(int argc,char** argv) {
         else if(key=="--block") { c.block=Integer(value); c.manualBlock=true; }
         else if(key=="--basis-steps") { c.basis=Integer(value); c.manualBasis=true; }
         else if(key=="--plan") {
-            if(value!="adaptive" && value!="legacy") throw std::runtime_error("expected adaptive or legacy");
-            c.adaptive=value=="adaptive";
+            if(value!="adaptive" && value!="adaptive-v2" && value!="legacy")
+                throw std::runtime_error("expected adaptive-v2, adaptive or legacy");
+            c.v2=value=="adaptive-v2";
+            c.adaptive=value!="legacy";
         }
         else if(key=="--basis-product") {
             if(value!="fp32" && value!="structured-fp32")
@@ -158,6 +164,17 @@ static Config Parse(int argc,char** argv) {
     if(c.tolerance>=1 || c.weak>=1 || c.coarseTolerance>=1) throw std::runtime_error("relative thresholds must be smaller than 1");
     if(c.block!=0 && c.block!=32) throw std::runtime_error("block must be 0 or 32");
     const int k=std::min(c.m,c.n);
+    const int h=std::max(c.m,c.n);
+    // Explicit scheduling options retain the previous adaptive semantics.
+    c.automatic=c.v2 && !c.manualSchedule && !c.manualBlock && !c.manualBasis &&
+                !c.manualInitial && !c.manualPipeline && !c.manualProduct &&
+                c.cores==20 && c.refresh && c.sweeps>0 && !std::getenv("CGESVDJ_DUMP_INTERNALS");
+    if(c.automatic && k<=512 && h>k && k>=64 && h>=2048 && h>=4*k) {
+        c.rectQr=true;
+        c.block=32; c.pipeline=2; c.initial=0;
+    } else if(c.automatic && k>=192 && k<=512 && h!=k) {
+        c.block=32; c.pipeline=2; c.initial=0; c.basis=1;
+    }
     // PACO excludes the rectangular direct-QR regime from its joint probe.
     // On these inputs keep the existing complex path and user options.
     const bool eligible=k>=512 && !(c.m!=c.n && k<=512);
@@ -169,6 +186,10 @@ static Config Parse(int argc,char** argv) {
         if(!c.manualPipeline) c.pipeline=2;
         if(!c.manualSeed) c.fp16=-1;
         if(!c.manualProduct && k>=1024) c.product="structured-fp32";
+        if(c.automatic && k>=1024 && (k&(k-1))==0 && c.sweeps>=12) {
+            c.band=5; c.bandCycle=true;
+            c.coarse=2; c.coarseHF32=true;
+        }
     }
     c.structured=c.product=="structured-fp32" && k>=512 && k%128==0 && eligible;
     if(c.basis<0 || c.basis>4 || (c.basis && (c.block!=32 || c.cores!=20 || !c.refresh)))
@@ -234,6 +255,28 @@ static SeedPlan SelectSeed(const Config& c,const std::vector<float>& packed,
     return {k==cgesvdj::kMaxDimension?4:1,"general",score};
 }
 
+#include "micro.hpp"
+
+// Same byte indices as ComplexBlockVector::Maps. Upload once per process
+// instead of executing two 4096-entry scalar loops per sweep on every AIV.
+static std::vector<uint32_t> GatherMaps() {
+    constexpr int d=64,n=32,area=d*d;
+    std::vector<uint32_t> maps(5*area);
+    for(int mode=0;mode<2;++mode) {
+        const auto next=[=](int i) {
+            if(mode) return i<n?i:(i==d-1?n:i+1);
+            return i==0?0:(i==1?n:(i==d-1?n-1:(i<n?i-1:i+1)));
+        };
+        for(int i=0;i<d;++i) for(int j=0;j<d;++j) {
+            const int ix=i*d+j;
+            maps[ix]=(j*d+i)*4;
+            maps[(1+2*mode)*area+ix]=(next(i)*d+j)*4;
+            maps[(2+2*mode)*area+ix]=(next(i)*d+next(j))*4;
+        }
+    }
+    return maps;
+}
+
 int main(int argc,char** argv) try {
     const auto c=Parse(argc,argv);
     const size_t elements=size_t(c.m)*c.n;
@@ -254,6 +297,7 @@ int main(int argc,char** argv) try {
     const double scale=std::ldexp(1.0,exponent);
     const bool wide=c.m<c.n;
     const int h=std::max(c.m,c.n),k=std::min(c.m,c.n),hp=(h+63)/64*64,kp=(k+63)/64*64;
+    if(c.automatic && h<=32) return RunMicro(c,raw);
     const size_t hk=size_t(hp)*kp,kk=size_t(kp)*kp;
     std::vector<float> packed(2*hk,0.f),cube(c.refresh?2*hk:0,0.f);
     std::vector<double> columnSquares(k,0.0);
@@ -291,9 +335,11 @@ int main(int argc,char** argv) try {
     // immutable row-major copy in acube remains live through refresh.
     Buffer vout(2*kk*4),norms(kp*64),sigma(kp*4),order(kp*4);
     Buffer scratch(c.block?size_t(kp/64)*6*64*64*4:64);
-    const size_t qrFloats=6*128*128+2*(size_t(2*kp)*128+2112)+6*size_t(kp)*128+2*kp+40*16;
-    Buffer qrWork(c.basis?qrFloats*4:64),qrGather(c.basis?128*4:64),qrEye(c.basis?128*128*4:64);
-    if(c.basis) {
+    const size_t qrRows=c.rectQr?hp:kp;
+    const size_t qrFloats=6*128*128+2*(2*qrRows*128+2112)+6*qrRows*128+2*qrRows+40*16;
+    const bool qr=c.basis || c.rectQr;
+    Buffer qrWork(qr?qrFloats*4:64),qrGather(qr?128*4:64),qrEye(qr?128*128*4:64);
+    if(qr) {
         std::vector<uint32_t> indices(128,0);
         for(int j=0;j<32;++j) { indices[j]=j*128*4; indices[j+32]=(j*128+64)*4; }
         qrGather.Upload(indices.data());
@@ -304,7 +350,11 @@ int main(int argc,char** argv) try {
     const int blockCount=c.block?kp/32:0;
     Buffer report(64),lanes((2*c.cores+(c.block?3*kp/64:0))*64),status(64),trace(3*c.cores*64),
                  rowVersions(c.block?size_t(blockCount)*64:64),
-                 pairCache(c.block?size_t(blockCount)*blockCount*64:64),descriptor(sizeof(cgesvdj::Args));
+                 pairCache(c.block?size_t(blockCount)*blockCount*64:64),
+                 descriptor((c.rectQr?2:1)*sizeof(cgesvdj::Args));
+    const bool precompute=c.v2 && c.block;
+    Buffer maps(precompute?5*64*64*4:64);
+    if(precompute) maps.Upload(GatherMaps().data());
     if(c.refresh) acube.Upload(cube.data());
     cgesvdj::Args p{};
     p.a=a.Address(); p.acube=acube.Address(); p.b=b.Address(); p.v=v.Address(); p.product=product.Address();
@@ -317,13 +367,26 @@ int main(int argc,char** argv) try {
     p.bandPasses=c.band;
     p.reserved2=(debug && c.block && k==64?1u:0u)|(c.bandCycle?2u:0u)|(c.coarseHF32?4u:0u)|(uint32_t(c.local-1)<<8)|(uint32_t(c.coarse)<<16);
     p.reserved2|=c.structured?cgesvdj::kStructured:0u;
+    p.maps=precompute?maps.Address():0;
+    if(c.automatic) p.reserved2|=cgesvdj::kAutoV2;
+    if(c.rectQr) p.reserved2|=cgesvdj::kRectQr;
+    if(c.v2 && !debug) {
+        if(!(wide?c.wantVh:c.wantU)) p.reserved2|=cgesvdj::kNoLong;
+        if(!(wide?c.wantU:c.wantVh)) p.reserved2|=cgesvdj::kNoShort;
+    }
     p.plan=c.tune?report.Address():0;
     p.seedCap=seed.cap;
     p.fixedSeed=c.tune && c.manualSeed;
     p.h=h; p.k=k; p.hp=hp; p.kp=kp; p.cores=c.cores; p.maxSweeps=c.sweeps; p.refresh=c.refresh;
     p.tolerance=c.tolerance; p.weakRelative=c.weak; p.coarseTolerance=c.coarseTolerance;
     p.floorSquared=static_cast<float>(maxColumn*1e-14); p.abi=cgesvdj::kAbi;
-    descriptor.Upload(&p);
+    std::array<cgesvdj::Args,2> plans{p,p};
+    if(c.rectQr) {
+        plans[1].h=k; plans[1].hp=kp;
+        // V is required by the full-height refresh even for long-only output.
+        if(!(p.reserved2&cgesvdj::kNoLong)) plans[1].reserved2&=~cgesvdj::kNoShort;
+    }
+    descriptor.Upload(plans.data());
     std::vector<float> milliseconds;
     std::vector<double> probeMs(c.repeat);
     std::vector<std::array<int64_t,8>> summaries;
@@ -345,7 +408,9 @@ int main(int argc,char** argv) try {
             const int cap=c.manualSeed?c.fp16:fields[ad::Cap];
             const int count=c.manualBasis?c.basis:fields[ad::Steps];
             if(fields[ad::Version]!=ad::version || fields[ad::Product]!=int(c.structured) ||
-               cap<0 || cap>4 || count<1 || count>4 || !std::isfinite(real(ad::Score)) ||
+               cap<0 || cap>4 || count<0 || count>4 ||
+               (!count && !(c.automatic && fields[ad::ReasonId]==ad::Orthogonal && !cap)) ||
+               !std::isfinite(real(ad::Score)) ||
                !std::isfinite(real(ad::MaxCos)) || fields[ad::ReasonId]<ad::Graded ||
                fields[ad::ReasonId]>ad::General || values[cgesvdj::SeedSweeps]>cap ||
                (cap>0 && values[cgesvdj::SeedSweeps]<1) ||
@@ -414,29 +479,34 @@ int main(int argc,char** argv) try {
         t<<'\n';
     }
     const auto result=summaries.back();
+    const bool direct=c.tune && !steps;
+    const char* route=c.rectQr?"rect-qr":direct?"direct-check":c.tune?"joint":
+                      c.block?(steps?"blocked-basis":"blocked"):"column";
     std::ofstream metrics(c.output/"metrics.json");
     metrics<<std::setprecision(9)<<"{\n  \"algorithm\": \"complex_one_sided_jacobi\",\n"
            <<"  \"cann\": \"8.2.RC1\",\n  \"abi\": "<<cgesvdj::kAbi<<",\n  \"block\": "<<c.block
-           <<",\n  \"plan\": \""<<(c.adaptive?"adaptive":"legacy")<<"\",\n  \"adaptive_active\": "<<(c.tune?"true":"false")
+           <<",\n  \"plan\": \""<<(c.v2?"adaptive-v2":c.adaptive?"adaptive":"legacy")
+           <<"\",\n  \"route\": \""<<route<<"\",\n  \"adaptive_active\": "<<(c.tune?"true":"false")
            <<",\n  \"plan_reason\": \""<<reason<<"\",\n  \"sample_max_cos\": "<<sampleMax
            <<",\n  \"sample_small\": "<<sampleSmall<<",\n  \"basis_requested\": \""<<c.product<<"\""
            <<",\n  \"basis_product\": \""<<(!steps?"none":c.structured?"structured-fp32":"fp32")<<"\""
            <<",\n  \"structured_gram_steps\": "<<(c.structured?steps-int(seed.cap>0):0)
-           <<",\n  \"basis_steps\": "<<steps<<",\n  \"band_passes\": "<<c.band
+           <<",\n  \"basis_steps\": "<<steps<<",\n  \"band_passes\": "<<(direct?0:c.band)
            <<",\n  \"fp16_mode\": \""<<(c.fp16<0?(c.tune?"adaptive":"auto"):"fixed")<<"\",\n  \"fp16_cap\": "<<seed.cap
            <<",\n  \"fp16_reason\": \""<<seed.reason<<"\",\n  \"fp16_score\": "<<seed.score
            <<",\n  \"skip_unchanged\": "<<(c.skipUnchanged?"true":"false")
            <<",\n  \"pipeline_mode\": "<<c.pipeline
            <<",\n  \"initial_sweeps\": "<<c.initial
            <<",\n  \"local_sweeps\": "<<c.local
-           <<",\n  \"coarse_sweeps\": "<<c.coarse
+           <<",\n  \"coarse_sweeps\": "<<(direct?0:c.coarse)
            <<",\n  \"coarse_tolerance\": "<<c.coarseTolerance
-           <<",\n  \"coarse_hf32\": "<<(c.coarseHF32?"true":"false")
-           <<",\n  \"band_cycle\": "<<(c.bandCycle?"true":"false")
+           <<",\n  \"coarse_hf32\": "<<(c.coarseHF32 && !direct?"true":"false")
+           <<",\n  \"band_cycle\": "<<(c.bandCycle && !direct?"true":"false")
            <<",\n  \"rows\": "<<c.m<<",\n  \"cols\": "<<c.n
            <<",\n  \"cores\": "<<c.cores<<",\n  \"aiv_count\": "<<2*c.cores
            <<",\n  \"wide_conjugate_transpose\": "<<(wide?"true":"false")
-           <<",\n  \"cube_refresh\": "<<(c.refresh?"true":"false")<<",\n  \"kernel_launches\": "<<c.repeat
+           <<",\n  \"cube_refresh\": "<<(c.refresh && !direct && !(c.rectQr && (p.reserved2&cgesvdj::kNoLong))?"true":"false")
+           <<",\n  \"kernel_launches\": "<<c.repeat
            <<",\n  \"tolerance\": "<<c.tolerance<<",\n  \"weak_relative\": "<<c.weak
            <<",\n  \"scale_exponent\": "<<exponent<<",\n  \"timer_hz\": 50000000,\n  \"sweeps\": "<<result[cgesvdj::Sweeps]
            <<",\n  \"converged\": "<<(result[cgesvdj::Converged]?"true":"false")

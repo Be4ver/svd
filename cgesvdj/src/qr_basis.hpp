@@ -138,16 +138,18 @@ public:
     }
 };
 #endif
-__aicore__ inline void AugmentedQr(Plan p) {
-    const int k=p->kp;
-    auto ar=Global<float>(p->product),ai=ar[2*k*k];
+// The same Householder implementation factors either [W I] or the
+// rectangular input itself. Both use all 20 AIC and 40 AIV endpoints.
+__aicore__ inline void AugmentedQr(Plan p,bool rectangular=false) {
+    const int k=rectangular?p->hp:p->kp, cols=rectangular?p->kp:2*k;
+    auto ar=Global<float>(rectangular?p->a:p->product),ai=ar[cols*k];
     auto tr=Global<float>(p->qrWork),ti=tr[32768],tn=ti[32768],wr=tn[32768];
     auto wi=wr[2*k*128+2112],yr=wi[2*k*128+2112],yi=yr[2*k*128],yn=yi[2*k*128],tau=yn[2*k*128];
     TPipe pipe;
 #ifdef __DAV_C220_VEC__
     TBufPool<TPosition::VECCALC,16> pool; pipe.InitBufPool(pool,192*1024);
     HouseholderQR_VEC op; op.Init(&pool);
-    op.SetMatrix(ar,ai,tau,tr,ti,tn,wr,wi,yr,yi,yn,k,2*k,k,2*k);
+    op.SetMatrix(ar,ai,tau,tr,ti,tn,wr,wi,yr,yi,yn,k,cols,k,cols);
     op.InitGather(Global<uint32_t>(p->qrGather));
     op.Process(2*p->cores,GetBlockIdx()); op.FreeGather(); pool.Reset();
     CrossCoreWaitFlag(2);
@@ -155,7 +157,7 @@ __aicore__ inline void AugmentedQr(Plan p) {
 #else
     SetHF32Mode(false);
     CMatmulCustom<float> mm; mm.Init(&pipe); HouseholderQR_CUBE op;
-    op.Init(&mm,ar,ai,tr,ti,tn,wr[2112],wi[2112],yr,yi,yn,Global<float>(p->qrEye),k,k,2*k,p->cores);
+    op.Init(&mm,ar,ai,tr,ti,tn,wr[2112],wi[2112],yr,yi,yn,Global<float>(p->qrEye),k,k,cols,p->cores);
     op.Process(GetBlockIdx());
 #endif
 }

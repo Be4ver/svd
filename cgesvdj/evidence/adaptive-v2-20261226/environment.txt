@@ -1,0 +1,14 @@
+aarch64
+# version: 1.0
+runtime_running_version=[8.2.0.0.201:8.2.RC1]
+compiler_running_version=[8.2.0.0.201:8.2.RC1]
+hccl_running_version=[8.2.0.0.201:8.2.RC1]
+opp_running_version=[8.2.0.0.201:8.2.RC1]
+toolkit_running_version=[8.2.0.0.201:8.2.RC1]
+2025-07-23T11:24:13+08:00 clang version 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)
+g++ (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0
+Python 3.9.2
+1.26.4
+345f38167b985eaaf624c8eafd9c0fb050c114c80f5beb071e61e8dfb9fabe03  baseline
+400b401752ec9f9e0be3319f87c94614e7dd30f10f00ccb007193404a9dc4d5b  build/cgesvdj_main
+0e2d6faaa2ca0383a23aa3ab722d73451a4785f351cd39d00794facec97fd8d0  SOURCE_MANIFEST.json
