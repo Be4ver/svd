@@ -1,3 +1,4 @@
+#include "../../svd_device_input.hpp"
 #include "../../svd_ring.hpp"
 
 extern "C" __global__ __aicore__ void mp_ring(GM_ADDR input,GM_ADDR sigma,GM_ADDR factors,
@@ -6,6 +7,7 @@ extern "C" __global__ __aicore__ void mp_ring(GM_ADDR input,GM_ADDR sigma,GM_ADD
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
 #ifdef __DAV_C220_VEC__
     using namespace AscendC;
+    if(!svd_pre::Small(input,status+repeats*32,((k+1)/2*2)*length,k,width,length,39)) return;
     for(int rep=0;rep<repeats;++rep) {
         const int64_t start=GetSystemCycle();
         TPipe pipe;

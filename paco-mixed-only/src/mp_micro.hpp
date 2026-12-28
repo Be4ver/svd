@@ -34,26 +34,19 @@ inline int RunSmall(const Config& c,const std::vector<float>& input,int n,aclrtS
     const bool wide=c.rows<c.cols || (narrow && c.rows==c.cols);
     const bool wantShort=wide?c.computeU:c.computeVt, wantLong=wide?c.computeVt:c.computeU;
     // The one-column path reduces a padded, power-of-two scaled vector.
-    // Use double for the host scale so even FP32 subnormals can be inputs.
+    // Pack by shape only. One AIV detects invalid inputs and normalizes both paths.
     const bool ring=narrow && bcj::UseRing(h,k,false);
     const int length=(h+7)/8*8+(narrow && wantShort?(k+7)/8*8:0);
     double restore=1.;
     std::vector<float> vector;
     if(n==1 || narrow) {
-        const uint32_t bits=svd_input::PeakBits(input.data(),input.size());
-        if(bits>=svd_input::kInfinity) throw std::runtime_error("nonfinite matrix input");
-        const float peak=svd_input::Magnitude(bits);
-        if(peak) restore=std::ldexp(1.,std::ilogb(peak)-(ring?39:0));
         vector.resize(length*(ring?(k+1)/2*2:k));
-        const double inv=1./restore;
-        for(int i=0;i<k;++i) {
-            for(int j=0;j<h;++j) vector[i*length+j]=float(double(input[wide?i*h+j:j*k+i])*inv);
-            if(narrow && wantShort) vector[i*length+(h+7)/8*8+i]=1.f;
-        }
+        for(int i=0;i<k;++i) for(int j=0;j<h;++j)
+            vector[i*length+j]=input[wide?i*h+j:j*k+i];
     }
     const size_t bytes=(vector.empty()?input.size():vector.size())*sizeof(float);
     Buffer a(bytes),sigma(n==1 || narrow?(k+7)/8*32:k*4),left(wantLong || (narrow && wantShort)?bytes:0),vt(!narrow && wantShort?(n==1?32:k*k*4):0),
-           done(size_t(c.repeat)*32),samples(size_t(c.repeat)*8);
+           done(size_t(c.repeat)*32+64),samples(size_t(c.repeat)*8);
     a.Upload(vector.empty()?input.data():vector.data());
     std::ofstream out(c.output+"/metrics.json");
     out<<std::setprecision(9)<<R"({"kernel_launches":1,"precision":"mixed","algorithm":")"
@@ -79,6 +72,11 @@ inline int RunSmall(const Config& c,const std::vector<float>& input,int n,aclrtS
     std::vector<int64_t> ticks(c.repeat);
     done.Download(records.data());
     samples.Download(ticks.data());
+    if(n==1 || narrow) {
+        const int e=records[c.repeat*8];
+        if(e < -188 || e > 127) throw std::runtime_error("nonfinite matrix input");
+        restore=std::ldexp(1.,e);
+    }
     for(int i=0;i<c.repeat && ok;++i){
         auto status=records.data()+size_t(i)*8;
         if(status[5]<0) throw std::runtime_error("nonfinite matrix input");

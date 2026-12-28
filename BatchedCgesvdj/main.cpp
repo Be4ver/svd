@@ -235,12 +235,10 @@ struct Group {
     Chunk chunk;
     int batch;
     size_t rowBytes, normBytes, traceBytes;
-    std::vector<double> saved;
 
     Group(const Plan& p, int count)
         : chunk(p), batch(count), rowBytes(2 * p.plane * sizeof(float)),
-          normBytes(p.normSize * sizeof(float)), traceBytes(TraceWords * sizeof(uint64_t)),
-          saved(p.panels > p.chunkPanels ? count : 0) {}
+          normBytes(p.normSize * sizeof(float)), traceBytes(TraceWords * sizeof(uint64_t)) {}
 
     template<class F>
     void ForChunks(F visit)
@@ -261,7 +259,6 @@ struct Group {
             if (!file) throw std::runtime_error("short read in A_batch.bin");
             chunk.Pack(count, panels);
             input.Upload(chunk.packed.data(), panels * rowBytes, base + first * rowBytes);
-            if (!saved.empty()) std::copy_n(chunk.scales.data(), count, saved.data() + first * p.width);
         });
     }
     void Download(const Buffer& output, const Buffer& sigma, const Buffer& status, int workers,
@@ -273,7 +270,6 @@ struct Group {
             metrics.AddTrace(chunk, panels, workers, first);
             sigma.Download(chunk.rawNorms.data(), panels * normBytes, norms + first * normBytes);
             if (p.vectors) output.Download(chunk.packed.data(), panels * rowBytes, base + first * rowBytes);
-            if (!saved.empty()) std::copy_n(saved.data() + first * p.width, count, chunk.scales.data());
             chunk.Unpack(count, sort);
             result.Append(chunk, count);
         });

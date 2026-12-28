@@ -1,3 +1,4 @@
+#include "../../svd_device_input.hpp"
 #include "kernel_operator.h"
 #include "contract.hpp"
 #include "cube_product.hpp"
@@ -972,15 +973,28 @@ __aicore__ inline void RestoreRectangle(Plan p) {
 }
 } // namespace cgesvdj
 
-extern "C" __global__ __aicore__ void cgesvdj_kernel(GM_ADDR descriptor,int32_t repeat) {
+#include "device_input.hpp"
+extern "C" __global__ __aicore__ void cgesvdj_kernel(GM_ADDR descriptor,int32_t repeat,GM_ADDR metadata) {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
     using namespace cgesvdj;
     auto p=reinterpret_cast<Plan>(descriptor);
     if(p->abi!=kAbi) return;
     const bool rectangle=p->reserved2 & kRectQr;
+#ifdef __DAV_C220_VEC__
+    PrepareInput(p,repeat,metadata);
+#endif
+    MixedBarrier(); // INPUT_READY: AIV0 released all descriptors and the scale.
+    GlobalTensor<int32_t> info;
+    info.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(metadata));
+    Clean(info);
+    if(info.GetValue(0)==svd_pre::invalid) return;
     for(int rep=0;rep<repeat;++rep) {
         const int64_t start=GetSystemCycle();
-        if(rep && rectangle) RestoreRectangle(p);
+        Clean(Global<int32_t>(reinterpret_cast<uint64_t>(p)),48);
+        if(rectangle) {
+            Clean(Global<int32_t>(reinterpret_cast<uint64_t>(p+1)),48);
+            RestoreRectangle(p);
+        }
         if(p->block==32) SolveBlocked(p); else SolveOriginal(p);
         if(repeat>1) {
             // All endpoints have released the shared matrices. Reports,

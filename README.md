@@ -2,6 +2,10 @@
 
 [技术报告](TECHNICAL_REPORT.md)对照说明[单矩阵实现](TECHNICAL_REPORT.md#single)和[批量实现](TECHNICAL_REPORT.md#batch)，并给出[精度、性能与单次启动验证](TECHNICAL_REPORT.md#measure)及[复测步骤](TECHNICAL_REPORT.md#reproduce)。
 
+**算法流程图**　[gesvdj](TECHNICAL_REPORT.md#flow-r) · [cgesvdj](TECHNICAL_REPORT.md#flow-c) · [batchedgesvdj](TECHNICAL_REPORT.md#flow-br) · [batchedcgesvdj](TECHNICAL_REPORT.md#flow-bc)
+
+输入数值的有限性、峰值、缩放和分解前的相关性判定由各自的设备入口完成。主机按形状打包并执行输出后处理。可用 `python3 check_device_input.py --device 1 --invalid` 执行[设备输入专项](check_device_input.py)。
+
 四个算子分别构建，均按原矩阵方向输出薄 SVD。令 `K = min(M,N)`，实数满足 `A ≈ U diag(σ) Vᵀ`，复数满足 `A ≈ U diag(σ) Vᴴ`。
 
 | 算子 | 输入类型 | M、N 的范围 | 完整分解的向量文件 |
@@ -121,20 +125,26 @@ python3 verify.py --device 1 --suite smoke --repeat 5 --ops cgesvdj --baseline /
 - 可给任意测试加 `--full-large`，对 K > 512 以双精度分块核对全部重构项和两侧奇异向量关系，并计算 `‖UᴴU−I‖F/√K`、`‖VᴴV−I‖F/√K`。这项测试的主机耗时远高于探针检查，不计入设备样本。大尺寸随机输入的参考谱需要另行生成，见[大矩阵对照](cgesvdj/tests/benchmark_large.py)。
 - 相对谱误差、重构和三元组误差的门限为 `8e-5`，正交性为 `5e-4`。`--also-values` 还检查仅求谱与完整分解的一致性和过期向量文件。测试对每个矩阵独立归一化，避免大幅值矩阵掩盖小幅值样本。
 
-## 910B3 实测
+## 910B3 本次验证
 
-使用上述环境和同一台机器，旧版为这次修改前的工作区版本。求完整薄 SVD，实数使用 `adaptive`，复数使用 `adaptive-v2`。下面的高斯输入在两个版本上逐字节相同。每版交替跑 3 个新进程，每次 `--repeat 1`，取 ACL 流事件耗时的中位数。这些时间不含主机打包、数据传输或文件读写。
+将输入预计算移入原有 kernel 后，四个算子共通过 13,490 组常规输入、37,124 次求解，每次请求均报告一次启动。另有 71 个有效输入专项和 28 个非法输入拒绝用例通过。CANN `msprof` 独立检查了 8 个入口的 48 个请求，每个请求均只有一条设备任务，包括两个单矩阵算子的 8192×8192 输入。大矩阵本轮使用随机探针。各版本的[复测范围、计时中位数与精度约束](TECHNICAL_REPORT.md#measure)分开列出。
 
-| 算子 | 形状 | batch | 旧版 ms | 本版 ms | 用时变化 |
+## 910B3 历史基线
+
+以下结果来自[设备预计算迁移前的 f68f0bd](https://github.com/Be4ver/svd/commit/f68f0bd565818f3a235a2ed1ab211bbc36c6392d)。新版本将输入准备计入设备启动时间，迁移后的验证见[技术报告](TECHNICAL_REPORT.md#measure)。
+
+使用上述环境和同一台机器，旧版为早期优化前的工作区版本。求完整薄 SVD，实数使用 `adaptive`，复数使用 `adaptive-v2`。下面的高斯输入在两个版本上逐字节相同。每版交替跑 3 个新进程，每次 `--repeat 1`，取 ACL 流事件耗时的中位数。这些时间不含主机打包、数据传输或文件读写。
+
+| 算子 | 形状 | batch | 旧版 ms | f68f0bd ms | 用时变化 |
 | --- | --- | --- | --- | --- | --- |
 | gesvdj | 4096×4096 | 1 | 235.60 | 228.23 | 降低 3.1% |
 | gesvdj | 8192×8192 | 1 | 1759.25 | 1720.33 | 降低 2.2% |
 | cgesvdj | 4096×4096 | 1 | 718.74 | 572.08 | 降低 20.4% |
 | cgesvdj | 8192×8192 | 1 | 4908.65 | 4125.06 | 降低 16.0% |
 
-下面是连续处理批量输入时的 ACL 流事件耗时。每组丢弃前 3 个样本，取后 11 个的中位数。旧版在进程内发起多次计算，本版使用 `--jobs`，每次请求单独启动一次。两版均执行完整分解。在 32 阶、batch 320 时，实数与复数的设备时间分别增加了 3.2% 和 3.7%。
+下面是连续处理批量输入时的 ACL 流事件耗时。每组丢弃前 3 个样本，取后 11 个的中位数。旧版在进程内发起多次计算，迁移前版本使用 `--jobs`，每次请求单独启动一次。两版均执行完整分解。在 32 阶、batch 320 时，实数与复数的设备时间分别增加了 3.2% 和 3.7%。
 
-| 算子 | 形状 | batch | 旧版 ms | 本版 ms | 用时变化 |
+| 算子 | 形状 | batch | 旧版 ms | f68f0bd ms | 用时变化 |
 | --- | --- | --- | --- | --- | --- |
 | batchedgesvdj | 16×16 | 640 | 0.3909 | 0.3236 | 降低 17.2% |
 | batchedgesvdj | 32×17 | 321 | 1.9874 | 0.6848 | 降低 65.5% |

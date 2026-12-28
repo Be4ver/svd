@@ -74,63 +74,29 @@ static void Check(int m, int n, int e, int extra=0) {
     const size_t plane=size_t(hp)*kp;
     std::vector<Complex> a(size_t(m)*n), actual(a.size());
     std::vector<float> packed(plane*2,17.f);
-    std::vector<double> squares(k);
     std::mt19937 rng(m+n);
     std::uniform_real_distribution<float> f(-1.f,1.f);
-    float peak=0;
-    for(auto& z:a) {
-        z={std::ldexp(f(rng),e),std::ldexp(f(rng),e)};
-        peak=std::max(peak,std::max(std::abs(z.real()),std::abs(z.imag())));
-    }
-    assert(CheckAndMax(a)==peak);
-    int exponent=0;
-    std::frexp(double(peak),&exponent);
-    const double scale=std::ldexp(1.,exponent);
-    Pack(a.data(),m,n,hp,kp,1./scale,packed.data(),squares.data());
+    for(auto& z:a) z={std::ldexp(f(rng),e),std::ldexp(f(rng),e)};
+    Pack(a.data(),m,n,hp,kp,packed.data());
     Unpack(packed.data(),plane,hp,m,n,m<n,actual.data());
     for(int j=0;j<kp;++j) {
-        double sq=0;
         for(int r=0;r<hp;++r) {
             Complex x{};
             if(r<h && j<k) {
                 const size_t i=m<n?size_t(j)*n+r:size_t(r)*n+j;
-                x={float(a[i].real()/scale),float(a[i].imag()/scale)};
+                x=a[i];
                 assert(actual[i]==x);
                 if(m<n) x=std::conj(x);
-                sq+=double(x.real())*x.real()+double(x.imag())*x.imag();
             }
             const int off=j*hp+r;
             assert(Complex(packed[off],packed[plane+off])==x);
         }
-        if(j<k) assert(std::abs(sq-squares[j])<=1e-12*std::max(1.,sq));
     }
-    a.back()={0,std::numeric_limits<float>::infinity()};
-    bool rejected=false;
-    try { CheckAndMax(a); } catch(const std::runtime_error&) { rejected=true; }
-    assert(rejected);
-    a.back()={-std::numeric_limits<float>::quiet_NaN(),0};
-    rejected=false;
-    try { CheckAndMax(a); } catch(const std::runtime_error&) { rejected=true; }
-    assert(rejected);
-}
-
-static void CheckShortRefresh() {
-    constexpr int h=2048,k=64,plane=h*k;
-    std::vector<float> a(2*plane);
-    std::vector<double> norm(k,1.);
-    // Give the sixteen sampled columns orthogonal support, then replace
-    // one with an imaginary multiple of the first.
-    for(int i=0;i<16;++i) a[(4*i+2)*h+128*i+64]=1.f;
-    assert(!RefreshShort(a.data(),norm.data(),h,k,h,k));
-    a[6*h+192]=0.f;
-    a[plane+6*h+64]=1.f;
-    assert(RefreshShort(a.data(),norm.data(),h,k,h,k));
-    a[plane+6*h+64]=0.f;
-    a[6*h+192]=1.f;
-    norm[0]=0x1p-21;
-    assert(RefreshShort(a.data(),norm.data(),h,k,h,k));
-    std::fill(norm.begin(),norm.end(),0.);
-    assert(!RefreshShort(a.data(),norm.data(),h,k,h,k));
+    // Unscaled non-finite values must survive layout conversion for the AIV.
+    a.back()={-std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity()};
+    Pack(a.data(),m,n,hp,kp,packed.data());
+    assert(std::isnan(packed[(k-1)*hp+h-1]));
+    assert(std::isinf(packed[plane+(k-1)*hp+h-1]));
 }
 
 int main() {
@@ -147,7 +113,6 @@ int main() {
     static_assert(!ad::Direct(ad::Graded,1024,3,1024.f));
     static_assert(!ad::Direct(ad::Graded,1024,120,0.975f*1024));
     static_assert(!ad::Direct(ad::General,1024,120,1.f));
-    CheckShortRefresh();
     for(int h=1;h<=8192;++h) for(int k=1;k<=h;++k) {
         auto a=cgesvdj::Physical(h,k,true), b=cgesvdj::Physical(h,k,false);
         assert(k<=a.kp && a.kp<=a.hp && h<=a.hp && a.hp<=8192);
@@ -170,5 +135,5 @@ int main() {
     Check(65,71,80,640);
     Check(1025,2049,98);
     Check(2049,1025,-98);
-    std::cout<<"PASS pair schedules, complex host layout, scaling, padding and finite checks\n";
+    std::cout<<"PASS pair schedules, complex host layout, padding and unscaled nonfinite transport\n";
 }

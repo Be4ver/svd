@@ -16,7 +16,7 @@ exe=cgesvdj/build/cgesvdj_main
 
 默认 `adaptive-v2` 下每个请求发射一个 Ascend C kernel。`micro-aiv` 使用 `cgesvdj_micro`，其余路径使用 `cgesvdj_kernel`。后者在同一 MIX 任务里执行采样、可选的 QR、Gram 计算、Jacobi 更新、排序及弱方向补全。`--repeat N` 在设备上从同一输入执行 N 遍，矩形 QR 需要的原始数据保留在显存中。`--jobs` 的每行是一个独立请求。
 
-主机负责文件读写、输入有限性检查、缩放和布局转换。微型路径复用[复数面板后处理](../small_complex.hpp)。MIX 路径在 AArch64 上使用 NEON 完成实虚分离、4×4 转置和左向量解包。长边记为 H。宽矩阵先解 Aᴴ，再交换两侧并共轭转置。
+主机负责文件读写、布局转换和结果还原。[设备输入阶段](src/device_input.hpp)检查有限性、求峰值、缩放、统计列能量并决定短侧是否刷新。微型入口使用[共享 AIV 预处理](../svd_device_input.hpp)。微型路径复用[复数面板后处理](../small_complex.hpp)。MIX 路径在 AArch64 上使用 NEON 完成实虚分离、4×4 转置和左向量解包。长边记为 H。宽矩阵先解 Aᴴ，再交换两侧并共轭转置。
 
 | 触发条件，按选择顺序 | `route` | 设备工作 |
 |---|---|---|

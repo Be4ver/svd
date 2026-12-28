@@ -214,8 +214,8 @@ static std::vector<float> ReadInput(const Config& c)
         throw std::runtime_error("input/A_batch.bin missing or has the wrong size");
     input.seekg(0);
     input.read(reinterpret_cast<char*>(data.data()), data.size() * sizeof(float));
-    if (!input || svd_input::PeakBits(data.data(),data.size())>=svd_input::kInfinity)
-        throw std::runtime_error("input contains nonfinite values or could not be read");
+    if (!input)
+        throw std::runtime_error("input could not be read");
     return data;
 }
 
@@ -333,6 +333,8 @@ static int Run(const Config& requested, svd_cli::Session<Runtime>& session)
 
     std::vector<int32_t> states((40 + (c.sweepDiagnostics ? static_cast<size_t>(c.batch) : 0)) * 8);
     status.Download(states.data());
+    for (int w=0; w<kWorkerCount; ++w)
+        if (states[w*8+6]) throw std::runtime_error("input contains nonfinite values");
     if (c.sweepDiagnostics) {
         std::vector<int32_t> counts(c.batch), stages(c.batch);
         for (int k = 0; k < c.batch; ++k) {

@@ -1,3 +1,4 @@
+#include "../../svd_device_input.hpp"
 #include "../../svd_narrow.hpp"
 #include "mp_micro_device.hpp"
 #include "../../svd_vector.hpp"
@@ -7,6 +8,11 @@ extern "C" __global__ __aicore__ void mp_micro(GM_ADDR input,GM_ADDR sigma,GM_AD
     int32_t rows,int32_t cols,int32_t repeats,GM_ADDR samples) {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
 #ifdef __DAV_C220_VEC__
+    if(n==1 || (sorted&8)) {
+        const int width=((rows>cols?rows:cols)+7)/8*8;
+        const int pitch=width+(n>1 && (sorted&1)?(n+7)/8*8:0);
+        if(!svd_pre::Small(input,status+repeats*32,n*pitch,n,width,pitch,0)) return;
+    }
     for(int rep=0;rep<repeats;++rep) {
         int64_t start=GetSystemCycle();
         GM_ADDR record=status+rep*32;

@@ -31,7 +31,8 @@ struct Plan {
         width = requestedWidth ? requestedWidth : divideUp(batch, waves * kWorkers);
         panels = divideUp(batch, width);
         plane = width * order * length;
-        normSize = divideUp(width * order, 8) * 8;
+        // Aligned exponents follow the row norms. Each lane owns its scale.
+        normSize = (divideUp(width * order, 8) + divideUp(width, 8)) * 8;
         // Bound host staging to 32 MiB per packed buffer. The entire batch resides in GM.
         const int waveBytes = 2 * plane * kWorkers * sizeof(float);
         chunkPanels = std::min(panels, (32 * 1024 * 1024 / waveBytes) * kWorkers);
@@ -75,15 +76,14 @@ inline void StoreColumns(float* out, int stride, float32x4_t a, float32x4_t b,
 }
 #endif
 
-// Every matrix is multiplied by an exact power of two. Keep a binary64
-// fallback for the smallest inputs, whose inverse scale exceeds FLT_MAX.
-inline void PackRows(const Plan& p,const Complex* a,float* base,double inv)
+// Layout only. Preserve the input bits for the device finite check.
+inline void PackRows(const Plan& p,const Complex* a,float* base)
 {
     const int pitch=p.width*p.length, h=std::max(p.m,p.n);
     int r=0;
 #if defined(__aarch64__) && defined(__ARM_NEON)
-    if(inv<=std::numeric_limits<float>::max()) {
-        const float mul=float(inv);
+    {
+        constexpr float mul=1.f;
         const auto* raw=reinterpret_cast<const float*>(a);
         if(p.m>p.n) {
             for(;r+4<=p.k;r+=4) {
@@ -125,8 +125,8 @@ inline void PackRows(const Plan& p,const Complex* a,float* base,double inv)
         float* row=base+r*pitch;
         for(int j=0;j<h;++j) {
             const auto x=p.m>p.n?std::conj(a[j*p.n+r]):a[r*p.n+j];
-            row[j]=float(x.real()*inv);
-            row[p.plane+j]=float(x.imag()*inv);
+            row[j]=x.real();
+            row[p.plane+j]=x.imag();
         }
     }
     if(p.withH) for(int i=0;i<p.k;++i) base[i*pitch+p.cols+i]=1.f;
@@ -136,7 +136,6 @@ struct Chunk {
     Plan plan;
     std::vector<Complex> input, u, vh;
     std::vector<float> packed, rawNorms, sigma;
-    std::vector<double> scales;
     std::vector<uint64_t> trace;
 
     explicit Chunk(Plan p) : plan(p)
@@ -148,7 +147,6 @@ struct Chunk {
         sigma.resize(count * p.k);
         if (p.withU) u.resize(count * p.m * p.k);
         if (p.vectors) vh.resize(count * p.k * p.n);
-        scales.resize(count);
         trace.resize(p.chunkPanels * TraceWords);
     }
 
@@ -165,11 +163,7 @@ struct Chunk {
             if(!lane && (clear || (panel+1==panels && count%p.width)))
                 std::fill_n(start,2*p.plane,0.f);
             const auto* a=input.data()+i*size;
-            const uint32_t bits=svd_input::PeakBits(reinterpret_cast<const float*>(a),2*size);
-            if(bits>=svd_input::kInfinity) throw std::invalid_argument("nonfinite complex input");
-            const float peak=svd_input::Magnitude(bits);
-            scales[i]=peak?std::ldexp(1.,std::ilogb(peak)-39):1.;
-            PackRows(p,a,start+lane*p.length,1./scales[i]);
+            PackRows(p,a,start+lane*p.length);
         });
     }
 
@@ -178,12 +172,15 @@ struct Chunk {
         const auto& p = plan;
         svd_batch::ForPanels(count, p.width, int64_t(count) * p.m * p.n, [&](int i) {
             const int panel = i / p.width, lane = i % p.width;
+            const float e=rawNorms[panel*p.normSize+((p.order*p.width+7)/8)*8+lane];
+            if(!(e>=-188.f && e<=88.f) || int(e)!=e)
+                throw std::invalid_argument("nonfinite complex input or invalid AIV scale");
             float norms[32];
             for (int r = 0; r < p.k; ++r)
                 norms[r] = rawNorms[panel * p.normSize + r * p.width + lane];
             const float* base = packed.data() + panel * 2 * p.plane + lane * p.length;
             FinishMatrix(p.m, p.n, norms, base, base + p.plane, p.width * p.length,
-                scales[i], sort, sigma.data() + i * p.k,
+                std::ldexp(1.,int(e)), sort, sigma.data() + i * p.k,
                 p.withU ? u.data() + i * p.m * p.k : nullptr,
                 p.vectors ? vh.data() + i * p.k * p.n : nullptr, kMinPivotNorm);
         });

@@ -1,3 +1,4 @@
+#include "../svd_device_input.hpp"
 #pragma once
 
 #include "kernel_operator.h"
@@ -148,7 +149,7 @@ public:
         result.SetValue(3, kSmallWorkerDone);
         result.SetValue(4, maxRemainingRotations);
         result.SetValue(5, completedSweepTotal);
-        result.SetValue(6, 0);
+        result.SetValue(6, int32_t(invalidInput_));
         result.SetValue(7, 0);
         SetFlag<HardEvent::S_MTE3>(s2m3_);
         WaitFlag<HardEvent::S_MTE3>(s2m3_);
@@ -234,7 +235,7 @@ private:
         auto scalePanel = rotation_.Params();
         // Tmp2 begins only 512 floats after tmp. A 24x24 or 32x32
         // reduction must not overwrite its own unread input rows.
-        // Scales occupy [0,256) at most and batchMax starts at 512.
+        // Scales occupy [0,256) at most. Row norm keys start at 256.
         auto rowMax = scalePanel[256];
         auto workspace = rotation_.SortScratch();
         const auto layout = SmallSort32Workspace(tailCount);
@@ -250,9 +251,6 @@ private:
 
         // Batch load: all destinations are disjoint. One V->MTE2 orders
         // zero fill and previous vector reads; one MTE2->V orders all loads.
-        // Reductions write one aligned 32-value record per matrix into dead
-        // angle fields, beyond scalePanel. V->S publishes every record.
-        auto batchMax = rotation_.Params()[512];
         if (batchInitialize_) {
             S2V();
             Duplicate(matrixPanel, 0.0f, tailCount * matrixElems);
@@ -266,18 +264,11 @@ private:
                     DataCopyPadExtParams<float>{true, 0, copyLayout.rightPadding, 0});
             }
             M2V();
-            for (int32_t k = 0; k < tailCount; ++k) {
-                Abs(sortedPanel[k * matrixElems], matrixPanel[k * matrixElems], matrixElems);
-                WholeReduceMax(batchMax[k * 32], sortedPanel[k * matrixElems],
-                    colsPad_, rows_, 1, 1, colsPad_ / 8, ReduceOrder::ORDER_ONLY_VALUE);
-            }
-            V2S();
         }
         // Keep one normalized matrix tile per Sort32 repeat in G_.
         for (int32_t k = 0; k < tailCount; ++k) {
             const int32_t m = matrixIds[k];
             auto matrixUb = matrixPanel[k * matrixElems];
-            auto scaleMax = batchInitialize_ ? batchMax[k * 32] : rowMax;
             if (!batchInitialize_) {
             S2V();
             Duplicate(matrixUb, 0.0f, matrixElems);
@@ -290,15 +281,18 @@ private:
                 DataCopyPadExtParams<float>{true, 0, copyLayout.rightPadding, 0});
             M2V();
 
-            Abs(tmp, matrixUb, matrixElems);
-            WholeReduceMax(rowMax, tmp, colsPad_, rows_, 1, 1, colsPad_ / 8,
-                ReduceOrder::ORDER_ONLY_VALUE);
-            V2S();
             }
-            float scale = 0.0f;
-            for (int32_t i = 0; i < rows_; ++i) {
-                const float value = scaleMax.GetValue(i);
-                if (value > scale) scale = value;
+            // Reuse the as-yet empty sorted panel. Preserve NaN bits during
+            // the same peak reduction that drives the per-matrix scaling.
+            const int peak=svd_pre::Peak(matrixUb,sortedPanel[k*matrixElems],matrixElems);
+            union { int bits; float value; } mag;
+            mag.bits=peak;
+            float scale=mag.value;
+            if(peak>=svd_pre::inf) {
+                invalidInput_=true;
+                Duplicate(matrixUb,0.f,matrixElems);
+                PipeBarrier<PIPE_V>();
+                scale=1.f;
             }
             if (scale == 0.0f) scale = 1.0f;
 
@@ -538,7 +532,7 @@ private:
     int32_t rows_, cols_, batch_, d_, colsPad_, maxBatch_ = 0;
     int32_t order32TailPolicy_ = 0, order8Policy_ = 0;
     bool sweepDiagnostics_ = false;
-    bool batchInitialize_ = false;
+    bool batchInitialize_ = false, invalidInput_ = false;
     int32_t m2v_, v2s_, s2v_, s2m3_, v2m3_, m3v_, m3s_, m3m2_;
     bool computeQ_, rowPermutation_, valuesOnly_, emitRows_, emitRotated_;
 };

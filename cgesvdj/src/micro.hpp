@@ -6,14 +6,14 @@
 // The width-one BatchedCgesvdj panel runs on one AIV, with no MIX launch.
 // The standalone copy in micro/ also keeps cgesvdj's separate final check
 // and weak-vector completion threshold. Only the last result is unpacked.
-static int RunMicro(const Config& c,const std::vector<Complex>& raw,double peak,Runtime& runtime) {
+static int RunMicro(const Config& c,const std::vector<Complex>& raw,Runtime& runtime) {
     const bcj::Plan p(c.m,c.n,c.wantU,c.wantVh);
-    bcj::Chunk chunk(p,raw,peak);
-    const int flags=int(p.vectors) | (int(p.normalize)<<1) | (int(p.narrow)<<2);
+    bcj::Chunk chunk(p,raw);
+    const int flags=int(p.vectors) | (int(p.normalize)<<1) | (int(p.narrow)<<2) | (p.k<<8);
     Buffer input(chunk.packed.size()*sizeof(float),Buffer::Overwrite),
            output(p.vectors?input.bytes:64,Buffer::Overwrite),
            norms(p.normSize*sizeof(float),Buffer::Overwrite),
-           status(c.repeat*bcj::TraceWords*sizeof(uint64_t),Buffer::Overwrite);
+           status(c.repeat*bcj::TraceWords*sizeof(uint64_t)+64,Buffer::Overwrite);
     input.Upload(chunk.packed.data());
     Event begin,end;
     struct Run { float ms; int sweeps; bool converged; };
@@ -29,6 +29,10 @@ static int RunMicro(const Config& c,const std::vector<Complex>& raw,double peak,
     float launchMs=0;
     ACL(aclrtEventElapsedTime(&launchMs,begin.value,end.value));
     const auto records=status.Download<uint64_t>();
+    int exponent=0;
+    std::memcpy(&exponent,records.data()+c.repeat*bcj::TraceWords,sizeof(exponent));
+    if(exponent < -188 || exponent > 127) throw std::runtime_error("nonfinite input");
+    chunk.scale=std::ldexp(1.,exponent);
     for(int rep=0;rep<c.repeat;++rep) {
         const auto* t=records.data()+rep*bcj::TraceWords;
         const float ms=c.repeat==1?launchMs:

@@ -1,3 +1,4 @@
+#include "../svd_device_input.hpp"
 #include "kernel_operator.h"
 #include "contract.hpp"
 #include "../svd_replay.hpp"
@@ -58,6 +59,56 @@ public:
         }
     }
 
+    // b_ is unused until SquareQr / DenseSweep. Compact panels have
+    // exactly 2*32*6*32 words left, enough for both data planes without H.
+    __aicore__ inline void Prepare(GlobalTensor<float> exponents,int padded)
+    {
+        const int rows=order_*width_, pitch=width_*cols_;
+        for(int side=0;side<2;++side) {
+            for(int i=0;i<rows;i+=128)
+                Copy(b_[(side*rows+i)*cols_],a_[side*plane_+i*length_],uint64_t(cols_),
+                     uint8_t(min(128,rows-i)),{1,1,uint8_t(cols_/8),uint8_t(length_/8)});
+        }
+        PipeBarrier<PIPE_V>();
+        auto bits=b_.ReinterpretCast<uint32_t>();
+        auto mag=b_.ReinterpretCast<int32_t>();
+        ShiftLeft(bits,bits,1u,2*rows*cols_);
+        PipeBarrier<PIPE_V>();
+        ShiftRight(bits,bits,1u,2*rows*cols_);
+        PipeBarrier<PIPE_V>();
+        for(int n=2*order_;n>1;) {
+            const int half=(n+1)/2;
+            Max(mag,mag,mag[half*pitch],(n-half)*pitch);
+            PipeBarrier<PIPE_V>();
+            n=half;
+        }
+        PipeBarrier<PIPE_ALL>(); // peak lanes -> Scalar. p_ not live yet.
+        const int step=width_*length_;
+        for(int lane=0;lane<width_;++lane) {
+            int peak=0;
+            for(int j=0;j<cols_;++j) peak=max(peak,mag.GetValue(lane*cols_+j));
+            int e=svd_pre::ScaleExponent(peak,39);
+            p_.SetValue(lane,float(e));
+            if(!e) continue;
+            for(int side=0;side<2;++side) {
+                auto x=a_[side*plane_+lane*length_];
+                if(e==svd_pre::invalid || e < -110 || step>=2048) {
+                    for(int row=0;row<order_;++row) {
+                        if(e==svd_pre::invalid) Duplicate(x[row*step],0.f,cols_);
+                        else svd_pre::Scale(x[row*step],cols_,e);
+                    }
+                } else {
+                    const UnaryRepeatParams rep{1,1,uint8_t(step/8),uint8_t(step/8)};
+                    Muls(x,x,svd_pre::Pow2(-e),uint64_t(cols_),uint8_t(order_),rep);
+                }
+            }
+        }
+        for(int i=width_;i<padded;++i) p_.SetValue(i,0.f);
+        PipeBarrier<PIPE_ALL>(); // publish lane exponents, release scaled B.
+        DataCopy(exponents,p_,padded);
+        PipeBarrier<PIPE_ALL>(); // MTE3 consumes p_ before angle/QR reuse.
+    }
+
     __aicore__ inline void Run(GM_ADDR input, GM_ADDR sigma, GM_ADDR output, GM_ADDR trace,
         int panels, int workers, int maxSweeps, float tol, int flags)
     {
@@ -70,11 +121,14 @@ public:
         if (vectors) out.SetGlobalBuffer((__gm__ float*)output);
         const int worker = GetBlockIdx();
         const int normSize = (2 * slots_ + 7) / 8 * 8;
+        const int expSize = (width_ + 7) / 8 * 8;
         for (int panel = worker; panel < panels; panel += workers) {
             const int64_t offset = static_cast<int64_t>(panel) * 2 * plane_;
             const uint64_t start = GetSystemCycle();
             DataCopy(a_, in[offset], 2 * plane_);
             PipeBarrier<PIPE_ALL>(); // Load: private MTE2 input must precede Vector reads.
+            const int64_t record=int64_t(panel)*(normSize+expSize);
+            Prepare(norms[record+normSize],expSize);
             const uint64_t loaded = GetSystemCycle();
             int rotations = 0, sweeps = 0;
             const bool compact = plane_ > kPlane;
@@ -124,7 +178,7 @@ public:
             Finish(src, normalize, normSize);
             PipeBarrier<PIPE_ALL>(); // Normalize: release norms and rows to MTE3.
             const uint64_t ready = GetSystemCycle();
-            DataCopy(norms[static_cast<int64_t>(panel) * normSize], p_, normSize);
+            DataCopy(norms[record], p_, normSize);
             if (vectors) DataCopy(out[offset], src, 2 * plane_);
             PipeBarrier<PIPE_ALL>(); // Store: drain both outputs before timing and UB reuse.
             const uint64_t stored = GetSystemCycle();
@@ -451,7 +505,7 @@ extern "C" __global__ __aicore__ void batched_cgesvdj(GM_ADDR input, GM_ADDR sig
     bcj::Jacobi solver;
     solver.Init(pipe);
     const int64_t base = int64_t(panels) * 2 * width * order * length * sizeof(float);
-    const int64_t values = int64_t(panels) * ((order * width + 7) / 8 * 8) * sizeof(float);
+    const int64_t values = int64_t(panels) * (((order * width + 7) / 8 + (width + 7) / 8) * 8) * sizeof(float);
     const int64_t records = int64_t(panels) * bcj::TraceWords * sizeof(uint64_t);
     const int64_t clocks = records + int64_t(tailPanels) * bcj::TraceWords * sizeof(uint64_t);
     int current = 0;

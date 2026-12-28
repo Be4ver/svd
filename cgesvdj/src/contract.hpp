@@ -2,7 +2,7 @@
 #include <cstdint>
 
 namespace cgesvdj {
-constexpr uint32_t kAbi = 14;
+constexpr uint32_t kAbi = 15;
 constexpr int kMaxDimension = 8192;
 
 // Three double-buffered T blocks, W and Y planes, tau and alignment.
@@ -17,6 +17,7 @@ constexpr unsigned kAutoV2 = 1u<<25;
 constexpr unsigned kNoLong = 1u<<26;
 constexpr unsigned kNoShort = 1u<<27;
 constexpr unsigned kRefineShort = 1u<<3;
+constexpr unsigned kSeedProbe=1u<<5;
 constexpr unsigned kDirectBlock=1u<<4;
 constexpr unsigned kRectQr = 1u<<28;
 // Combine the epoch and pair result in one cache line. Large grids

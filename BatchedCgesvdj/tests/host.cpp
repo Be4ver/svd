@@ -73,7 +73,7 @@ static void CheckLayout(int m, int n)
                 continue;
             }
             const auto a = chunk.input[(i*m+r)*n+r];
-            assert(Complex(re[r], im[r]) * float(chunk.scales[i]) == (m > n ? std::conj(a) : a));
+            assert(Complex(re[r], im[r]) == (m > n ? std::conj(a) : a));
             const float norm = std::hypot(re[r], im[r]);
             chunk.rawNorms[index] = norm;
             if (norm > 0) {
@@ -119,7 +119,7 @@ static void CheckParallelChunk()
         for (int j = 0; j < 32; ++j) {
             const int at = (i / p.width) * 2 * p.plane + p.plane +
                            (j * p.width + i % p.width) * p.length + j;
-            assert(chunk.packed[at] * chunk.scales[i] == i + 1);
+            assert(chunk.packed[at] == i + 1);
             chunk.rawNorms[i / p.width * p.normSize + j * p.width + i % p.width] = chunk.packed[at];
             chunk.packed[at] = 1;
         }
@@ -134,7 +134,10 @@ static void CheckParallelChunk()
     // The storage after batch*1024 belongs to inactive lanes.
     chunk.input[batch * 1024 - 1] = Complex(0, std::numeric_limits<float>::infinity());
     bool rejected = false;
-    try { chunk.Pack(batch, p.panels); }
+    chunk.Pack(batch, p.panels);
+    // Emulate the invalid exponent returned by the panel owner.
+    chunk.rawNorms[(p.panels-1)*p.normSize+p.order*p.width+(batch-1)%p.width]=1024.f;
+    try { chunk.Unpack(batch, true); }
     catch (const std::invalid_argument&) { rejected = true; }
     assert(rejected);
 }
@@ -193,7 +196,7 @@ static void CheckScaledPanels()
                     if(j<std::max(m,n)) {
                         auto* src=c.input.data()+i*m*n;
                         auto x=m>n?std::conj(src[j*n+r]):src[r*n+j];
-                        expected=bcj::Complex(float(x.real()/c.scales[i]),float(x.imag()/c.scales[i]));
+                        expected=x;
                     } else if(j==p.cols+r) expected=1;
                 }
                 assert(c.packed[off+j]==expected.real() && c.packed[off+p.plane+j]==expected.imag());

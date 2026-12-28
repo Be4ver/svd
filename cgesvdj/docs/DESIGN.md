@@ -22,11 +22,11 @@ delta=0 时取正号。c=1/sqrt(1+t²)，s=c*t*gamma/rho。实现中直接求复
 
 ## 复数数据布局
 
-主机检查所有实虚分量是否有限。MIX 路径按最大分量的二进制指数缩放，保留双精度恢复因子。实部、虚部分别为 HP×KP 列主序 FP32 平面，逻辑范围外写零。HP、KP 由 [Physical](../src/block_policy.hpp) 决定，至少为 64 的倍数。设备的投影、采样和 Jacobi 共用这两个平面。AArch64 上的 [Pack 与 Unpack](../src/host_layout.hpp) 将实虚拆分及符号操作并入 NEON 读写，非整块尾部单独处理。
+主机只做输入布局转换，实虚分量的有限性和峰值均由 AIV 检查。[MIX 的输入阶段](../src/device_input.hpp)按最大分量的二进制指数缩放，并按列归约能量。设备返回整数指数，主机用双精度恢复奇异值尺度。实部、虚部分别为 HP×KP 列主序 FP32 平面，逻辑范围外写零。HP、KP 由 [Physical](../src/block_policy.hpp) 决定，至少为 64 的倍数。设备的投影、采样和 Jacobi 共用这两个平面。AArch64 上的 [Pack 与 Unpack](../src/host_layout.hpp) 将实虚拆分及符号操作并入 NEON 读写，非整块尾部单独处理。
 
 对 X=Xr+iXi、V=Vr+iVi，刷新 B=XV 时仅需四个实乘平面。两个实部积做差，两个交叉积求和。[Cube 乘法](../src/cube_product.hpp)在 L0B 完成布局转换，避免在主机或 GM 再做全矩阵转置。结构化 Gram 中利用实部对称、虚部反对称恢复另一半。
 
-[微型路径](../src/micro/kernel.cpp)将矩阵直接打包到单个复数面板。K=1 时只归约一次范数。其余情形根据 [Narrow 和 UseRing](../../small_complex.hpp) 选择顺序配对或环形并行配对。对 H≤32 且 K=5 单独选顺序配对，以减少宽度不足时的排列开销。与批量版共用主机排序和退化方向处理。
+[微型路径](../src/micro/kernel.cpp)读取未缩放的单个复数面板。[共享准备函数](../../svd_device_input.hpp)检查并缩放数据，按需填入单位变换。K=1 时只归约一次范数。其余情形根据 [Narrow 和 UseRing](../../small_complex.hpp) 选择顺序配对或环形并行配对。对 H≤32 且 K=5 单独选顺序配对，以减少宽度不足时的排列开销。与批量版共用主机排序和退化方向处理。
 
 ## 采样与秩一判断
 

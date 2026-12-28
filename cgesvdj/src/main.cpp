@@ -234,46 +234,6 @@ struct SeedPlan {
     const char* reason;
     double score=-1;
 };
-static SeedPlan SelectSeed(const Config& c,const float* packed,
-                           const std::vector<double>& squares,int h,int hp,int kp) {
-    if(c.fp16>=0) return {c.fp16,c.fp16?"fixed":"disabled"};
-    const int k=int(squares.size());
-    if(k<512) return {0,"small"};
-    // PACO's sample statistic, with squared magnitudes of complex inner products.
-    constexpr int samples=16;
-    std::array<int,samples> ix{};
-    double largest=0,peak=0,sum=0;
-    int small=0,pairs=0;
-    for(int j=0;j<samples;++j) {
-        ix[j]=(2*j+1)*k/(2*samples);
-        largest=std::max(largest,squares[ix[j]]);
-    }
-    const int plane=hp*kp;
-    for(int j:ix) {
-        if(squares[j]<=largest*0x1p-20) ++small;
-        for(int i:ix) {
-            if(i>=j || !squares[i] || !squares[j]) continue;
-            double re=0,im=0;
-            for(int r=0;r<h;++r) {
-                const int a=i*hp+r,b=j*hp+r;
-                const double ar=packed[a],ai=packed[plane+a],br=packed[b],bi=packed[plane+b];
-                re+=ar*br+ai*bi; im+=ar*bi-ai*br;
-            }
-            const double corr=(re*re+im*im)/(squares[i]*squares[j]);
-            peak=std::max(peak,corr); sum+=corr; ++pairs;
-        }
-    }
-    const double score=pairs?k*sum/pairs:0;
-    if(small>=4 || peak>=0.999*0.999) return {0,"graded-or-dependent",score};
-    if(peak<=1e-10) return {0,"nearly-orthogonal",score};
-    if(score>1.8) return {0,"concentrated",score};
-    // On 910B3 the conversion, sorting and projection barely break even at
-    // k=2048. Extra sweeps paid off only at the largest measured size.
-    if(k<4096) return {0,"small",score};
-    if(score<0.5) return {0,"weak-correlation",score};
-    return {k==cgesvdj::kMaxDimension?4:1,"general",score};
-}
-
 #include "micro.hpp"
 
 // Same byte indices as ComplexBlockVector::Maps. Upload once per solve
@@ -305,34 +265,26 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
     file.seekg(0); file.read(reinterpret_cast<char*>(raw.data()),elements*sizeof(Complex));
     if(!file) throw std::runtime_error("input read failed");
     const auto packStart=std::chrono::steady_clock::now();
-    const double maximum=cgesvdj::layout::CheckAndMax(raw);
-    int exponent=0;
-    if(maximum>0) std::frexp(maximum,&exponent);
-    const double scale=std::ldexp(1.0,exponent);
     const bool wide=c.m<c.n;
+    const bool wantLong=wide?c.wantVh:c.wantU;
     const int h=std::max(c.m,c.n),k=std::min(c.m,c.n);
     const auto shape=cgesvdj::Physical(h,k,c.automatic);
     const int hp=shape.hp,kp=shape.kp;
-    if(c.automatic && (h<=32 || k==1 || bcj::Narrow(h,k,true))) return RunMicro(c,raw,maximum,session.Get(c.device));
+    if(c.automatic && (h<=32 || k==1 || bcj::Narrow(h,k,true))) return RunMicro(c,raw,session.Get(c.device));
     const size_t hk=size_t(hp)*kp,kk=size_t(kp)*kp;
     const bool debug=std::getenv("CGESVDJ_DUMP_INTERNALS")!=nullptr;
-    // Only a refresh against the full input needs a separate immutable
-    // device buffer. In the compact short-only case, B contains just R.
     // Pack initializes all plane data and padding. Cube and Vector
     // consume this one column-major layout.
     std::unique_ptr<float[]> packed(new float[2*hk]);
-    std::vector<double> columnSquares(k,0.0);
-    cgesvdj::layout::Pack(raw.data(),c.m,c.n,hp,kp,1.0/scale,packed.get(),columnSquares.data());
-    const bool wantLong=wide?c.wantVh:c.wantU;
-    const bool refineShort=c.rectQr && !wantLong &&
-        cgesvdj::layout::RefreshShort(packed.get(),columnSquares.data(),h,k,hp,kp);
-    const bool needCube=c.refresh && (!c.rectQr || wantLong || refineShort || debug);
+    cgesvdj::layout::Pack(raw.data(),c.m,c.n,hp,kp,packed.get());
+    // Reserve the refresh workspace for both outcomes of the AIV short-side gate.
+    const bool needCube=c.refresh;
     const auto packMs=std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now()-packStart).count();
-    const double maxColumn=*std::max_element(columnSquares.begin(),columnSquares.end());
-    auto seed=c.tune?SeedPlan{c.fp16,c.manualSeed?"fixed":"adaptive"}:
-              (c.adaptive && !c.basis && c.fp16<0)?SeedPlan{0,"standard"}:
-              SelectSeed(c,packed.get(),columnSquares,h,hp,kp);
+    const bool probeSeed=!c.tune && c.fp16<0 && c.basis && k>=512;
+    SeedPlan seed=c.tune ? SeedPlan{c.fp16,c.manualSeed?"fixed":"adaptive"} :
+        probeSeed ? SeedPlan{-1,"auto"} : c.fp16>0 ? SeedPlan{c.fp16,"fixed"} :
+        SeedPlan{0,c.fp16<0?(c.basis?"small":"standard"):"disabled"};
     int steps=c.basis,sampleSmall=0;
     bool outerProduct=false;
     double sampleMax=-1;
@@ -343,11 +295,11 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
     ACL(aclrtGetDeviceInfo(c.device,ACL_DEV_ATTR_AICORE_CORE_NUM,&aic));
     ACL(aclrtGetDeviceInfo(c.device,ACL_DEV_ATTR_VECTOR_CORE_NUM,&aiv));
     if(aic<20 || aiv<40) throw std::runtime_error("device does not satisfy the 20 AIC / 40 AIV topology");
-    // QR consumes a destructively. Otherwise a is just long output and
+    // AIV prepares the uploaded planes once. QR consumes a private copy and
     // QR scratch. The immutable input is uploaded once across repeats.
     const bool keepInput=needCube || c.repeat>1;
     Buffer a(2*hk*4,Buffer::Overwrite),acube(keepInput?2*hk*4:64,Buffer::Overwrite),
-           b(2*(c.rectQr && !needCube?kk:hk)*4),v(2*kk*4),product(needCube || debug?4*hk*4:64);
+           b(2*hk*4),v(2*kk*4),product(needCube || debug?4*hk*4:64);
     Buffer vout(2*kk*4),norms(kp*64),sigma(kp*4),order(kp*4);
     const bool large=c.automatic && c.band && c.pipeline==2 && shape.Overlap();
     const bool reuseDiagonal=large && c.skipUnchanged && hp>=2048;
@@ -366,7 +318,7 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
     const int traceLines=3*c.cores+(large?c.sweeps+1:0);
     const int stride=c.rectQr?2:1;
     const size_t traceBytes=(traceLines+1)*64;
-    Buffer report(64*c.repeat),lanes((2*c.cores+(c.block?3*kp/64:0))*64),status(64*c.repeat),trace(traceBytes*c.repeat),
+    Buffer preparation((2*c.cores+1)*64),report(64*c.repeat),lanes((2*c.cores+(c.block?3*kp/64:0))*64),status(64*c.repeat),trace(traceBytes*c.repeat),
                  rowVersions(c.block?size_t(blockCount)*64:64),
                  pairCache(c.block?size_t(blockCount)*blockCount*64:64),
                  descriptor(stride*c.repeat*sizeof(cgesvdj::Args),Buffer::Overwrite);
@@ -377,8 +329,6 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
     // Only rectangular QR needs a mutable copy of the original input.
     if(keepInput) acube.Upload(packed.get());
     else a.Upload(packed.get());
-    if(keepInput && c.rectQr)
-        ACL(aclrtMemcpy(a.ptr,a.bytes,acube.ptr,acube.bytes,ACL_MEMCPY_DEVICE_TO_DEVICE));
     cgesvdj::Args p{};
     p.a=keepInput && !c.rectQr?acube.Address():a.Address(); p.acube=acube.Address(); p.b=b.Address(); p.v=v.Address(); p.product=product.Address();
     p.uout=a.Address(); p.vout=vout.Address(); p.norms=norms.Address(); p.sigma=sigma.Address(); p.order=order.Address();
@@ -400,17 +350,17 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
     }
     if(c.rectQr) p.reserved2|=cgesvdj::kRectQr;
     if(c.directBlock) p.reserved2|=cgesvdj::kDirectBlock;
-    if(refineShort) p.reserved2|=cgesvdj::kRefineShort;
+    if(probeSeed) p.reserved2|=cgesvdj::kSeedProbe;
     if(c.v2 && !debug) {
         if(!wantLong) p.reserved2|=cgesvdj::kNoLong;
         if(!(wide?c.wantU:c.wantVh)) p.reserved2|=cgesvdj::kNoShort;
     }
-    p.plan=c.tune?report.Address():0;
+    p.plan=(c.tune || probeSeed)?report.Address():0;
     p.seedCap=seed.cap;
     p.fixedSeed=c.tune && c.manualSeed;
     p.h=h; p.k=k; p.hp=hp; p.kp=kp; p.cores=c.cores; p.maxSweeps=c.sweeps; p.refresh=c.refresh;
     p.tolerance=c.tolerance; p.weakRelative=c.weak; p.coarseTolerance=c.coarseTolerance;
-    p.floorSquared=static_cast<float>(maxColumn*1e-14); p.abi=cgesvdj::kAbi;
+    p.abi=cgesvdj::kAbi;
     std::vector<cgesvdj::Args> plans(stride*c.repeat,p);
     for(int rep=0;rep<c.repeat;++rep) {
         auto& current=plans[stride*rep];
@@ -432,19 +382,34 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
     std::vector<std::array<int64_t,8>> summaries;
     Event begin,end;
     ACL(aclrtRecordEvent(begin.value,runtime.stream));
-    ACL(ACLRT_LAUNCH_KERNEL(cgesvdj_kernel)(c.cores,runtime.stream,descriptor.ptr,c.repeat));
+    ACL(ACLRT_LAUNCH_KERNEL(cgesvdj_kernel)(c.cores,runtime.stream,descriptor.ptr,c.repeat,preparation.ptr));
     ACL(aclrtRecordEvent(end.value,runtime.stream));
     ACL(aclrtSynchronizeStream(runtime.stream));
     float launchMs=0;
     ACL(aclrtEventElapsedTime(&launchMs,begin.value,end.value));
+    const auto prep=preparation.Download<int32_t>();
+    const int exponent=prep[0];
+    if(prep[3]!=cgesvdj::kAbi || exponent < -148 || exponent > 128)
+        throw std::runtime_error("nonfinite input or invalid device preparation");
+    const double scale=std::ldexp(1.0,exponent);
+    const bool refineShort=prep[1]!=0;
     const auto states=status.Download<int64_t>();
-    const auto reports=c.tune?report.Download<int32_t>():std::vector<int32_t>{};
+    const auto reports=(c.tune || probeSeed)?report.Download<int32_t>():std::vector<int32_t>{};
     const auto traces=trace.Download<int64_t>();
     for(int rep=0;rep<c.repeat;++rep) {
         const auto* values=states.data()+8*rep;
         const auto ticks=traces[(rep*(traceLines+1)+traceLines)*8];
         if(c.repeat>1 && ticks<=0) throw std::runtime_error("missing device completion timestamp");
         milliseconds.push_back(c.repeat==1?launchMs:ticks/50000.f);
+        if(probeSeed) {
+            const auto* fields=reports.data()+16*rep;
+            float score;
+            std::memcpy(&score,fields+ad::Score,sizeof(score));
+            if(fields[ad::Version]!=ad::version || fields[ad::Cap]<0 || fields[ad::Cap]>4 ||
+               (rep && seed.cap!=fields[ad::Cap]) || !std::isfinite(score))
+                throw std::runtime_error("invalid device seed plan");
+            seed={fields[ad::Cap],ad::Name(fields[ad::ReasonId]),score};
+        }
         if(c.tune) {
             const auto* fields=reports.data()+16*rep;
             auto real=[&](int i) { float x; std::memcpy(&x,&fields[i],sizeof(x)); return x; };
@@ -565,8 +530,9 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
            <<",\n  \"rows\": "<<c.m<<",\n  \"cols\": "<<c.n
            <<",\n  \"cores\": "<<c.cores<<",\n  \"aiv_count\": "<<2*c.cores
            <<",\n  \"wide_conjugate_transpose\": "<<(wide?"true":"false")
+           <<",\n  \"device_prepare_ms\": "<<prep[4]/50000.0
            <<",\n  \"refine_short\": "<<(refineShort?"true":"false")
-           <<",\n  \"cube_refresh\": "<<(c.refresh && !direct && needCube?"true":"false")
+           <<",\n  \"cube_refresh\": "<<(c.refresh && !direct && (!c.rectQr || !(p.reserved2 & cgesvdj::kNoLong) || refineShort)?"true":"false")
            <<",\n  \"kernel_launches\": 1, \"launch_ms\": "<<launchMs
            <<",\n  \"tolerance\": "<<c.tolerance<<",\n  \"weak_relative\": "<<c.weak
            <<",\n  \"scale_exponent\": "<<exponent<<",\n  \"timer_hz\": 50000000,\n  \"sweeps\": "<<result[cgesvdj::Sweeps]

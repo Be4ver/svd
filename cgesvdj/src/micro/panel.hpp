@@ -40,22 +40,19 @@ struct Chunk {
     std::vector<float> packed, rawNorms, sigma;
     double scale;
 
-    Chunk(Plan p, const std::vector<Complex>& input, double peak)
+    Chunk(Plan p, const std::vector<Complex>& input)
         : plan(p), u(p.withU ? p.m * p.k : 0), vh(p.withVh ? p.k * p.n : 0),
           packed(2 * p.plane, 0.f), sigma(p.k),
-          scale(peak ? std::ldexp(1.0, std::ilogb(peak) - (p.narrow?0:39)) : 1.0)
+          scale(1.)
     {
-        // CheckAndMax already validated the complete complex input.
-        // The narrow solver uses [1, 2). Other panels use [2^39, 2^40).
-        const double inv = 1.0 / scale;
+        // Layout and padding only. The AIV supplies the scale exponent.
         for (int r = 0; r < p.k; ++r) {
             float* row = packed.data() + r * p.length;
             for (int j = 0; j < std::max(p.m, p.n); ++j) {
                 const auto x = p.m > p.n ? std::conj(input[j * p.n + r]) : input[r * p.n + j];
-                row[j] = static_cast<float>(x.real() * inv);
-                row[p.plane + j] = static_cast<float>(x.imag() * inv);
+                row[j] = x.real();
+                row[p.plane + j] = x.imag();
             }
-            if (p.withH) row[p.cols + r] = 1.0f;
         }
     }
 

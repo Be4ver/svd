@@ -7,13 +7,13 @@ namespace adaptive {
 // operator builds on its own. Score and MaxCos are float, other words int32.
 constexpr int lanes=40, line=16, samples=16, gram=samples*samples;
 constexpr int version=0x53564402;
-enum Reason { Standard, Graded, Orthogonal, Concentrated, General };
+enum Reason { Standard, Graded, Orthogonal, Concentrated, General, SmallSeed, WeakSeed };
 enum Field { Version=0, Pairs, OuterProduct, Score=3, MaxCos, Small, Cap, Steps, ReasonId,
              SampleTicks=12, GramWaitTicks, DecisionTicks, Product };
 static_assert(Product+1==line, "one plan cache line");
 #if !defined(__DAV_C220_VEC__) && !defined(__DAV_C220_CUBE__)
 constexpr const char* Name(int reason) {
-    return reason==Graded?"graded-or-dependent":reason==Orthogonal?"nearly-orthogonal":
+    return reason==SmallSeed?"small":reason==WeakSeed?"weak-correlation":reason==Graded?"graded-or-dependent":reason==Orthogonal?"nearly-orthogonal":
            reason==Concentrated?"concentrated":reason==General?"general":"standard";
 }
 #endif
@@ -151,6 +151,17 @@ __aicore__ inline void ProbePlan(Plan p) {
     // The sample can bypass preconditioning, never the full FP32 sweep.
     if((p->reserved2&kAutoV2) && p->seedCap<=0 && Direct(choice.reason,k,pairs,score))
         choice.steps=0;
+    // Explicit legacy --fp16-sweeps auto uses the same 16-column Gram.
+    // Only the cap is dynamic. Never override the requested basis steps.
+    if(p->reserved2&kSeedProbe) {
+        choice.steps=p->basisSteps;
+        choice.cap=0;
+        if(choice.reason==General) {
+            if(k<4096) choice.reason=SmallSeed;
+            else if(score<0.5f) choice.reason=WeakSeed;
+            else choice.cap=k==8192?4:1;
+        }
+    }
     fields.SetValue(Version,version);
     fields.SetValue(Pairs,pairs);
     meta.SetValue(Score,score);
