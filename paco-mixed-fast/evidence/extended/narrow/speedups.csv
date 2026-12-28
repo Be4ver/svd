@@ -1,2 +1,0 @@
-case,baseline,mode,baseline_status,status,baseline_ms,warm_ms,speedup
-clustered_8192,fp32,mixed,not_converged,not_converged,16429.891266666666,,

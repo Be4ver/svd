@@ -24,6 +24,44 @@ def local_transform(x, sweeps=8):
 
 
 class TestBlockedMath(unittest.TestCase):
+    def test_restricted_qr_completion(self):
+        # H > K needs no H-by-H identity. The projected submatrix may
+        # even be rank deficient if the leading singular vectors have
+        # support only outside the selected rows.
+        rng = np.random.default_rng(207)
+        for h, k in [(64, 64), (79, 65), (197, 65), (2051, 127)]:
+            first = k // 2
+            kp = (k+63)//64*64
+            for skip in (0, kp if h-kp >= first else 0):
+                a = rng.standard_normal((h-skip, first)) + 1j*rng.standard_normal((h-skip, first))
+                strong = np.pad(np.linalg.qr(a)[0], ((skip, 0), (0, 0)))
+                x = np.zeros((kp, kp), dtype=np.complex128)
+                x[:min(h, kp), :first] = strong[:kp]
+                q = np.linalg.qr(x)[0]
+                u = np.zeros((h, k), dtype=x.dtype)
+                u[:, :first] = strong
+                u[:min(h, kp), first:] = q[:h, first:k]
+                np.testing.assert_array_equal(strong, u[:, :first])
+                np.testing.assert_allclose(u.conj().T @ u, np.eye(k), atol=2e-13)
+
+    def test_scaled_complex_tangent(self):
+        # Compare the division-free phase recovery with the independent
+        # scalar complex128 formula. Include equal norms and both delta signs.
+        for exponent in (-47, -32, -1, 0, 13, 25):
+            for ratio in (0.5, 1., 2.):
+                for phase in (1j, -1j, 1., -1., .6+.8j, .8-.6j):
+                    x = np.float32(2.**exponent)
+                    y = np.float32(ratio*x)
+                    g = np.complex64(.35*x*phase)
+                    ref = rotation(float(x), float(y), complex(g))
+                    delta = (y-x)*np.float32(2.**15)
+                    z = g*np.float32(2.**16)
+                    mag2 = z.real*z.real+z.imag*z.imag
+                    den = abs(delta)+np.sqrt(delta*delta+mag2)
+                    t = z*(np.float32(-1 if delta < 0 else 1)/den)
+                    c = np.float32(1)/np.sqrt(np.float32(1)+t.real*t.real+t.imag*t.imag)
+                    np.testing.assert_allclose([c, c*t], ref, rtol=4e-7, atol=1e-8)
+
     def test_large_pipeline_dependencies(self):
         def jobs(count, mask, high):
             low = mask & -mask

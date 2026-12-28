@@ -142,7 +142,7 @@ class Prepare {
         auto fields=meta.ReinterpretCast<int32_t>();
         if(mode==Adaptive) {
             const float cosine=sqrt(peak);
-            const auto choice=Choose(k,small,cosine,score);
+            const auto choice=Choose(k,small,cosine,score,h);
             meta.SetValue(MaxCos,cosine);
             fields.SetValue(Small,small);
             fields.SetValue(Cap,choice.cap);
@@ -196,6 +196,7 @@ public:
         Ready<HardEvent::S_MTE2>();
         const int exponent=input_vector::Exponent(magnitude);
         fields.SetValue(Version,version);
+        fields.SetValue(WeakPivots,0);
         fields.SetValue(Magnitude,magnitude);
         fields.SetValue(ScanTicks,scanned-begin);
         fields.SetValue(MaxWaitTicks,ready-scanned);

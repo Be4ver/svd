@@ -5,6 +5,7 @@
 #include "mp_vlow_device.hpp"
 #include "mp_reorder_device.hpp"
 #include "solve_product.hpp"
+#include "rank_one.hpp"
 
 namespace paco {
 // The four QR forms share scratch, but have disjoint publication lines.
@@ -21,7 +22,8 @@ __aicore__ inline int ReadField(GM_ADDR address,int index) {
     GlobalTensor<int32_t> data;
     data.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(address));
     DataCacheCleanAndInvalid<int32_t,CacheLine::SINGLE_CACHE_LINE,DcciDst::CACHELINE_OUT>(data[index]);
-    return data.GetValue(index);
+    DataSyncBarrier<MemDsbT::DDR>();
+    return *reinterpret_cast<volatile __gm__ int32_t*>(data.GetPhyAddr(index));
 }
 
 PACO_PHASE void PrepareSolve(Plan p) {
@@ -98,6 +100,52 @@ PACO_PHASE void FinishJacobi(Plan p,GM_ADDR b,GM_ADDR initial,GM_ADDR times) {
     Stamp(times,High);
 }
 
+// A rank-deficient rectangular QR can leave the weak columns of its
+// long factor almost parallel to a combination of earlier columns.
+// For G = Z^T Z = I + E, let L be the lower part of E with half its
+// diagonal, restricted to weak rows.  Z (I - L)^T cancels their Gram
+// error to first order, without rotating strong columns into one another.
+PACO_PHASE void CorrectWeakLong(Plan p,int first) {
+    const int m=p->m,k=p->k;
+    const int mp=ProductExtent(m,k),np=ProductExtent(k,k);
+    // X holds Z^T, Y holds G then I-L. Projection and the short-side
+    // null-space QR have finished, so the input digits can hold padded Z.
+    static_assert(projection_contract::kDigits*projection_contract::kDigitBytes>=sizeof(float));
+    Layout(p->longSide,p->x,k,m,p->wide?m:k,mp,!p->wide,np);
+    Product(p,p->x,p->x,p->y,np,np,mp);
+#ifdef __DAV_C220_VEC__
+    {
+        TPipe pipe;
+        TBuf<TPosition::VECCALC> storage;
+        pipe.InitBuffer(storage,512*sizeof(float));
+        auto row=storage.Get<float>();
+        GlobalTensor<float> gram;
+        gram.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(p->y));
+        for(int i=GetBlockIdx();i<np;i+=input_plan::lanes) {
+            float d=1.f;
+            if(i>=first && i<k) {
+                input_vector::Load(row,gram[i*np],1,i+1,np,1,np);
+                PipeBarrier<PIPE_ALL>();
+                Muls(row,row,-1.f,np);
+                PipeBarrier<PIPE_ALL>();
+                d=1.5f+0.5f*row.GetValue(i);
+            } else {
+                Duplicate(row,0.f,np);
+                PipeBarrier<PIPE_ALL>();
+            }
+            row.SetValue(i,d);
+            PipeBarrier<PIPE_ALL>();
+            DataCopy(gram[i*np],row,np);
+            PipeBarrier<PIPE_ALL>();
+        }
+    }
+#endif
+    Layout(p->x,p->digitsX,mp,np,mp,np,true,0);
+    Product(p,p->digitsX,p->y,p->x,mp,np,np);
+    Layout(p->x,p->longSide,p->wide?k:m,p->wide?m:k,np,p->wide?m:k,p->wide,0);
+    DeviceBarrier();
+}
+
 PACO_PHASE void FinishVectors(Plan p,GM_ADDR b,GM_ADDR left,float scale,GM_ADDR times) {
     int m=p->m,n=p->n,k=p->k;
     auto vt=p->high.vt;
@@ -108,7 +156,7 @@ PACO_PHASE void FinishVectors(Plan p,GM_ADDR b,GM_ADDR left,float scale,GM_ADDR 
 #ifdef __DAV_C220_VEC__
     int lane=GetBlockIdx();
     if(p->micro && p->wantShort && lane<8) {
-        int kept=RefineRightRow(b,vt,p->ordered,p->rawSigma,p->microDone,k-8+lane);
+        int kept=k+lane<8?0:RefineRightRow(b,vt,p->ordered,p->rawSigma,p->microDone,k-8+lane);
         PublishMpVlowLane(p->scaleDone,lane,0x564c5436,kept);
     }
     if(lane==8) {
@@ -127,7 +175,7 @@ PACO_PHASE void FinishVectors(Plan p,GM_ADDR b,GM_ADDR left,float scale,GM_ADDR 
                 DeviceBarrier();
             } else Product(p,x,y,p->shortSide,k,k,n);
         } else if(p->wide) {
-            Layout(vt,p->shortSide,k,k,n,k,true,false);
+            Layout(vt,p->shortSide,k,k,n,k,true,0);
             DeviceBarrier();
         }
     }
@@ -152,13 +200,67 @@ PACO_PHASE void FinishVectors(Plan p,GM_ADDR b,GM_ADDR left,float scale,GM_ADDR 
 #endif
         DeviceBarrier();
     }
+    if(p->qrSeed && !p->micro && p->wantLong && weak>0 && weak<k)
+        CorrectWeakLong(p,k-weak);
+}
+
+// The 16-column probe cannot see dependencies confined to the other
+// columns. Inspect R0's entire diagonal on the vector cores when a compact
+// projection is planned. The input already has a peak in [1,2). A small
+// pivot is only a routing hint. It never zeros or discards a singular value.
+PACO_PHASE void CheckPivots(Plan p) {
+#ifdef __DAV_C220_VEC__
+    using namespace input_plan;
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> storage;
+    pipe.InitBuffer(storage,2048*4);
+    auto tmp=storage.Get<float>();
+    auto counts=tmp.ReinterpretCast<int32_t>();
+    GlobalTensor<float> r;
+    GlobalTensor<int32_t> partial,report;
+    r.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(p->b0));
+    partial.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(p->parts));
+    report.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(p->plan));
+    const int lane=GetBlockIdx(),n=p->n;
+    const int start=lane*n/lanes,count=(lane+1)*n/lanes-start;
+    // At most 205 padded single-float records are read by each AIV.
+    DataCopyExtParams read{uint16_t(count),4,uint32_t(n*4),0,0};
+    DataCopyPadExtParams<float> pad{true,0,7,0.f};
+    DataCopyPad(tmp,r[start*(n+1)],read,pad);
+    PipeBarrier<PIPE_ALL>(); // MTE2 -> scalar.
+    int weak=0;
+    for(int i=0;i<count;++i) weak+=abs(tmp.GetValue(8*i))<0x1p-10f;
+    counts.SetValue(0,weak);
+    PipeBarrier<PIPE_ALL>();
+    DataCopy(partial[lane*line],counts,line);
+    PipeBarrier<PIPE_ALL>();
+    CrossCoreSetFlag<0,PIPE_MTE3>(0); CrossCoreWaitFlag(0);
+    if(!lane) {
+        DataCopy(counts,partial,lanes*line);
+        DataCopy(counts[lanes*line],report,line);
+        PipeBarrier<PIPE_ALL>();
+        int total=0;
+        for(int i=0;i<lanes;++i) total+=counts.GetValue(i*line);
+        auto fields=counts[lanes*line];
+        if(total && fields.GetValue(ReasonId)!=Orthogonal) {
+            const auto choice=Choose(n,samples,1.f,0.f,p->m);
+            fields.SetValue(WeakPivots,total);
+            fields.SetValue(ReasonId,choice.reason);
+            fields.SetValue(Cap,choice.cap);
+            fields.SetValue(Steps,choice.steps);
+            PipeBarrier<PIPE_ALL>(); // Replace the complete report cache line.
+            DataCopy(report,fields,line);
+            PipeBarrier<PIPE_ALL>();
+        }
+    }
+#endif
+    DeviceBarrier(); // All 60 MIX endpoints acquire the final plan.
 }
 
 PACO_PHASE void SolveOne(Plan p,GM_ADDR times,int steps,int cap,float scale) {
     const int m=p->m,n=p->n;
+    const bool projectR=input_plan::ProjectR(m,p->k,p->probe,ReadField(p->plan,input_plan::ReasonId));
     Address b=p->b0,left=p->l0,acc=nullptr;
-    Factor(p->qrInitial,false,p->panel);
-    Stamp(times,Initial);
     if(cap) Diagonalize<half>(&p->low,b,nullptr,n,cap,times);
     Stamp(times,Seed);
     for(int i=0;i<steps;++i) {
@@ -170,19 +272,20 @@ PACO_PHASE void SolveOne(Plan p,GM_ADDR times,int steps,int cap,float scale) {
             Factor(p->qrBasis,true);
             Stamp(times,at+3);
             // W^T and then Z are dead before the next projection. B alternates
-            // between two compact buffers. For tall A keep L fixed after AV.
+            // between two compact buffers. For tall A keep its thin QR
+            // factor fixed and accumulate only n-by-n transformations.
             auto next=b==p->b0?p->b1:p->b0;
-            if(i || m!=n) Product(p,p->q,b,next,n,n,n,true,true);
+            if(i || (m!=n && !projectR)) Product(p,p->q,b,next,n,n,n,true,true);
             b=next;
             if(m==n && (!i || p->wantLong)) {
                 auto dst=left==p->l0?p->l1:p->l0;
                 Product(p,left,p->q,dst,n,n,n,false,true);
                 left=dst;
-            } else if(m>n && i && p->wantLong) {
+            } else if(m>n && (i || projectR) && p->wantLong) {
                 auto dst=acc==p->z0?p->z1:p->z0;
                 if(acc) Product(p,p->q,acc,dst,n,n,n,true,true);
                 else {
-                    Layout(p->q,dst,n,n,n,n,true,false);
+                    Layout(p->q,dst,n,n,n,n,true,0);
                     DeviceBarrier();
                 }
                 acc=dst;
@@ -190,10 +293,15 @@ PACO_PHASE void SolveOne(Plan p,GM_ADDR times,int steps,int cap,float scale) {
             Stamp(times,at+4);
         }
         if(i==0) {
-            if(m==n) Refresh(p,left,p->a,b);
+            if(m==n || projectR) {
+                // A=Q0 R0, B=Q1^T R0. The row accumulator starts at Q1^T.
+                // A final Q0 times the ordered columns yields thin U. No
+                // right QR, A V refresh or second tall QR is needed.
+                Refresh(p,projectR?p->q:left,projectR?p->b0:p->a,b,n);
+            }
             else {
                 Factor(p->qrRight,true);
-                Refresh(p,p->a,p->q,p->projected);
+                Refresh(p,p->a,p->q,p->projected,m);
                 Factor(p->qrRefresh,false,p->panel);
                 if(!p->qrSeed) Product(p,p->triangle,p->q,b,n,n,n);
             }
@@ -222,11 +330,39 @@ extern "C" __global__ __aicore__ void blocked_jacobi_fused(GM_ADDR descriptor) {
             Stamp(times,Prepared);
             return;
         }
-        const int cap=p->cap<0?ReadField(p->plan,input_plan::Cap):p->cap;
-        const int steps=p->steps<0?ReadField(p->plan,input_plan::Steps):p->steps;
-        float scale=input_vector::Power(input_vector::Exponent(magnitude));
         Stamp(times,Prepared);
-        SolveOne(p,times,steps,cap,scale);
+        const float gain=input_vector::Power(input_vector::Exponent(magnitude));
+        if(p->probe==input_plan::Adaptive && p->steps<0 && p->cap<0 && !p->high.fixed &&
+           ReadField(p->plan,input_plan::ReasonId)==input_plan::Graded) {
+            union { int bits; float value; } score;
+            score.bits=ReadField(p->plan,input_plan::Score);
+            if(score.value>=0.9999f*p->k) {
+#ifdef __DAV_C220_VEC__
+                RankOne().Run(p,gain,times);
+#endif
+                DeviceBarrier();
+                if(ReadField(p->parts,rankVote)) {
+                    Mark(times,OuterProduct,1);
+                    Mark(times,Completed,paco::version);
+                    Stamp(times,End);
+                    DeviceBarrier();
+                    continue;
+                }
+            }
+        }
+        Factor(p->qrInitial,false,p->panel);
+        // The gate must depend only on immutable launch fields: the head
+        // will update the plan before every AIC has reached the barrier.
+        if(input_plan::ProjectR(p->m,p->k,p->probe)) CheckPivots(p);
+        Stamp(times,Initial);
+        const int cap=p->cap<0?ReadField(p->plan,input_plan::Cap):p->cap;
+        int steps=p->steps<0?ReadField(p->plan,input_plan::Steps):p->steps;
+        // Every AIC and AIV reads the same plan after PrepareSolve's MIX
+        // barrier. This condition is uniform, including the repeat path.
+        if(!cap && steps==1 && p->steps<0 && input_plan::DirectAfterQr(
+               p->m,p->k,p->steps,p->cap,ReadField(p->plan,input_plan::ReasonId)))
+            steps=0;
+        SolveOne(p,times,steps,cap,gain);
         DeviceBarrier();
     }
 }

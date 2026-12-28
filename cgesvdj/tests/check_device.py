@@ -63,7 +63,7 @@ def check(executable, device, a, cores=20, refresh=True, repeat=1, options=(), e
         k = min(m, n)
         assert s.size == k and np.isfinite(s).all() and (s >= 0).all()
         assert (s[:-1] >= s[1:]).all()
-        assert metrics["kernel_launches"] == repeat
+        assert metrics["kernel_launches"] == 1 and len(metrics["runs"]) == repeat
         if expected == 2:
             assert not metrics["converged"]
             return metrics

@@ -1,3 +1,0 @@
-# Preserve raw logs and CSV exports without rewriting their whitespace.
-*.log -whitespace
-*.csv -whitespace

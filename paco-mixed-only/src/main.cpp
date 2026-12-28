@@ -1,3 +1,4 @@
+#include "../../svd_session.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -90,7 +91,7 @@ static int Cores(int device, aclrtDevAttr attr) {
 
 #include "triangular_mixed.hpp"
 
-int main(int argc,char** argv) try {
+static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try {
     if(argc<6) throw std::runtime_error("usage: jacobi_svd_main DEVICE M N INPUT_DIR OUTPUT_DIR [--compute-u on|off] [--compute-vt on|off] [--repeat N] [--plan legacy|adaptive] [--fp16-sweeps auto|0..4] [--basis-product fp32|rot128|structured-fp32|hybrid] [--basis-steps N]");
     Config c;
     int basisSteps=0;
@@ -145,15 +146,19 @@ int main(int argc,char** argv) try {
             c.tallQr="guarded";
     }
     c.mpFp16Block=n<1024?16:(n<=2048?32:64);
-    c.mpFp32Block=n<1024?16:(n<8192?32:64);
+    c.mpFp32Block=input_plan::HighBlock(n,c.adaptive);
     if(n>=320 || plan.band){
         c.pairOrder=blocked_jacobi::PairOrder::Anti;
         const int nb=((n+c.mpFp32Block-1)/c.mpFp32Block+1)/2*2;
         c.band.passes=4; c.band.width=std::max(1,nb/(plan.band?8:16)); c.band.compact=true;
     }
     std::filesystem::create_directories(c.output);
-    return RunTriangularSvd(c);
+    return RunTriangularSvd(c,session);
 } catch(const std::exception& e){
     std::cerr<<e.what()<<std::endl;
     return 1;
+}
+
+int main(int argc, char** argv) {
+    return svd_cli::Dispatch<Runtime>(argc, argv, RunOne);
 }

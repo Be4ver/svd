@@ -321,6 +321,8 @@ private:
         const int32_t n = d / 2;
         Gather(params_, g_, aIdx_, 0, n);
         Gather(params_[64], g_, bIdx_, 0, n);
+        Abs(params_,params_,128);
+        Maxs(params_,params_,kBlockGramFloor,128);
         BroadcastRows(cos_, params_, n, d);
         Mul(tmp_, params_[64], cos_, static_cast<uint64_t>(n), n,
             {1, 1, 1, static_cast<uint8_t>(n / 8), 0, static_cast<uint8_t>(d / 8)});

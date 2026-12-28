@@ -20,23 +20,42 @@ __aicore__ inline void Publish(GM_ADDR completion, int phase, int processed) {
 }
 
 #ifdef __DAV_C220_VEC__
+// Round in FP32, then propagate carries from the least significant
+// digit. +128 cannot be narrowed directly. Replacing it by -128 adds
+// one unit to its predecessor, which may itself need a carry.
+__aicore__ inline void Expand256(LocalTensor<float> x,int len) {
+    auto scratch=x[kTile];
+    auto nearest=x[2*kTile].ReinterpretCast<int32_t>();
+    for(int j=0;j<kDigits;++j) {
+        auto digit=x[(4+j)*kTile];
+        Cast(nearest,x,RoundMode::CAST_RINT,len);
+        Cast(digit,nearest,RoundMode::CAST_NONE,len);
+        if(j+1<kDigits) {
+            Sub(x,x,digit,len);
+            Muls(x,x,256.f,len);
+        }
+    }
+    for(int j=kDigits-1;j>0;--j) {
+        auto digit=x[(4+j)*kTile],prior=x[(3+j)*kTile];
+        Adds(scratch,digit,-127.f,len);
+        Maxs(scratch,scratch,0.f,len);
+        Add(prior,prior,scratch,len);
+        Muls(scratch,scratch,256.f,len);
+        Sub(digit,digit,scratch,len);
+    }
+}
+
 // Load one tile from each completed product. The GM stride is in bytes.
 // DataCopyPad advances each UB row to the next 32-byte boundary.
 __aicore__ inline void MergePlanes(TPipe& pipe,LocalTensor<float> x,GM_ADDR input,
         GM_ADDR output,GM_ADDR completion,int count,int stride,float factor) {
-#if defined(SVD_FLOAT_PROJECTION)
-    using Partial=float;
-#else
     using Partial=int32_t;
-#endif
     GlobalTensor<Partial> src;
     GlobalTensor<float> dst;
     src.SetGlobalBuffer(reinterpret_cast<__gm__ Partial*>(input));
     dst.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(output));
     auto rows=x[2*kMergeTile].ReinterpretCast<Partial>();
-#if !defined(SVD_FLOAT_PROJECTION)
     auto current=x[kMergeTile];
-#endif
     const int m2v=pipe.FetchEventID(HardEvent::MTE2_V);
     const int v2m2=pipe.FetchEventID(HardEvent::V_MTE2);
     const int v2m3=pipe.FetchEventID(HardEvent::V_MTE3);
@@ -52,20 +71,12 @@ __aicore__ inline void MergePlanes(TPipe& pipe,LocalTensor<float> x,GM_ADDR inpu
         DataCopyPad(rows,src[start],read,DataCopyPadExtParams<Partial>{false,0,0,0});
         SetFlag<HardEvent::MTE2_V>(m2v); WaitFlag<HardEvent::MTE2_V>(m2v);
         for(int j=0;j<kDigits;++j) {
-#if defined(SVD_FLOAT_PROJECTION)
-            if(!j) Muls(x,rows,1.f,len);
-            else {
-                Muls(x,x,static_cast<float>(kRadix),len);
-                Add(x,rows[j*pitch],x,len);
-            }
-#else
             if(!j) Cast(x,rows,RoundMode::CAST_RINT,len);
             else {
                 Cast(current,rows[j*pitch],RoundMode::CAST_RINT,len);
                 Muls(x,x,static_cast<float>(kRadix),len);
                 Add(x,current,x,len);
             }
-#endif
         }
         Muls(x,x,factor,len);
         SetFlag<HardEvent::V_MTE3>(v2m3); WaitFlag<HardEvent::V_MTE3>(v2m3);
@@ -87,7 +98,7 @@ __aicore__ inline void mp_projection(
 #ifdef __DAV_C220_VEC__
     TPipe pipe;
     TBuf<TPosition::VECCALC> scratch;
-    constexpr int slots=4+(kDigitBits==8?kDigits:0);
+    constexpr int slots=4+kDigits;
     static_assert(kTile*slots*sizeof(float)<=192*1024);
     pipe.InitBuffer(scratch,kTile*slots*sizeof(float));
     // The first 64 KiB contain x/y/nearest at 16 KiB each, 8 KiB of
@@ -104,17 +115,11 @@ __aicore__ inline void mp_projection(
     GlobalTensor<float> src, dst;
     src.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(input));
     dst.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(output));
-#if defined(SVD_FLOAT_PROJECTION)
-    auto packed=y;
-    GlobalTensor<float> slices;
-    slices.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(output));
-#else
     auto packed=x[3*kTile+kTile/2].ReinterpretCast<int8_t>();
     GlobalTensor<int8_t> slices;
     GlobalTensor<int32_t> products;
     slices.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(output));
     products.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(input));
-#endif
     const int m2v=pipe.FetchEventID(HardEvent::MTE2_V);
     const int v2m3=pipe.FetchEventID(HardEvent::V_MTE3);
     const int m3v=pipe.FetchEventID(HardEvent::MTE3_V);
@@ -126,35 +131,18 @@ __aicore__ inline void mp_projection(
         const DataCopyExtParams cp{1,static_cast<uint32_t>(len*4),0,0,0};
         const DataCopyPadExtParams<float> pad{false,0,0,0};
         SetFlag<HardEvent::MTE3_MTE2>(m3m2); WaitFlag<HardEvent::MTE3_MTE2>(m3m2);
-#if !defined(SVD_FLOAT_PROJECTION)
         if (mode==2)
             DataCopyPad(nearest,products[start],cp,DataCopyPadExtParams<int32_t>{false,0,0,0});
         else
-#endif
             DataCopyPad(x,src[start],cp,pad);
         if (mode==2 && layer) DataCopyPad(y,dst[start],cp,pad);
         SetFlag<HardEvent::MTE2_V>(m2v); WaitFlag<HardEvent::MTE2_V>(m2v);
         if (mode<2) {
             Muls(x,x,factor,len);
-#if defined(SVD_RADIX256_PROJECTION)
             Expand256(x,len);
-#endif
             for (int j=0; j<digits; ++j) {
-#if defined(SVD_RADIX256_PROJECTION)
                 Cast(asHalf,x[(4+j)*kTile],RoundMode::CAST_RINT,len);
                 Cast(packed,asHalf,RoundMode::CAST_RINT,len);
-#else
-                // Round directly to integer before narrowing. A preliminary
-                // half conversion would lose the low bits of the residual.
-                Cast(nearest,x,RoundMode::CAST_RINT,len);
-                Cast(y,nearest,RoundMode::CAST_NONE,len);
-#if !defined(SVD_FLOAT_PROJECTION)
-                Cast(asHalf,y,RoundMode::CAST_RINT,len);
-                Cast(packed,asHalf,RoundMode::CAST_RINT,len);
-#endif
-                Sub(x,x,y,len);
-                Muls(x,x,static_cast<float>(kRadix),len);
-#endif
                 const int plane=mode ? digits-1-j : j;
                 const int64_t offset=static_cast<int64_t>(plane)*count+start;
                 SetFlag<HardEvent::V_MTE3>(v2m3); WaitFlag<HardEvent::V_MTE3>(v2m3);
@@ -163,9 +151,7 @@ __aicore__ inline void mp_projection(
                 SetFlag<HardEvent::MTE3_V>(m3v); WaitFlag<HardEvent::MTE3_V>(m3v);
             }
         } else {
-#if !defined(SVD_FLOAT_PROJECTION)
             Cast(x,nearest,RoundMode::CAST_RINT,len);
-#endif
             if (layer) {
                 Muls(y,y,static_cast<float>(kRadix),len);
                 Add(x,x,y,len);

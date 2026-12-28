@@ -59,12 +59,12 @@ def cases(n):
     yield "mixed", mixed, ("--sweep-diagnostics",), True
     yield "mixed_repeat", mixed, (), True
     yield "no_narrow", mixed, ("--dynamic-narrow", "off"), True
-    yield "legacy", mixed, ("--legacy-square",), False
     dense = mixed[160:201]
     yield "fixed", dense, ("--fixed-sweeps", "--max-sweeps", "20"), False
-    yield "rectangle", dense[:, :, :-1], (), False
-    if n == 32:
-        yield "queue", dense, ("--order32-route", "queue"), False
+    # A one-column tail fits the padded QR panel on all three orders.
+    # An explicit permutation still selects the general rectangle path.
+    yield "rectangle", dense[:, :, :-1], (), True
+    yield "rectangle_manual", dense[:, :, :-1], ("--row-permutation",), False
 
 
 def run(args, name, data, compute_q, extra, square):
@@ -83,7 +83,8 @@ def run(args, name, data, compute_q, extra, square):
         raise RuntimeError(f"{name}: {proc.stdout}{proc.stderr}")
 
     m = json.loads((out / "metrics.json").read_text())
-    route = ("square_aiv", 0, 40) if square else ("resident_order8_16_24_32", 20, 40)
+    route = ("square_aiv" if square else "resident_aiv", 0, 40)
+    assert m["kernel_launches"] == 1, name
     assert (m["schedule"], m["launch_aic"], m["launch_aiv"]) == route, name
     assert m["compute_q"] == compute_q and m["sort_enabled"] == ("--no-sort" not in extra), name
     assert m["converged"] and m["completed_matrices"] == batch, name

@@ -10,7 +10,9 @@ struct RectangularPlan {
 };
 
 constexpr RectangularPlan PlanRectangular(int m,int k) {
-    const bool qr=m>k && k>=32 && k<=512;
+    // A narrow panel that outgrows the resident vector path can use a
+    // zero-padded 64-column QR. Its height must leave room for the refresh.
+    const bool qr=m>k && (k>=32 || (m>64 && k>=2)) && k<=512;
     // Zero extension is confined to a single panel. Keep the tall and
     // square refreshes distinct even when the original long side is 64.
     const bool micro=qr && k<=64 && m>64;

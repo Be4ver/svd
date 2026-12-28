@@ -398,18 +398,25 @@ public:
 
     __aicore__ inline void ReduceConvergence(int sweeps)
     {
+        // The sweep number restarts on every solve and every precision
+        // change. An old matching epoch is not proof of a fresh result.
+        // Join the 40 AIV publishers, then load the entire array once into
+        // the inactive Gram tile. Its first 1024 words are always scratch.
+        CrossCoreSetFlag<0,PIPE_MTE3>(0);
+        CrossCoreWaitFlag(0);
         if (cid_ != 0) return;
-        bool active = false;
+        auto reports=row_.ReinterpretCast<int32_t>();
+        PipeBarrier<PIPE_ALL>();
+        DataCopy(reports,status_,cores_*8);
+        M2S();
+        bool active=false;
         int activePairs=0;
-        for (int core = 0; core < cores_; ++core) {
-            // Each AIV publishes its active bit and epoch in one 32B DMA.
-            // MTE2 observes GM directly. No whole-device barrier is needed
-            // before this reduction; the following barrier also drains AIC Q.
-            do { DataCopy(ctrl_, status_[core * 8], 8); M2S(); }
-            while (ctrl_.GetValue(1) != sweeps);
-            if (ctrl_.GetValue(0) != 0) active = true;
-            if(mixedStage1Stop_) activePairs+=ctrl_.GetValue(3);
+        for(int core=0;core<cores_;++core) {
+            if(reports.GetValue(core*8)!=0) active=true;
+            if(mixedStage1Stop_) activePairs+=reports.GetValue(core*8+3);
         }
+        // ctrl_ may overlap the dead reports on the shortest matrices.
+        PipeBarrier<PIPE_ALL>();
         ctrl_.SetValue(0, sweeps); ctrl_.SetValue(1, active ? 0 : 1);
         ctrl_.SetValue(2, 0);
         if(mixedStage1Stop_) {

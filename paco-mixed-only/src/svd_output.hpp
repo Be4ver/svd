@@ -4,6 +4,7 @@
 #include <cmath>
 #include <filesystem>
 #include <numeric>
+#include <limits>
 #include <ostream>
 
 namespace triangular {
@@ -25,8 +26,14 @@ inline std::vector<float> DownloadFinite(const std::string& path, const toms25::
 inline void SaveOutputs(const std::string& dir,const toms25::Buffer& spectrum,
                         const toms25::Buffer* shortSide,const toms25::Buffer* longSide,
                         int m,int k,bool wide,std::ostream& metrics,
-                        int count,float ms=0.f) {
-    const auto sigma=DownloadFinite(dir+"/sigma.bin",spectrum,k);
+                        int count,float ms=0.f,double restore=1.) {
+    auto sigma=DownloadFinite(dir+"/sigma.bin",spectrum,k);
+    if(restore!=1.) {
+        const double s=double(sigma[0])*restore;
+        if(k!=1 || s>std::numeric_limits<float>::max())
+            throw std::overflow_error("singular value exceeds FP32 range");
+        sigma[0]=static_cast<float>(s);
+    }
     Write(dir+"/sigma.bin",sigma);
     const auto shortPath=dir+(wide?"/Q.bin":"/Vt.bin");
     const auto longPath=dir+(wide?"/Vt.bin":"/Q.bin");

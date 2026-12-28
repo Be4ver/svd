@@ -23,7 +23,7 @@ def solve(args, work, a, mode, steps=None, u=True, vt=True):
         command += ['--basis-steps', str(steps)]
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
     d = json.loads((out / 'metrics.json').read_text())
-    active = m != n and 32 <= k <= 512
+    active = m != n and k <= 512 and (k >= 32 or (max(m, n) > 64 and k >= 2))
     backend = 'none' if active else ('fp32' if k < 512 or k % 128 else mode)
     count = steps or (1 if k < 512 else 3 if k < 2048 or k == 8192 else 4)
     assert d['basis_requested'] == mode and d['basis_product'] == backend

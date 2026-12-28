@@ -2,6 +2,7 @@
 #include "kernel_operator.h"
 #include "rotation_copy.hpp"
 #include "gram_refinement_options.hpp"
+#include "jacobi_floor.hpp"
 
 namespace blocked_jacobi {
 #ifdef __DAV_C220_VEC__
@@ -16,6 +17,10 @@ struct GramRefinementEvents {
 // before identity-R initialization. No additional event or GM slot is needed.
 // Matching block versions keep both source rows immutable throughout.
 class SparseGramRefinement {
+    __aicore__ inline float Denominator(float x) {
+        const float a=x<0?-x:x;
+        return a<kBlockGramFloor?kBlockGramFloor:a;
+    }
 public:
     __aicore__ inline void Init(GlobalTensor<float> matrix,GlobalTensor<float> gram,
         LocalTensor<float> scratch,int cp,int rp,const GramRefinementEvents& e,int block)
@@ -56,7 +61,7 @@ public:
 #if SVD_MASKED_REFINEMENT
         // Most dense first rounds have a large first pivot. Avoid forming a
         // bitmap in that case. The test below is also in the scalar scan.
-        const float firstMag=g.GetValue(1), prod0=g.GetValue(0)*g.GetValue(d_+1);
+        const float firstMag=g.GetValue(1), prod0=Denominator(g.GetValue(0))*Denominator(g.GetValue(d_+1));
         if ((firstMag<0?-firstMag:firstMag)>kGramRecheckRatio*
                 (tol*sqrt(prod0<0?-prod0:prod0)+1e-30f)) return true;
         // G occupies [0,16384). Until R is initialized, tile the
@@ -67,6 +72,7 @@ public:
         auto mask=row_[25856].ReinterpretCast<uint8_t>();
         Gather(diag,g,ai,0,block_);
         Gather(diag[block_],g,bi,0,block_);
+        Abs(diag,diag,d_); Maxs(diag,diag,kBlockGramFloor,d_);
         Brcb(broadcast,diag,d_/8,{1,8});
         const int side=d_==128?64:d_,entries=side*side;
         for(int tile=0;tile<(d_==128?3:1);++tile) {
@@ -112,7 +118,7 @@ public:
 #endif
                 const float v=g.GetValue(i*d_+j);
                 const float mag=v<0 ? -v : v;
-                const float prod=x*g.GetValue(j*d_+j);
+                const float prod=Denominator(x)*Denominator(g.GetValue(j*d_+j));
                 const float limit=tol*sqrt(prod<0 ? -prod : prod)+1e-30f;
                 if (mag<=limit) {
                     // Leave borderline cases to the original vector predicate.
@@ -146,7 +152,7 @@ public:
             // Do not circulate a complete identity rotation when every
             // candidate was a false positive. Ambiguous entries still run
             // the original vector test, including the borderline flag above.
-            const float prod=g.GetValue(i*d_+i)*g.GetValue(j*d_+j);
+            const float prod=Denominator(g.GetValue(i*d_+i))*Denominator(g.GetValue(j*d_+j));
             const float bound=tol*sqrt(prod<0?-prod:prod)+1e-30f;
             if ((dot<0?-dot:dot)>=0.9f*bound) borderline=true;
 #endif
@@ -274,7 +280,7 @@ private:
         AcquireInputs();
         SetFlag<HardEvent::V_MTE2>(v2m2_); WaitFlag<HardEvent::V_MTE2>(v2m2_);
         DataCopy(gg,g_[static_cast<int64_t>(taskSlot)*d_*d_],d_*d_); M2S();
-        for(int i=0;i<d_;++i) diagonal.SetValue(i,gg.GetValue(i*d_+i));
+        for(int i=0;i<d_;++i) diagonal.SetValue(i,Denominator(gg.GetValue(i*d_+i)));
         S2V();
         if(block_==64) for(int row=0;row<64;row+=32) {
             Brcb(broadcast,diagonal[row],4,{2,16});

@@ -52,8 +52,9 @@ def main():
                         assert d['basis_steps'] == int(steps)
                 else:
                     assert not r['stage1_sweeps'] and not d['basis_steps']
-            if k % 128 and not d['qr_seed']:
-                assert d['basis_product'] == 'fp32'
+            if k % 128 and not d['qr_seed'] and d['basis_steps']:
+                auto = d['plan'] == 'adaptive' and mode == '-' and k >= 1024
+                assert d['basis_product'] == ('structured-fp32' if auto else 'fp32')
         for name, enabled in [('Q.bin', u), ('Vt.bin', v), ('Q_order.bin', u or v)]:
             assert (out / name).exists() == enabled
         s = np.fromfile(out / 'sigma.bin', 'f').astype('d')
@@ -104,8 +105,14 @@ def main():
             record(a, 'gaussian', val)
             if min(m, n) < 512 or (min(m, n) == 512 and m != n):
                 base = one(a, 'legacy')
-                for x, y in zip(val[1:], base[1:]):
-                    np.testing.assert_array_equal(x, y)
+                if val[0]['algorithm'] == base[0]['algorithm']:
+                    for x, y in zip(val[1:], base[1:]):
+                        np.testing.assert_array_equal(x, y)
+                else:
+                    # Independent Jacobi orders can select different signs
+                    # and bases. Check both decompositions and their spectra.
+                    record(a, 'gaussian-legacy', base)
+                    assert np.linalg.norm(val[1]-base[1]) < 1e-5*np.linalg.norm(base[1])
         for m, n, kind in [(1024, 1024, 'rank1'), (1024, 1536, 'rank3'), (1536, 1024, 'zeros'),
                            (1024, 1024, 'repeat'), (1024, 1024, 'duplicate'), (640, 640, 'hole'),
                            (1024, 1024, 'tiny'), (320, 2048, 'rank3'), (8192, 64, 'zeros')]:
@@ -116,6 +123,18 @@ def main():
             record(a, 'scaled', one(a))
         a = np.zeros((320, 512), 'f')
         record(a, 'zero', one(a))
+        for n in (512, 513, 1024):
+            a = np.eye(n, dtype='f')
+            # Neither endpoint is one of the 16 sample centres. A direct
+            # finish must detect the hidden off-diagonal correlation.
+            a[0, -1] = .75
+            val = one(a)
+            assert val[0]['direct_after_qr'] and val[0]['basis_steps'] == 0
+            assert all(not r['refresh_ms'] and not r['projections'] for r in val[0]['runs'])
+            record(a, 'hidden', val)
+            val = one(a, steps='1')
+            assert not val[0]['direct_after_qr'] and val[0]['basis_steps'] == 1
+            record(a, 'forced', val)
         a = rng.standard_normal((1024, 1280), dtype='f')
         default = one(a, plan='-')
         explicit = one(a)

@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include "pair_schedule_policy.hpp"
+#include "../../svd_pairs.hpp"
 
 #ifndef SVD_ROTATE_PAIR_SLOTS
 #define SVD_ROTATE_PAIR_SLOTS 0
@@ -33,12 +34,7 @@ __aicore__ inline int32_t PhysicalPairCoordinate(int32_t coord, int32_t round, i
 // The remaining endpoint round/2 plays the fixed block in pair zero.
 __aicore__ inline int32_t AntiPairBlock(int32_t pair, int32_t half, int32_t round, int32_t nb)
 {
-    if (pair==0 && half==0) return nb-1;
-    const int period=nb-1;
-    int pos=round+(half?-pair:pair);
-    if (pos<0) pos+=period;
-    else if (pos>=period) pos-=period;
-    return (pos+((pos&1)?period:0))>>1;
+    return svd_pairs::AntiBlock(pair,half,round,nb);
 }
 
 __aicore__ inline int32_t AntiPairCoordinate(int32_t block, int32_t round, int32_t nb)
@@ -197,18 +193,8 @@ __aicore__ inline PairTask FullPairTask(int job,int round,int nb,bool anti=kDefa
 // once. Unmatched vertices occupy negative-request slots so every
 // row version still advances exactly once, including an uneven tail.
 __aicore__ inline PairTask CompactPairTask(int job,int round,int nb) {
-    const int d=round/2+1, start=(round&1)*d;
-    const int runs=(nb-start)/(2*d), rest=nb-start-runs*(2*d);
-    const int active=runs*d+(rest>d ? rest-d : 0);
-    const int raw=job+round, h=nb/2;
-    const int p=raw>=nb ? raw-nb : raw>=h ? raw-h : raw;
-    if (p<active) {
-        const int a=start+p+(p/d)*d;
-        return {job,round,a,a+d,false};
-    }
-    // Unmatched rows are the prefix [0,start) and the gap in the tail.
-    const int x=2*(p-active), gap=runs*d+active;
-    return {job,round,x<start ? x : x+gap,x+1<start ? x+1 : x+1+gap,true};
+    const auto endpoints=svd_pairs::Compact(job,round,nb);
+    return {job,round,endpoints.a,endpoints.b,endpoints.padding};
 }
 
 __aicore__ inline PairTask CurrentPair(PairCursor cursor,int nb,int jobs,bool balanced,bool compact,

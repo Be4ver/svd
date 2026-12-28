@@ -67,12 +67,17 @@ __aicore__ inline void MixedBarrier() {
 #endif
 }
 
+// Reuse the product workspace after the final output permutation.
+__aicore__ inline bool CanCompleteByQr(Plan p) {
+    return QrCompletionEnabled(p->block,p->basisSteps,p->cores,p->refresh,p->reserved2);
+}
+
 #ifdef __DAV_C220_VEC__
 class VectorSolver {
     Plan p;
     TPipe pipe;
-    TBuf<TPosition::VECCALC> work, candidate;
-    LocalTensor<float> z, cr, ci;
+    TBuf<TPosition::VECCALC> work, candidate, previous;
+    LocalTensor<float> z, cr, ci, vr, vi;
     GlobalTensor<float> a,b,v,product,uout,vout,norms,sigma;
     GlobalTensor<int32_t> order;
     GlobalTensor<int64_t> lanes,status,trace;
@@ -98,20 +103,33 @@ class VectorSolver {
         PipeBarrier<PIPE_ALL>();
         mte+=GetSystemCycle()-start;
     }
+    // Final norms need just one column. Keep the same reduction tree and
+    // compensated tile sum as Gram(), without loading a duplicate column
+    // or reducing a second norm and two complex cross terms.
+    __aicore__ inline float ColumnNorm(int col) {
+        float sum=0, error=0;
+        const int base=col*p->hp, plane=p->kp*p->hp;
+        for(int off=0;off<p->hp;off+=C) {
+            const int n=min(C,p->hp-off);
+            DataCopy(z,b[base+off],n);
+            DataCopy(z[C],b[plane+base+off],n);
+            PipeBarrier<PIPE_ALL>(); // Private real/imag MTE2 loads precede V.
+            Mul(z[4*C],z,z,n); MulAddDst(z[4*C],z[C],z[C],n);
+            AddKahan(Sum(z[4*C],n),sum,error);
+        }
+        return sqrt(max(0.f,sum));
+    }
     __aicore__ inline void Gram(int first,int second,float& alpha,float& beta,float& gr,float& gi) {
         alpha=beta=gr=gi=0;
         float ea=0,eb=0,er=0,ei=0;
         for(int off=0;off<p->hp;off+=C) {
             const int n=min(C,p->hp-off);
             Load(b,first,second,p->hp,off,n);
-            Mul(z[4*C],z,z,n); Mul(z[5*C],z[C],z[C],n);
-            Add(z[4*C],z[4*C],z[5*C],n);
+            Mul(z[4*C],z,z,n); MulAddDst(z[4*C],z[C],z[C],n);
             AddKahan(Sum(z[4*C],n),alpha,ea);
-            Mul(z[4*C],z[2*C],z[2*C],n); Mul(z[5*C],z[3*C],z[3*C],n);
-            Add(z[4*C],z[4*C],z[5*C],n);
+            Mul(z[4*C],z[2*C],z[2*C],n); MulAddDst(z[4*C],z[3*C],z[3*C],n);
             AddKahan(Sum(z[4*C],n),beta,eb);
-            Mul(z[4*C],z,z[2*C],n); Mul(z[5*C],z[C],z[3*C],n);
-            Add(z[4*C],z[4*C],z[5*C],n);
+            Mul(z[4*C],z,z[2*C],n); MulAddDst(z[4*C],z[C],z[3*C],n);
             AddKahan(Sum(z[4*C],n),gr,er);
             Mul(z[4*C],z,z[3*C],n); Mul(z[5*C],z[C],z[2*C],n);
             Sub(z[4*C],z[4*C],z[5*C],n);
@@ -124,18 +142,16 @@ class VectorSolver {
             const int n=min(C,stride-off);
             Load(x,first,second,stride,off,n);
             // J = [[c,s],[-conj(s),c]], s = c*t*gamma/abs(gamma).
+            // Independent destinations allow four cosine products and
+            // two groups of four signed AXPYs. Preserve all four sources.
             Muls(z[4*C],z,c,n);
-            Muls(z[8*C],z[2*C],sr,n); Sub(z[4*C],z[4*C],z[8*C],n);
-            Muls(z[8*C],z[3*C],si,n); Sub(z[4*C],z[4*C],z[8*C],n);
             Muls(z[5*C],z[C],c,n);
-            Muls(z[8*C],z[3*C],sr,n); Sub(z[5*C],z[5*C],z[8*C],n);
-            Muls(z[8*C],z[2*C],si,n); Add(z[5*C],z[5*C],z[8*C],n);
             Muls(z[6*C],z[2*C],c,n);
-            Muls(z[8*C],z,sr,n); Add(z[6*C],z[6*C],z[8*C],n);
-            Muls(z[8*C],z[C],si,n); Sub(z[6*C],z[6*C],z[8*C],n);
             Muls(z[7*C],z[3*C],c,n);
-            Muls(z[8*C],z[C],sr,n); Add(z[7*C],z[7*C],z[8*C],n);
-            Muls(z[8*C],z,si,n); Add(z[7*C],z[7*C],z[8*C],n);
+            Axpy(z[4*C],z[2*C],-sr,n); Axpy(z[5*C],z[3*C],-sr,n);
+            Axpy(z[6*C],z,sr,n);        Axpy(z[7*C],z[C],sr,n);
+            Axpy(z[4*C],z[3*C],-si,n); Axpy(z[5*C],z[2*C],si,n);
+            Axpy(z[6*C],z[C],-si,n);   Axpy(z[7*C],z,si,n);
             PipeBarrier<PIPE_ALL>();
             const int64_t start=GetSystemCycle();
             DataCopy(x[first*stride+off],z[4*C],n);
@@ -157,8 +173,7 @@ class VectorSolver {
                 DataCopy(z,v[col*p->kp+off],n);
                 DataCopy(z[C],v[p->kp*p->kp+col*p->kp+off],n);
                 PipeBarrier<PIPE_ALL>();
-                Mul(z[4*C],z,z,n); Mul(z[5*C],z[C],z[C],n);
-                Add(z[4*C],z[4*C],z[5*C],n);
+                Mul(z[4*C],z,z,n); MulAddDst(z[4*C],z[C],z[C],n);
                 AddKahan(Sum(z[4*C],n),norm,error);
             }
             float factor=1.f/sqrt(norm);
@@ -196,6 +211,10 @@ public:
         lane=GetBlockIdx(); workers=2*p->cores;
         pipe.InitBuffer(work,12*C*sizeof(float));
         pipe.InitBuffer(candidate,2*kMaxDimension*sizeof(float));
+        // 176 KiB total. A full complex basis column remains in UB
+        // throughout both its inner product and its projection update.
+        pipe.InitBuffer(previous,2*kMaxDimension*sizeof(float));
+        vr=previous.Get<float>(); vi=vr[kMaxDimension];
         z=work.Get<float>(); cr=candidate.Get<float>(); ci=cr[kMaxDimension];
         a=Global<float>(p->a); b=Global<float>(p->b); v=Global<float>(p->v);
         product=Global<float>(p->product); uout=Global<float>(p->uout); vout=Global<float>(p->vout);
@@ -241,8 +260,11 @@ public:
         }
         WaitRound();
     }
-    __aicore__ inline void Diagonalize(int limit,int prior=0) {
+    __aicore__ inline void Diagonalize(int limit,int prior,bool final) {
         SetPhase(Jacobi);
+        // Refresh consumes V even when the user requested no short factor.
+        // Only the final pass may omit V and its paired norm correction.
+        const bool needV=!final || !(p->reserved2&kNoShort);
         const int even=p->k+(p->k&1);
         // The final iteration only checks convergence. maxSweeps is the
         // maximum number of applying sweeps, with no off-by-one rotation.
@@ -258,18 +280,22 @@ public:
                     Gram(first,second,alpha,beta,gr,gi);
                     ++tasks;
                     if(alpha<=p->floorSquared || beta<=p->floorSquared) continue;
-                    const float rho=sqrt(gr*gr+gi*gi);
-                    if(rho<=p->tolerance*sqrt(alpha)*sqrt(beta)) continue;
+                    // The same binary scale as in ComplexBlockVector keeps
+                    // near-floor components normal during the squared test.
+                    constexpr float boost=0x1p16f;
+                    const float re=gr*boost,im=gi*boost,cut=p->tolerance*boost;
+                    const float mag2=re*re+im*im;
+                    if(mag2<=(cut*cut)*(alpha*beta)) continue;
                     ++active;
                     if(sweep==limit) continue;
-                    const float delta=beta-alpha;
-                    float t=2*rho/(abs(delta)+sqrt(delta*delta+4*rho*rho));
-                    if(delta<0) t=-t;
-                    float c=1.f/sqrt(1.f+t*t);
-                    c*=1.5f-0.5f*(1.f+t*t)*c*c;
-                    const float scale=c*t/rho;
-                    Rotate(b,first,second,p->hp,c,scale*gr,scale*gi);
-                    Rotate(v,first,second,p->kp,c,scale*gr,scale*gi);
+                    const float delta=(beta-alpha)*(0.5f*boost);
+                    const float factor=(delta<0?-1.f:1.f)/(abs(delta)+sqrt(delta*delta+mag2));
+                    const float tr=factor*re,ti=factor*im;
+                    const float length=1.f+tr*tr+ti*ti;
+                    float c=1.f/sqrt(length);
+                    c*=1.5f-0.5f*length*c*c;
+                    Rotate(b,first,second,p->hp,c,c*tr,c*ti);
+                    if(needV) Rotate(v,first,second,p->kp,c,c*tr,c*ti);
                 }
                 compute+=GetSystemCycle()-begin;
                 WaitRound();
@@ -285,7 +311,7 @@ public:
             }
             WaitRound();
             if(Read(status,Converged)) break;
-            if(sweep<limit) NormalizeColumns();
+            if(needV && sweep<limit) NormalizeColumns();
         }
         Write(trace,lane*8+ComputeTicks,compute);
         Write(trace,lane*8+WaitTicks,waiting);
@@ -314,9 +340,7 @@ public:
             uout=product[2*p->hp*p->kp];
         } else SetPhase(Output);
         for(int j=lane;j<p->k;j+=workers) {
-            float alpha,beta,gr,gi;
-            Gram(j,j,alpha,beta,gr,gi);
-            norms.SetValue(j*16,sqrt(max(0.f,alpha)));
+            norms.SetValue(j*16,ColumnNorm(j));
             Clean(norms,j*16);
         }
         WaitRound();
@@ -373,37 +397,52 @@ public:
         WaitRound();
     }
     __aicore__ inline float CandidateNorm() {
-        float s=0;
-        for(int off=0;off<p->hp;off+=C) {
-            const int n=min(C,p->hp-off);
-            Mul(z[4*C],cr[off],cr[off],n); Mul(z[5*C],ci[off],ci[off],n);
-            Add(z[4*C],z[4*C],z[5*C],n); s+=Sum(z[4*C],n);
+        const int h=p->hp;
+        Mul(z,cr,cr,h); MulAddDst(z,ci,ci,h);
+        ReduceSum(z[11*C],z,z[8*C],h);
+        PipeBarrier<PIPE_ALL>();
+        return sqrt(max(0.f,z.GetValue(11*C)));
+    }
+    // If the first coordinate belongs to the current span, a sequential
+    // search can require O(h) full projections, for example on a diagonal
+    // matrix with one interior zero. Minimize diag(U U^H) in a single
+    // streaming pass, then project that coordinate twice as usual.
+    __aicore__ inline int LeastCoveredRow(int col) {
+        const int h=p->hp,area=p->kp*h;
+        Duplicate(z,0.f,h);
+        PipeBarrier<PIPE_ALL>();
+        for(int prev=0;prev<col;++prev) {
+            DataCopy(vr,uout[prev*h],h);
+            DataCopy(vi,uout[area+prev*h],h);
+            PipeBarrier<PIPE_ALL>();
+            MulAddDst(z,vr,vr,h);
+            MulAddDst(z,vi,vi,h);
+            PipeBarrier<PIPE_ALL>();
         }
-        return sqrt(max(0.f,s));
+        int best=0;
+        float weight=z.GetValue(0);
+        for(int i=1;i<p->h && weight>0.f;++i) {
+            const float value=z.GetValue(i);
+            if(value<weight) { weight=value; best=i; }
+        }
+        return best;
     }
     __aicore__ inline void Orthogonalize(int col) {
+        const int h=p->hp,area=p->kp*h;
         for(int pass=0;pass<2;++pass) for(int prev=0;prev<col;++prev) {
-            float gr=0,gi=0;
-            for(int off=0;off<p->hp;off+=C) {
-                const int n=min(C,p->hp-off);
-                DataCopy(z,uout[prev*p->hp+off],n);
-                DataCopy(z[C],uout[p->hp*p->kp+prev*p->hp+off],n);
-                PipeBarrier<PIPE_ALL>();
-                Mul(z[4*C],z,cr[off],n); Mul(z[5*C],z[C],ci[off],n);
-                Add(z[4*C],z[4*C],z[5*C],n); gr+=Sum(z[4*C],n);
-                Mul(z[4*C],z,ci[off],n); Mul(z[5*C],z[C],cr[off],n);
-                Sub(z[4*C],z[4*C],z[5*C],n); gi+=Sum(z[4*C],n);
-            }
-            for(int off=0;off<p->hp;off+=C) {
-                const int n=min(C,p->hp-off);
-                DataCopy(z,uout[prev*p->hp+off],n);
-                DataCopy(z[C],uout[p->hp*p->kp+prev*p->hp+off],n);
-                PipeBarrier<PIPE_ALL>();
-                Muls(z[4*C],z,gr,n); Muls(z[5*C],z[C],gi,n);
-                Sub(z[4*C],z[4*C],z[5*C],n); Sub(cr[off],cr[off],z[4*C],n);
-                Muls(z[4*C],z,gi,n); Muls(z[5*C],z[C],gr,n);
-                Add(z[4*C],z[4*C],z[5*C],n); Sub(ci[off],ci[off],z[4*C],n);
-            }
+            DataCopy(vr,uout[prev*h],h);
+            DataCopy(vi,uout[area+prev*h],h);
+            PipeBarrier<PIPE_ALL>();
+            // g = v^H c. Reduce both components before scalar acquisition.
+            Mul(z,vr,cr,h); MulAddDst(z,vi,ci,h);
+            ReduceSum(z[11*C],z,z[8*C],h);
+            Mul(z,vi,cr,h); Muls(z,z,-1.f,h); MulAddDst(z,vr,ci,h);
+            ReduceSum(z[11*C+8],z,z[8*C],h);
+            PipeBarrier<PIPE_ALL>();
+            const float gr=z.GetValue(11*C),gi=z.GetValue(11*C+8);
+            Axpy(cr,vr,-gr,h); Axpy(ci,vi,-gr,h);
+            Axpy(cr,vi,gi,h); Axpy(ci,vr,-gi,h);
+            PipeBarrier<PIPE_ALL>(); // Finish using vr/vi before the next MTE2 load.
         }
     }
     __aicore__ inline void CompleteWeak() {
@@ -411,21 +450,32 @@ public:
         const int hp=p->hp;
         if(lane==0) {
             Clean(sigma); const float largest=sigma.GetValue(0);
-            int weak=0;
-            for(int j=0;j<p->k && !(p->reserved2&kNoLong);++j) {
-                Clean(sigma,j);
-                if(sigma.GetValue(j)>largest*p->weakRelative) continue;
-                ++weak;
+            // Sorted spectrum. Locate the weak suffix with logarithmic
+            // cache-line reads instead of invalidating each scalar entry.
+            int first=(p->reserved2&kNoLong)?p->k:0,last=p->k;
+            while(first<last) {
+                const int mid=(first+last)/2;
+                Clean(sigma,mid);
+                if(sigma.GetValue(mid)>largest*p->weakRelative) first=mid+1;
+                else last=mid;
+            }
+            const int weak=p->k-first;
+            const bool byQr=CanCompleteByQr(p) && QrCompletionCount(weak,p->k,p->hp);
+            for(int j=first;!byQr && j<p->k;++j) {
                 // Deterministic complement. Zero matrices use the direct
                 // identity shortcut and keep every singular value at zero.
                 float norm=0;
                 // For an orthonormal prefix of j<h columns, some coordinate
                 // has complement norm >=sqrt((h-j)/h)>=1/sqrt(h).
                 const float minimum=0.5f/sqrt(float(p->h));
-                for(int attempt=0;attempt<p->h;++attempt) {
+                for(int attempt=0;attempt<=p->h;++attempt) {
+                    // Keep the exhaustive fallback in case loss of
+                    // orthogonality makes the diagonal estimate unreliable.
+                    const int index=attempt==1?LeastCoveredRow(j):
+                        (j+(attempt>1?attempt-1:0))%p->h;
                     Duplicate(cr,0.f,hp); Duplicate(ci,0.f,hp);
-                    PipeBarrier<PIPE_V>();
-                    cr.SetValue((j+attempt)%p->h,1.f);
+                    PipeBarrier<PIPE_ALL>();
+                    cr.SetValue(index,1.f);
                     PipeBarrier<PIPE_ALL>();
                     if(largest>0) Orthogonalize(j);
                     norm=CandidateNorm();
@@ -439,7 +489,7 @@ public:
                 PipeBarrier<PIPE_ALL>();
             }
             Write(status,WeakColumns,weak);
-            SetPhase(Complete);
+            if(!byQr) SetPhase(Complete);
         }
         WaitRound();
         Write(trace,lane*8+FinalizeTicks,GetSystemCycle()-start);
@@ -473,7 +523,7 @@ __aicore__ inline void SolveOriginal(cgesvdj::Plan p) {
 #ifdef __DAV_C220_VEC__
     VectorSolver solver(p);
     solver.InitializeMatrix();
-    solver.Diagonalize(p->refresh?min(2,int(p->maxSweeps)):int(p->maxSweeps));
+    solver.Diagonalize(p->refresh?min(2,int(p->maxSweeps)):int(p->maxSweeps),0,!p->refresh);
 #endif
     MixedBarrier(); // JACOBI_DONE publishes B and V to all engines.
     if(p->refresh) {
@@ -485,7 +535,7 @@ __aicore__ inline void SolveOriginal(cgesvdj::Plan p) {
 #ifdef __DAV_C220_VEC__
         solver.MergeRefresh();
         const int prior=Read(Global<int64_t>(p->status),Sweeps);
-        solver.Diagonalize(p->maxSweeps-prior,prior);
+        solver.Diagonalize(p->maxSweeps-prior,prior,true);
 #endif
     }
 #ifdef __DAV_C220_VEC__
@@ -496,6 +546,7 @@ __aicore__ inline void SolveOriginal(cgesvdj::Plan p) {
 }
 
 #include "adaptive_plan.hpp"
+#include "rank_one.hpp"
 #include "blocked_cube.hpp"
 #include "blocked_vector.hpp"
 #include "qr_basis.hpp"
@@ -511,7 +562,25 @@ __aicore__ inline void FinalizeBlocked(Plan p) {
 #ifdef __DAV_C220_VEC__
     VectorSolver solver(p); solver.NormsAndSort(); solver.CompleteWeak();
 #endif
-    MixedBarrier(); // OUTPUT_DONE releases both singular-vector matrices.
+    MixedBarrier(); // OUTPUT_SORTED publishes both factors and WeakColumns.
+    if(CanCompleteByQr(p)) {
+        const int weak=Read(Global<int64_t>(p->status),WeakColumns);
+        // All 60 endpoints read the same immutable count after the MIX
+        // barrier. No lane may leave an augmented QR panel early.
+        if(QrCompletionCount(weak,p->k,p->hp)) {
+#ifdef __DAV_C220_VEC__
+            const int64_t start=GetSystemCycle();
+#endif
+            CompleteByQr(p,p->k-weak);
+#ifdef __DAV_C220_VEC__
+            auto trace=Global<int64_t>(p->trace);
+            const int pos=GetBlockIdx()*8+FinalizeTicks;
+            Write(trace,pos,Read(trace,pos)+GetSystemCycle()-start);
+            if(!GetBlockIdx()) Write(Global<int64_t>(p->status),PhaseId,Complete);
+#endif
+            MixedBarrier(); // OUTPUT_DONE releases the completed weak suffix.
+        }
+    }
 }
 template<class T=float>
 __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=false,bool exact=false) {
@@ -525,7 +594,10 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
 #ifdef __DAV_C220_VEC__
         const int nb=p->kp/32;
         auto versions=Global<int64_t>(p->rowVersions), cache=Global<int64_t>(p->pairCache);
-        for(int row=GetBlockIdx();row<nb;row+=2*p->cores) Write(versions,row*8,1);
+        for(int row=GetBlockIdx();row<nb;row+=2*p->cores) {
+            versions.SetValue(row*8+2,0);
+            Write(versions,row*8,1);
+        }
         for(int pair=GetBlockIdx();pair<nb*nb;pair+=2*p->cores) {
             Write(cache,pair*8,0); Write(cache,pair*8+1,0);
         }
@@ -555,6 +627,7 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
     const int stop=seed?limit:limit+(refinement || !p->refresh?1:0);
     bool fineOnly=exact;
     const bool large=p->reserved2&kLargePipeline;
+    const bool compact=p->reserved2&kCompactBand;
     const int64_t phaseStart=GetSystemCycle();
     unsigned prefetched=0;
     for(int sweep=0;sweep<stop;++sweep) {
@@ -563,10 +636,12 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
         const int coarseSweeps=int((p->reserved2>>16)&15u);
         const bool coarse=!fineOnly && refinement && coarseSweeps && sweep<limit && sweep<p->bandPasses+coarseSweeps;
         solver.SetCoarse(coarse);
-        const bool band=!fineOnly && refinement && sweep<p->bandPasses && sweep<limit && (nb&(nb-1))==0;
-        const int rounds=band?max(1,nb/16):nb-1;
+        const bool band=!fineOnly && refinement && sweep<p->bandPasses && sweep<limit &&
+                        (compact || (nb&(nb-1))==0);
+        const int rounds=band?(compact?2*max(1,nb/16):max(1,nb/16)):nb-1;
         for(int round=0;round<rounds;++round) {
-            const int matching=band && (p->reserved2&2u)?(sweep*rounds+round)%(nb-1):round;
+            const int matching=band && compact?nb+round:
+                               band && (p->reserved2&2u)?(sweep*rounds+round)%(nb-1):round;
             if(p->pipeline) {
                 const int count=nb/2,base=2*p->cores+count;
                 const int64_t epoch=sequence+round+1;
@@ -584,7 +659,7 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                         // same AIC. Both slots stay private through epoch+1.
                         int job=pair,match=matching;
                         bool future=false;
-                        if(large && pair>=count && round+1<rounds) {
+                        if(large && count>=64 && pair>=count && round+1<rounds) {
                             job=pair-span;
                             match=matching+1;
                             // For consecutive XOR masks within a group of 8,
@@ -593,7 +668,10 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                             // Both sets precede the respective drain frontier
                             // (24 and 44, or 88 and 108). At the boundary,
                             // never block on a row potentially still in flight.
-                            future=((match+1)&7)!=0 || solver.RowsReady(job,match,epoch);
+                            // For compact and anti-diagonal matchings there
+                            // is no XOR locality assumption. Issue a future
+                            // request only if both versions are already live.
+                            future=(!compact && ((match+1)&7)!=0) || solver.RowsReady(job,match,epoch);
                         }
                         const unsigned bit=job==first?1u:job==first+stride?2u:0u;
                         if(pair<count && (prefetched&bit)) prefetched^=bit;
@@ -613,8 +691,8 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                             const int off=(base+count+previous)*8;
                             const int state=large?WaitEpoch<2>(lanes,off,epoch):WaitEpoch(lanes,off,epoch);
                             waiting+=GetSystemCycle()-start; start=GetSystemCycle();
-                            if(sweep<limit && state!=kPairSkipped) solver.ApplyJob(previous,matching,state);
-                            solver.PublishRows(previous,matching,epoch);
+                            if(sweep<limit && state!=kPairSkipped) solver.ApplyJob(previous,matching,state==kCached?0:state);
+                            solver.PublishRows(previous,matching,epoch,state);
                             applyTicks+=GetSystemCycle()-start;
                         }
                     }
@@ -642,8 +720,8 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                     int state=large?WaitEpoch<2>(lanes,off,epoch):WaitEpoch(lanes,off,epoch);
                     waiting+=GetSystemCycle()-start; start=GetSystemCycle();
                     if(state!=kPairSkipped) {
-                        state=solver.Rotations(prior+sweep,round,sweep==limit,pair);
-                        active+=state;
+                        state=solver.Rotations(prior+sweep,round,sweep==limit,pair,state,matching);
+                        active+=state==1;
                     }
                     compute+=GetSystemCycle()-start;
                     // Rotations drains MTE3 before releasing this private slot.
@@ -731,14 +809,14 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
 #ifdef __DAV_C220_VEC__
 // uout aliases the consumed input. The FP32 B and V remain unchanged
 // throughout the seed. Each lane owns disjoint chunks in both planes.
-template<bool pack> __aicore__ inline void ConvertSeed(Plan p) {
+template<bool pack> __aicore__ inline void ConvertSeed(Plan p,bool original=false) {
     constexpr int chunk=8192;
     TPipe pipe;
     TBuf<TPosition::VECCALC> work;
     pipe.InitBuffer(work,chunk*(sizeof(float)+sizeof(half)));
     auto x=work.Get<float>();
     auto y=x[chunk].ReinterpretCast<half>();
-    auto fp=Global<float>(pack?p->b:p->product);
+    auto fp=Global<float>(pack?(original?p->acube:p->b):p->product);
     auto low=Global<half>(p->uout);
     const int size=2*p->hp*p->kp;
     for(int off=GetBlockIdx()*chunk;off<size;off+=2*p->cores*chunk) {
@@ -756,10 +834,10 @@ template<bool pack> __aicore__ inline void ConvertSeed(Plan p) {
     }
 }
 #endif
-__aicore__ inline void SeedBasis(Plan p,int limit) {
+__aicore__ inline void SeedBasis(Plan p,int limit,bool original) {
 #ifdef __DAV_C220_VEC__
     const int64_t start=GetSystemCycle();
-    ConvertSeed<true>(p);
+    ConvertSeed<true>(p,original);
 #endif
     MixedBarrier(); // SEED_READY: all AIV stores to uout precede half Gram loads.
     BlockedSweeps<half>(p,limit,0);
@@ -789,9 +867,31 @@ __aicore__ inline void SolveBlocked(Plan p) {
         if(seedCap<0) seedCap=report.GetValue(adaptive::Cap);
         if(steps<0) steps=report.GetValue(adaptive::Steps);
         structured=report.GetValue(adaptive::Product)!=0;
+        if(!steps && !seedCap && report.GetValue(adaptive::ReasonId)==adaptive::Graded &&
+           Global<float>(p->plan).GetValue(adaptive::Score)>=0.9999f*p->k) {
+#ifdef __DAV_C220_VEC__
+            const bool solved=ProportionalColumns().Run(p);
+            if(!GetBlockIdx() && solved) {
+                auto status=Global<int64_t>(p->status);
+                status.SetValue(WeakColumns,(p->reserved2&kNoLong)?0:p->k-1);
+                status.SetValue(Converged,1);
+                Write(status,PhaseId,Complete);
+                report.SetValue(adaptive::OuterProduct,1);
+                Clean(report);
+            }
+#endif
+            MixedBarrier(); // Acquire the full-column decision and both output factors.
+            Clean(report);
+            if(*reinterpret_cast<volatile __gm__ int32_t*>(report.GetPhyAddr(adaptive::OuterProduct))) return;
+        }
     }
     const bool compact=p->reserved2&kRectQr;
-    const bool direct=p->plan && steps==0 && seedCap==0;
+    const bool direct=(p->reserved2&kDirectBlock) || (p->plan && steps==0 && seedCap==0);
+    // With no preliminary FP32 sweeps we can use the immutable input
+    // directly. The first basis extraction will materialize V, including
+    // the zero columns of its rectangular identity. Refresh replaces B.
+    const int initial=p->refresh?min(int(p->initialSweeps),int(p->maxSweeps)):int(p->maxSweeps);
+    const bool original=!compact && steps>0 && !initial && p->refresh;
     if(compact) {
         // Host provides a second immutable descriptor with hp=kp. QR may
         // overwrite a, while acube retains the original A for the final AV.
@@ -803,21 +903,20 @@ __aicore__ inline void SolveBlocked(Plan p) {
 #endif
         MixedBarrier(); // RECT_R_READY publishes compact R and identity V.
         BlockedSweeps(small,p->maxSweeps,0,true);
-        if(p->reserved2&kNoLong) {
+        if((p->reserved2&kNoLong) && !(p->reserved2&kRefineShort)) {
             FinalizeBlocked(small);
             return;
         }
-    } else {
+    } else if(!original) {
         InitializeBlocked(p);
-        const int initial=p->refresh?min(int(p->initialSweeps),int(p->maxSweeps)):int(p->maxSweeps);
         if(initial || !p->refresh) BlockedSweeps(p,initial,0);
     }
-    if(seedCap) SeedBasis(p,seedCap);
+    if(seedCap) SeedBasis(p,seedCap,original);
 #ifdef __DAV_C220_CUBE__
     const int64_t basisStart=GetSystemCycle();
 #endif
     for(int step=0;step<steps;++step)
-        QrBasis(p,step==0 && p->k==p->kp && min(int(p->initialSweeps),int(p->maxSweeps))==0,
+        QrBasis(p,step==0 && original,
                 step+1==steps && p->refresh,step==0 && seedCap>0,structured);
 #ifdef __DAV_C220_CUBE__
     if(steps) Write(Global<int64_t>(p->trace),
@@ -839,10 +938,58 @@ __aicore__ inline void SolveBlocked(Plan p) {
     }
     FinalizeBlocked(p);
 }
+
+// Tall QR is destructive. Replay it from the same immutable FP32 planes
+// without another host submission or an intervening device-to-host copy.
+__aicore__ inline void RestoreRectangle(Plan p) {
+#ifdef __DAV_C220_VEC__
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> buf;
+    constexpr int tile=16384;
+    pipe.InitBuffer(buf,tile*sizeof(float));
+    auto x=buf.Get<float>();
+    auto dst=Global<float>(p->a),src=Global<float>(p->acube);
+    const int first=GetBlockIdx()*tile,stride=2*p->cores*tile;
+    const int size=2*p->kp*p->hp;
+    for(int off=first;off<size;off+=stride) {
+        const int count=min(tile,size-off);
+        DataCopy(x,src[off],count);
+        PipeBarrier<PIPE_ALL>();
+        DataCopy(dst[off],x,count);
+        PipeBarrier<PIPE_ALL>();
+    }
+    // A square null-space QR may have used a different workspace layout.
+    if(CanCompleteByQr(p) && p->hp!=p->kp) {
+        auto work=Global<float>(p->qrWork);
+        const int words=QrWords(p->hp);
+        Duplicate(x,0.f,tile);
+        PipeBarrier<PIPE_ALL>();
+        for(int off=first;off<words;off+=stride) DataCopy(work[off],x,min(tile,words-off));
+        PipeBarrier<PIPE_ALL>();
+    }
+#endif
+    MixedBarrier();
 }
-extern "C" __global__ __aicore__ void cgesvdj_kernel(GM_ADDR descriptor) {
+} // namespace cgesvdj
+
+extern "C" __global__ __aicore__ void cgesvdj_kernel(GM_ADDR descriptor,int32_t repeat) {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    auto p=reinterpret_cast<cgesvdj::Plan>(descriptor);
-    if(p->abi!=cgesvdj::kAbi) return;
-    if(p->block==32) cgesvdj::SolveBlocked(p); else SolveOriginal(p);
+    using namespace cgesvdj;
+    auto p=reinterpret_cast<Plan>(descriptor);
+    if(p->abi!=kAbi) return;
+    const bool rectangle=p->reserved2 & kRectQr;
+    for(int rep=0;rep<repeat;++rep) {
+        const int64_t start=GetSystemCycle();
+        if(rep && rectangle) RestoreRectangle(p);
+        if(p->block==32) SolveBlocked(p); else SolveOriginal(p);
+        if(repeat>1) {
+            // All endpoints have released the shared matrices. Reports,
+            // trace and status lines are private to each repetition.
+            MixedBarrier();
+#ifdef __DAV_C220_VEC__
+            if(!GetBlockIdx()) Write(Global<int64_t>(p->elapsed),0,GetSystemCycle()-start);
+#endif
+            p+=rectangle?2:1;
+        }
+    }
 }

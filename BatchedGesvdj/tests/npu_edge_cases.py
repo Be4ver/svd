@@ -35,7 +35,7 @@ def run(exe, root, name, data, compute_q, no_sort, device):
         raise RuntimeError(f"invalid AIV worker completion counts: {worker_counts}")
     if completed_matrices != batch or sum(worker_counts) != batch:
         raise RuntimeError(
-            f"queue completion count mismatch: completed={completed_matrices}, "
+            f"AIV completion count mismatch: completed={completed_matrices}, "
             f"workers={sum(worker_counts)}, batch={batch}")
     errors = validate(data, output, compute_q, sorted_output=not no_sort)
     must_converge = {
@@ -100,7 +100,7 @@ def main():
         return
 
     # Half the matrices are diagonal and converge immediately; the other half
-    # are dense random matrices, sharing queue lanes and resident-tail batches.
+    # are dense random matrices, sharing AIV lanes and partial panels.
     rng = np.random.default_rng(202612021)
     mixed = rng.standard_normal((321, 32, 32), dtype=np.float32)
     for k in range(160):
@@ -113,6 +113,15 @@ def main():
         dtype=np.float32)
     results = [run(args.candidate.resolve(), args.artifacts, "square_8x8_q",
         small_square, True, False, args.device)]
+    for height, width in ((3, 1), (32, 1), (32, 8), (17, 9), (31, 16), (32, 24)):
+        tall = rng.standard_normal((41, height, width), dtype=np.float32)
+        tall[0] = 0
+        tall[1, 1:] = 0
+        if width > 1:
+            tall[2, :, -1] = tall[2, :, 0]
+        for compute_q in ([False, True] if width == 1 else [False]):
+            results.append(run(args.candidate.resolve(), args.artifacts,
+                f"tall_{height}x{width}_q{int(compute_q)}", tall, compute_q, False, args.device))
     small_rect = np.random.default_rng(202612025).standard_normal((1281, 5, 7),
         dtype=np.float32)
     results.append(run(args.candidate.resolve(), args.artifacts, "rect_5x7_q",
@@ -124,7 +133,7 @@ def main():
         medium_rect, True, False, args.device))
 
     # Batch=81 gives one AIV three simultaneous 16x16 Grams and leaves a
-    # partial tail on other lanes, covering batched UB rotations and queues.
+    # partial tail on other lanes, covering batched UB rotations and stores.
     medium = np.random.default_rng(202612023).standard_normal((81, 16, 16),
         dtype=np.float32)
     results.append(run(args.candidate.resolve(), args.artifacts, "medium_16x16_q",
@@ -202,7 +211,7 @@ def main():
     results.append(run(args.candidate.resolve(), args.artifacts,
         "order32_batch320_full_no_q", full_order32, False, False, args.device))
 
-    # Exercise resident Gather-map tail widths 1 (small queue tail) and 7
+    # Exercise resident Gather-map tail widths 1 (one active matrix) and 7
     # (partial K chunk) in addition to the width-8/full batch in mixed above.
     short_batch = np.random.default_rng(202612027).standard_normal((17, 32, 32),
         dtype=np.float32)
@@ -218,6 +227,20 @@ def main():
         rect, True, True, args.device))
     results.append(run(args.candidate.resolve(), args.artifacts,
         "rect_5x7_extreme_scale_q", scale_data, True, False, args.device))
+    # Exercise output elision on A^T and the full orthogonal extension.
+    for m, n in [(32, 1), (32, 2), (32, 8), (17, 12), (32, 24), (25, 24)]:
+        data = np.random.default_rng(4242 + n).standard_normal((41, m, n), dtype=np.float32)
+        data[0] = 0
+        if n > 1:
+            data[1, :, -1] = data[1, :, 0]
+            data[2] *= np.geomspace(1., 1e-15, n)
+            data[3] = data[3, :, :1]
+        for q in (True, False):
+            name = f"tall_{m}x{n}_q{int(q)}"
+            result = run(args.candidate.resolve(), args.artifacts, name, data, q, False, args.device)
+            if not result["converged"]:
+                raise RuntimeError(f"tall solve did not converge for {name}")
+            results.append(result)
     (args.artifacts / "results.json").write_text(json.dumps(results, indent=2))
 
 

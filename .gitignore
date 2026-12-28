@@ -21,3 +21,7 @@
 # Local profiling/build logs that are not source or benchmark evidence
 **/*.prof
 **/*.dump
+**/artifacts/
+**/evidence/
+**/*.log
+**/*.pyc

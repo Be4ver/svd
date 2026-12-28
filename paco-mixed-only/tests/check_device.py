@@ -37,9 +37,14 @@ def main():
         if d['algorithm'] != 'zero':
             assert d['launch_ms'] > 0 and len(d['runs']) == 2
             assert all(t > 0 for t in d['stream_ms'])
-        if h <= 32:
-            assert d['algorithm'] == 'aiv_givens_compensated' and 'prepare_ms' not in d
-            assert d['working_k'] == (h+7)//8*8 and d['logical_k'] == k
+        if h <= 32 or k == 1 or d['algorithm'].startswith('aiv_'):
+            assert 'prepare_ms' not in d and d['logical_k'] == k
+            if k == 1:
+                assert d['algorithm'] == 'aiv_vector_norm' and d['working_k'] == 1
+            elif d['algorithm'] == 'aiv_givens_compensated':
+                assert h <= 32 and d['working_k'] == (h+7)//8*8
+            else:
+                assert d['algorithm'] in ('aiv_ring', 'aiv_narrow') and d['working_k'] == k <= 32
             assert len(d['stream_ms']) == 2
         else:
             assert d['stream_includes_prepare']

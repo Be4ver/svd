@@ -1,13 +1,10 @@
 """Compile and execute the Order8 UB and width contracts on the host."""
 from pathlib import Path
-import shutil
-import subprocess
-import sys
 import tempfile
+import unittest
 
-root = Path(__file__).resolve().parents[1]
-compiler = shutil.which('g++') or shutil.which('clang++') or shutil.which('c++')
-assert compiler, 'a host C++ compiler is required'
+from host_compile import compile_and_run
+
 source = r'''
 #include "small_path_contract.hpp"
 #include <cassert>
@@ -45,15 +42,10 @@ int main() {
 }
 '''
 
-import unittest
-
 class Order8LayoutTest(unittest.TestCase):
     def test_live_ranges_widths_and_norm_permutation(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'contract.cpp'
             src.write_text('#include <initializer_list>\n' + source)
-            exe = Path(tmp) / 'contract.exe'
-            subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
-                            '-I', str(root), str(src), '-o', str(exe)], check=True)
-            subprocess.run([str(exe)], check=True)
+            compile_and_run(src, tmp)
         print('ORDER8_LAYOUT_PASS')

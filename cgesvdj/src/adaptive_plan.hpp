@@ -6,9 +6,9 @@ namespace adaptive {
 // PACO's input_contract.hpp field numbers and policy, kept local so this
 // operator builds on its own. Score and MaxCos are float, other words int32.
 constexpr int lanes=40, line=16, samples=16, gram=samples*samples;
-constexpr int version=0x53564401;
+constexpr int version=0x53564402;
 enum Reason { Standard, Graded, Orthogonal, Concentrated, General };
-enum Field { Version=0, Score=3, MaxCos, Small, Cap, Steps, ReasonId,
+enum Field { Version=0, Pairs, OuterProduct, Score=3, MaxCos, Small, Cap, Steps, ReasonId,
              SampleTicks=12, GramWaitTicks, DecisionTicks, Product };
 static_assert(Product+1==line, "one plan cache line");
 #if !defined(__DAV_C220_VEC__) && !defined(__DAV_C220_CUBE__)
@@ -31,6 +31,16 @@ constexpr Choice Choose(int k,int small,float cosine,float score) {
     if(cosine<=1e-5f) return {0,1,Orthogonal};
     if(score>1.8f) return {0,extra,Concentrated};
     return {k==8192?4:(k<1024?1:2),k<=3072?1:extra,General};
+}
+
+// A near rank-one panel loses accuracy in repeated Gram/QR projections.
+// A direct FP32 solve still checks every column pair. Require at least
+// four nonzero sampled columns before making a collinearity decision.
+#if defined(__CCE_AICORE__)
+__aicore__
+#endif
+constexpr bool Direct(int reason,int k,int pairs,float score) {
+    return reason==Orthogonal || (reason==Graded && pairs>=6 && score>0.975f*k);
 }
 } // namespace adaptive
 
@@ -128,11 +138,21 @@ __aicore__ inline void ProbePlan(Plan p) {
     auto choice=Choose(k,small,cosine,score);
     // Moderately concentrated spectra benefit from another basis step
     // before the 4096-square finish. Preserve the original seed policy.
-    if((p->reserved2&kLargePipeline) && k==4096 && choice.reason==Concentrated && score<6.f)
-        choice.steps=3;
+    if(p->reserved2&kLargePipeline) {
+        if(p->kp==4096 && choice.reason==Concentrated && score<6.f) choice.steps=3;
+        // For well-spread panels one basis step is both faster and less
+        // susceptible to loss of orthogonality in repeated QR products.
+        // Always refresh against the original matrix and verify in FP32.
+        if(choice.reason==General && !small && score<=1.45f && cosine<0.075f) {
+            choice.steps=1;
+            choice.cap=p->kp>5120?3:2;
+        }
+    }
     // The sample can bypass preconditioning, never the full FP32 sweep.
-    if((p->reserved2&kAutoV2) && choice.reason==Orthogonal) choice.steps=0;
+    if((p->reserved2&kAutoV2) && p->seedCap<=0 && Direct(choice.reason,k,pairs,score))
+        choice.steps=0;
     fields.SetValue(Version,version);
+    fields.SetValue(Pairs,pairs);
     meta.SetValue(Score,score);
     meta.SetValue(MaxCos,cosine);
     fields.SetValue(Small,small);

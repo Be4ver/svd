@@ -10,12 +10,6 @@ namespace batched_gesvdj {
 #define BATCHED_GESVDJ_INLINE inline
 #endif
 
-enum class SmallQueueAction : int32_t {
-    ApplyAndRequeue,
-    ApplyAndResidentTail,
-    ApplyAndFinalize,
-};
-
 constexpr int32_t kMaxSmallGramOrder = 32;
 constexpr int32_t kMaxSmallUbBatchWidth = 32;
 constexpr int32_t kSmallVectorRepeatChunkElements = 64;
@@ -267,6 +261,15 @@ BATCHED_GESVDJ_INLINE constexpr int32_t SmallUbBatchWidth(int32_t gramOrder)
 {
     return gramOrder == 8 ? 32 : gramOrder == 16 ? 16 :
         gramOrder == 24 ? 8 : gramOrder == 32 ? 8 : 0;
+}
+
+// Shape decision after an optional tall-to-wide transpose. A 32-row
+// wavefront repays the extra zero rows for 17..24 rows only when the
+// worker has more than one matrix to process.
+BATCHED_GESVDJ_INLINE constexpr bool SmallUsePaddedQr(int32_t rows,int32_t cols,int32_t batch)
+{
+    const auto d=SmallGramOrderForRows(rows), width=SmallPaddedCols(cols);
+    return (rows>=13 && d==width) || (d==24 && width==32 && batch>40);
 }
 
 BATCHED_GESVDJ_INLINE constexpr int32_t SmallGramBatchElements(int32_t gramOrder,
@@ -534,50 +537,6 @@ BATCHED_GESVDJ_INLINE constexpr int32_t ResidentTailChunkSize(int32_t items, int
     return remaining < chunkWidth ? remaining : chunkWidth;
 }
 
-BATCHED_GESVDJ_INLINE constexpr int32_t SmallGramPreludeSweepTarget(int32_t gramOrder)
-{
-    return gramOrder == 32 ? 4 : 0;
-}
-
-// Diagnostic overrides: route 1=direct, 2=queue; zero selects the measured
-// default. Both engines must evaluate this exact predicate before any work.
-BATCHED_GESVDJ_INLINE constexpr bool SmallUseResidentDirect(int32_t order,
-    int32_t batch, int32_t order32Route = 0)
-{
-    if (order == 32) return order32Route == 1 ||
-        (order32Route == 0 && batch <= 128);
-    return SmallGramPreludeSweepTarget(order) == 0;
-}
-
-// The order-8 path retains its three-sweep minimum. Order32 uses a short
-// queue-driven AIV Gram / AIC apply prelude before switching to Resident Tail;
-// orders 16/24 still start directly in the resident path.
-BATCHED_GESVDJ_INLINE constexpr int32_t SmallQueueGramSweepCount(int32_t,
-    int32_t gramOrder, int32_t completedSweeps, int32_t maxSweeps, bool)
-{
-    const int32_t remaining = SmallGramPreludeSweepTarget(gramOrder) - completedSweeps;
-    const int32_t sweepBudget = maxSweeps - completedSweeps;
-    if (remaining <= 0 || sweepBudget <= 0 || SmallUbBatchWidth(gramOrder) == 0) return 0;
-    return remaining < sweepBudget ? remaining : sweepBudget;
-}
-
-BATCHED_GESVDJ_INLINE constexpr bool ShouldEnterResidentTail(int32_t,
-    int32_t gramOrder, int32_t sweep, int32_t maxSweeps)
-{
-    const int32_t completed = sweep + 1;
-    return SmallGramPreludeSweepTarget(gramOrder) > 0 && sweep >= 0 &&
-        maxSweeps > completed && completed >= SmallGramPreludeSweepTarget(gramOrder);
-}
-
-BATCHED_GESVDJ_INLINE constexpr SmallQueueAction SmallQueueActionForResult(int32_t,
-    int32_t gramOrder, bool, int32_t completedSweeps, int32_t maxSweeps)
-{
-    const int32_t completed = completedSweeps + 1;
-    if (completed >= maxSweeps) return SmallQueueAction::ApplyAndFinalize;
-    if (ShouldEnterResidentTail(0, gramOrder, completedSweeps, maxSweeps))
-        return SmallQueueAction::ApplyAndResidentTail;
-    return SmallQueueAction::ApplyAndRequeue;
-}
 
 }  // namespace batched_gesvdj
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "rotation_copy.hpp"
+#include "rotation_angles.hpp"
 
 namespace batched_gesvdj
 {
@@ -66,14 +67,16 @@ __aicore__ inline void CheckPanel(LocalTensor<float> src, LocalTensor<float> alt
         Mul(scratch, alt[first * N], alt[second * N], elems);
         ReduceSparseRows<N>(dots[i * rows], scratch, tmp, stage, map, rows);
     }
+    // Preserve the actual norms for the scalar Jacobi angles.
+    Maxs(tmp, norms, kMinGramDiagonal, 3 * rows);
     auto index = alt[SparseLayout<N>::index].template ReinterpretCast<uint32_t>();
     for (int delta = 1; delta <= N / 2; ++delta) {
         auto bound = scratch[(delta - 1) * 2 * rows];
         if (width % 8 == 0) {
-            Mul(bound, norms, norms[delta * width], 2 * rows);
+            Mul(bound, tmp, tmp[delta * width], 2 * rows);
         } else {
-            Gather(bound, norms, index, delta * width * 4, 2 * rows);
-            Mul(bound, bound, norms, 2 * rows);
+            Gather(bound, tmp, index, delta * width * 4, 2 * rows);
+            Mul(bound, bound, tmp, 2 * rows);
         }
     }
     Sqrt(scratch, scratch, len);

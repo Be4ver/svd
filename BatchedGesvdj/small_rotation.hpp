@@ -3,7 +3,6 @@
 #include "kernel_operator.h"
 #include "rotation_angles.hpp"
 #include "rotation_copy.hpp"
-#include "rotation_prepare.hpp"
 #include "small_path_contract.hpp"
 #include "order32_transpose.hpp"
 
@@ -31,7 +30,6 @@ public:
         order24ReduceMode_ = order24ReduceMode;
         capacity_ = SmallUbBatchWidth(d);
         pairs_ = d / 2;
-        matrixFloats_ = d * d;
         const int32_t worksetColumns = d_ == 24 ? 32 : d_;
         worksetFloats_ = capacity_ * d_ * worksetColumns;
         pivotStride_ = ((pairs_ + 7) / 8) * 8;
@@ -86,18 +84,11 @@ public:
         const int32_t mapStart = angleStart + 16 * angleStride_ + maskFloats;
         transposeIdx_ = indices[mapStart];
         nextTransposeIdx_ = indices[mapStart + 1024];
-        nextRowIdx_ = indices[mapStart + 2048];
         aIdx_ = indices[mapStart + 3072];
-        bIdx_ = indices[mapStart + 3088];
-        cIdx_ = indices[mapStart + 3104];
-        identityMask_ = memory[mapStart + 3120].ReinterpretCast<uint8_t>();
         sortScratch_ = memory[mapStart + 3152];
         if (d_ == 32) {
             const int32_t panelMapStart = SmallResidentOrder32LiveEndFloats();
             aIdx_ = indices[panelMapStart];
-            bIdx_ = indices[panelMapStart + 128];
-            cIdx_ = indices[panelMapStart + 256];
-            identityMask_ = memory[panelMapStart + 384].ReinterpretCast<uint8_t>();
             sortScratch_ = memory[SmallSort32ScratchStartFloats(32)];
         }
 
@@ -136,150 +127,20 @@ public:
             SmallGramRotateChunkElements(32, 7) % 8 == 0 &&
             (4 * 8 * 32 * 32) % 8 == 0,
             "order-32 coefficient and scratch ranges must be vector aligned");
-        prepared_ = false;
-        gramMapsValid_ = false;
-        m2v_ = pipe->FetchEventID(HardEvent::MTE2_V);
         v2m2_ = pipe->FetchEventID(HardEvent::V_MTE2);
         v2s_ = pipe->FetchEventID(HardEvent::V_S);
         s2v_ = pipe->FetchEventID(HardEvent::S_V);
-        v2m3_ = pipe->FetchEventID(HardEvent::V_MTE3);
-        m3v_ = pipe->FetchEventID(HardEvent::MTE3_V);
-        m2s_ = pipe->FetchEventID(HardEvent::MTE2_S);
-        m3m2_ = pipe->FetchEventID(HardEvent::MTE3_MTE2);
-        m3s_ = pipe->FetchEventID(HardEvent::MTE3_S);
     }
 
-    __aicore__ inline void LoadGramBatch(GlobalTensor<float> gram,
-        const int32_t* slots, int32_t count)
-    {
-        if (!prepared_ && d_ != 24) Prepare();
-        M3M2();
-        SetFlag<HardEvent::V_MTE2>(v2m2_);
-        WaitFlag<HardEvent::V_MTE2>(v2m2_);
-        for (int32_t i = 0; i < count; ++i)
-            DataCopy(g_[i * matrixFloats_],
-                gram[static_cast<int64_t>(slots[i]) * matrixFloats_], matrixFloats_);
-        SetFlag<HardEvent::MTE2_V>(m2v_);
-        WaitFlag<HardEvent::MTE2_V>(m2v_);
-    }
-
-    // Solves one complete cyclic Gram sweep for up to the resident width.
-    // activeCounts[i] is the number of distinct pivot directions active at
-    // least once in that sweep, not merely an any-active bit.
-    __aicore__ inline void RunQueueGramBatch(GlobalTensor<float> rotations,
-        const int32_t* slots, int32_t count, int32_t sweeps, float tol,
-        int32_t* activeCounts)
-    {
-        if (d_ == 32) {
-            RunQueueGramOrder32(rotations, slots, count, sweeps, tol, activeCounts);
-            return;
-        }
-        const int32_t repeat = count;
-        const int32_t matrixSize = matrixFloats_;
-        if (!prepared_) Prepare();
-        for (int32_t i = 0; i < repeat; ++i) {
-            Duplicate(r_[i * matrixSize], 1.0f, matrixSize);
-            Select(r_[i * matrixSize], identityMask_, r_[i * matrixSize], 0.0f,
-                SELMODE::VSEL_TENSOR_SCALAR_MODE, matrixSize);
-        }
-        Duplicate(params_[14 * angleStride_], 0.0f, pivotStride_, repeat, 1,
-            pivotStride_ / 8);
-        for (int32_t sweep = 0; sweep < sweeps; ++sweep) {
-          for (int32_t round = 0; round < d_ - 1; ++round) {
-            BatchAngles(tol, repeat);
-            if (repeat == 1) {
-                BroadcastRows(cos_, params_[11 * angleStride_], pairs_, d_);
-                BroadcastRows(sin_, params_[12 * angleStride_], pairs_, d_);
-                RotateRowsBatchSingle(trans_, g_);
-                Gather(g_, trans_, transposeIdx_, 0, matrixSize);
-                RotateRowsBatchSingle(trans_, g_);
-                Gather(g_, trans_, nextTransposeIdx_, 0, matrixSize);
-                if (d_ == 32) {
-                    RotateRowsBatchSingle(trans_, r_);
-                    Gather(r_, trans_, nextRowIdx_, 0, matrixSize);
-                } else {
-                    RotateRowsBatchSingle(rNext_, r_);
-                    Gather(r_, rNext_, nextRowIdx_, 0, matrixSize);
-                }
-            } else {
-                const int32_t groupWidth = SmallGramRotateRepeatGroupWidth(d_);
-                const int32_t groups = SmallGramRepeatGroupCount(repeat, d_);
-                // Coefficients stay live for all three updates in this round.
-                // Order 32 uses per-matrix gathers below because its expanded
-                // coefficient planes occupy the usual gather-index workset.
-                for (int32_t group = 0; group < groups; ++group) {
-                    const int32_t matrix = group * groupWidth;
-                    const int32_t groupSize = SmallGramRepeatGroupSize(repeat, group, d_);
-                    BroadcastRotationGroup(matrix, groupSize);
-                }
-                for (int32_t group = 0; group < groups; ++group) {
-                    const int32_t matrix = group * groupWidth;
-                    const int32_t groupSize = SmallGramRepeatGroupSize(repeat, group, d_);
-                    const int32_t matrixOffset = matrix * matrixSize;
-                    RotateRowsBatch(trans_[matrixOffset], g_[matrixOffset],
-                        cos_, sin_, groupSize);
-                }
-                GatherGramBatch(g_, trans_, transposeIdx_, repeat, matrixSize);
-                for (int32_t group = 0; group < groups; ++group) {
-                    const int32_t matrix = group * groupWidth;
-                    const int32_t groupSize = SmallGramRepeatGroupSize(repeat, group, d_);
-                    const int32_t matrixOffset = matrix * matrixSize;
-                    RotateRowsBatch(trans_[matrixOffset], g_[matrixOffset],
-                        cos_, sin_, groupSize);
-                }
-                GatherGramBatch(g_, trans_, nextTransposeIdx_, repeat, matrixSize);
-                for (int32_t group = 0; group < groups; ++group) {
-                    const int32_t matrix = group * matrixSize;
-                    const int32_t groupSize = SmallGramRepeatGroupSize(repeat,
-                        group, d_);
-                    RotateRowsBatch(trans_[matrix], r_[matrix], cos_, sin_, groupSize);
-                }
-                GatherGramBatch(r_, trans_, nextRowIdx_, repeat, matrixSize);
-            }
-          }
-        }
-
-        WholeReduceSum(params_[32], params_[14 * angleStride_], pivotStride_, repeat, 1, 1,
-            pivotStride_ / 8);
-        VectorToScalar();
-        for (int32_t i = 0; i < repeat; ++i)
-            activeCounts[i] = static_cast<int32_t>(params_[32].GetValue(i) + 0.5f);
-        SetFlag<HardEvent::S_V>(s2v_);
-        WaitFlag<HardEvent::S_V>(s2v_);
-
-        // Unit-length Newton correction, independently for each Gram.
-        for (int32_t i = 0; i < repeat; ++i) {
-            Mul(trans_[i * matrixSize], r_[i * matrixSize], r_[i * matrixSize], matrixSize);
-            WholeReduceSum(params_[i * d_], trans_[i * matrixSize], d_, d_, 1, 1, d_ / 8);
-            Muls(params_[i * d_], params_[i * d_], -0.5f, d_);
-            Adds(params_[i * d_], params_[i * d_], 1.5f, d_);
-            BroadcastRows(g_[i * matrixSize], params_[i * d_], d_, d_);
-            Mul(r_[i * matrixSize], r_[i * matrixSize], g_[i * matrixSize], matrixSize);
-        }
-        SetFlag<HardEvent::V_MTE3>(v2m3_);
-        WaitFlag<HardEvent::V_MTE3>(v2m3_);
-        for (int32_t i = 0; i < repeat; ++i)
-            DataCopy(rotations[static_cast<int64_t>(slots[i]) * matrixSize],
-                r_[i * matrixSize], matrixSize);
-        SetFlag<HardEvent::MTE3_V>(m3v_);
-        WaitFlag<HardEvent::MTE3_V>(m3v_);
-    }
-
-    // Direct one-sided Jacobi tail. Matrix rows are packed into cyclic
-    // disjoint pivot panels so all pairs and resident matrices share vector
-    // reductions, angle math, Brcb broadcasts, and full-panel Givens updates.
-    // Only the direct square kernel instantiates this specialization.
     template<int32_t N>
     __aicore__ inline void SolveSquare(int32_t count, int32_t maxSweeps, float tol,
         bool computeQ, int32_t* sweeps, int32_t* remaining);
 
-    __aicore__ inline void SolveResidentTail(GlobalTensor<float> matrix,
-        GlobalTensor<float> q, bool computeQ, int32_t colsPad,
-        const int32_t* matrixIds, const int32_t* firstSweep, int32_t count,
+    __aicore__ inline void SolveResidentTail(bool computeQ, int32_t colsPad,
+        const int32_t* firstSweep, int32_t count,
         int32_t minSweeps, int32_t maxSweeps, bool fixed, float tol, int32_t* completed,
-        int32_t* converged, int32_t* remainingRotations, bool residentInput = false)
+        int32_t* converged, int32_t* remainingRotations)
     {
-        if (!prepared_) Prepare();
         if (narrowDiagnostics_) for (int32_t lane = 0; lane < count; ++lane) narrowStages_[lane] = 0;
         const int32_t tailCount = count < residentCapacity_ ? count : residentCapacity_;
         const int32_t kPad = SmallResidentPaddedWidth(d_, tailCount, order32TailPolicy_, order8Policy_);
@@ -292,48 +153,6 @@ public:
             converged[k] = 0;
             remainingRotations[k] = -1;
             if (maxSweeps - firstSweep[k] <= 0) done[k] = true;
-        }
-
-        if (!residentInput) {
-            M3M2();
-            SetFlag<HardEvent::V_MTE2>(v2m2_);
-            WaitFlag<HardEvent::V_MTE2>(v2m2_);
-            if (d_ == 32) {
-                // Load each matrix contiguously. The two staging worksets are
-                // dead until the solver packs B/Q into cyclic panels below.
-                for (int32_t k = 0; k < tailCount; ++k) {
-                    DataCopy(trans_[k * d_ * colsPad],
-                        matrix[static_cast<int64_t>(matrixIds[k]) * d_ * colsPad],
-                        d_ * colsPad);
-                    if (computeQ)
-                        DataCopy(rNext_[k * d_ * d_],
-                            q[static_cast<int64_t>(matrixIds[k]) * d_ * d_], d_ * d_);
-                }
-            } else for (int32_t row = 0; row < d_; ++row) {
-                for (int32_t k = 0; k < tailCount; ++k) {
-                    const int64_t src = static_cast<int64_t>(matrixIds[k]) * d_ * colsPad +
-                        static_cast<int64_t>(row) * colsPad;
-                    DataCopy(g_[(row * tailCount + k) * colsPad], matrix[src], colsPad);
-                    if (computeQ) {
-                        const int64_t qsrc = static_cast<int64_t>(matrixIds[k]) * d_ * d_ +
-                            static_cast<int64_t>(row) * d_;
-                        DataCopy(residentQ_[(row * tailCount + k) * d_], q[qsrc], d_);
-                    }
-                }
-            }
-            SetFlag<HardEvent::MTE2_V>(m2v_);
-            WaitFlag<HardEvent::MTE2_V>(m2v_);
-            if (d_ == 32) {
-                for (int32_t row = 0; row < d_; ++row) {
-                    Copy(g_[row * tailCount * colsPad], trans_[row * colsPad],
-                        static_cast<uint64_t>(colsPad), static_cast<uint8_t>(tailCount),
-                        {1, 1, static_cast<uint8_t>(colsPad / 8),
-                            static_cast<uint8_t>(d_ * colsPad / 8)});
-                    if (computeQ)
-                        Copy(residentQ_[row * tailCount * d_], rNext_[row * d_],
-                            uint64_t(32), static_cast<uint8_t>(tailCount), {1, 1, 4, 128});
-                }
-            }
         }
 
         if (d_ == 32) {
@@ -464,100 +283,11 @@ public:
     __aicore__ inline LocalTensor<float> ResidentScales()
     { return memory_[SmallResidentDirectScaleStartFloats(d_)]; }
     __aicore__ inline LocalTensor<float> SortScratch() { return sortScratch_; }
-    __aicore__ inline void M2V() { SetFlag<HardEvent::MTE2_V>(m2v_); WaitFlag<HardEvent::MTE2_V>(m2v_); }
     __aicore__ inline void V2M2() { SetFlag<HardEvent::V_MTE2>(v2m2_); WaitFlag<HardEvent::V_MTE2>(v2m2_); }
-    __aicore__ inline void V2M3() { SetFlag<HardEvent::V_MTE3>(v2m3_); WaitFlag<HardEvent::V_MTE3>(v2m3_); }
-    __aicore__ inline void M3V() { SetFlag<HardEvent::MTE3_V>(m3v_); WaitFlag<HardEvent::MTE3_V>(m3v_); }
-    __aicore__ inline void M2S() { SetFlag<HardEvent::MTE2_S>(m2s_); WaitFlag<HardEvent::MTE2_S>(m2s_); }
     __aicore__ inline void V2S() { VectorToScalar(); }
     __aicore__ inline void S2V() { SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_); }
-    __aicore__ inline void M3M2() { SetFlag<HardEvent::MTE3_MTE2>(m3m2_); WaitFlag<HardEvent::MTE3_MTE2>(m3m2_); }
-    __aicore__ inline void DrainMTE3() { SetFlag<HardEvent::MTE3_S>(m3s_); WaitFlag<HardEvent::MTE3_S>(m3s_); }
-    __aicore__ inline void SkipPrepareForResident() { prepared_ = true; }
 
 private:
-    __aicore__ inline void BroadcastGramOrder32(LocalTensor<float> cosine,
-        LocalTensor<float> sine)
-    {
-        for (int32_t col = 0; col < 32; col += 8) {
-            Brcb(cosine[col], params_[11 * 128], 16, {4, 32});
-            Brcb(sine[col], params_[12 * 128], 16, {4, 32});
-        }
-    }
-
-    // All rotations operate on full [U,V] panels. The two G transposes retain
-    // both sides of J G J^T, including any FP32 asymmetry in the Cube result.
-    // Q-B is dead during Gram, so it holds the two coefficient planes here.
-    __aicore__ inline void RunQueueGramOrder32(GlobalTensor<float> rotations,
-        const int32_t* slots, int32_t count, int32_t sweeps, float tol,
-        int32_t* activeCounts)
-    {
-        if (!prepared_ || !gramMapsValid_) Prepare();
-        if (count < 8) Duplicate(trans_, 0.0f, 8192);
-        for (int32_t row = 0; row < 32; ++row)
-            Copy(trans_[row * 256], g_[row * 32], uint64_t(32),
-                static_cast<uint8_t>(count), {1, 1, 4, 128});
-        Duplicate(r_, 0.0f, 8192);
-        VectorToScalar();
-        for (int32_t row = 0; row < 32; ++row)
-            for (int32_t lane = 0; lane < 8; ++lane)
-                r_.SetValue((row * 8 + lane) * 32 + row, 1.0f);
-        S2V();
-        Duplicate(params_[14 * 128], 0.0f, 128);
-        Duplicate(params_[13 * 128], 1.0f, 128);
-        auto cosine = order32QPanelB_;
-        auto sine = order32QPanelB_[4096];
-        auto currentR = r_;
-        auto nextR = rNext_;
-        for (int32_t sweep = 0; sweep < sweeps; ++sweep) {
-            for (int32_t round = 0; round < 31; ++round) {
-                Gather(params_, trans_, aIdx_, 0, 128);
-                Gather(params_[128], trans_, bIdx_, 0, 128);
-                Gather(params_[256], trans_, cIdx_, 0, 128);
-                RotationThresholdRepeated(params_, activeMask_, 64, 2, 128, tol, false);
-                RotationCoefficientsRepeated(params_, activeMask_, signMask_, 64, 2, 128);
-                BroadcastGramOrder32(cosine, sine);
-                RotateResidentRingShiftPanel(trans_, trans_[4096], g_, g_[4096],
-                    cosine, sine, 16, 256);
-                TransposeOrder32Panels(trans_, g_);
-                // The fused row permutation helper negates the sine plane.
-                Muls(sine, sine, -1.0f, 4096);
-                RotateResidentRingShiftPanel(trans_, trans_[4096], g_, g_[4096],
-                    cosine, sine, 16, 256);
-                TransposeOrder32Panels(trans_, g_);
-                Muls(sine, sine, -1.0f, 4096);
-                RotateResidentRingShiftPanel(currentR, currentR[4096], nextR,
-                    nextR[4096], cosine, sine, 16, 256);
-                auto swap = currentR; currentR = nextR; nextR = swap;
-            }
-        }
-        VectorToScalar();
-        for (int32_t lane = 0; lane < count; ++lane) {
-            int32_t active = 0;
-            for (int32_t pair = 0; pair < 16; ++pair)
-                active += static_cast<int32_t>(params_[14 * 128 + pair * 8 + lane].GetValue(0) + 0.5f);
-            activeCounts[lane] = active;
-        }
-        S2V();
-        // Batched row-norm Newton correction; retain the original polynomial.
-        Mul(g_, currentR, currentR, 8192);
-        ReduceResidentOrder32Panel(params_, g_, params_[3 * 128]);
-        ReduceResidentOrder32Panel(params_[128], g_[4096], params_[3 * 128]);
-        Muls(params_, params_, -0.5f, 256);
-        Adds(params_, params_, 1.5f, 256);
-        for (int32_t col = 0; col < 32; col += 8)
-            Brcb(order32QPanelB_[col], params_, 32, {4, 32});
-        Mul(currentR, currentR, order32QPanelB_, 8192);
-        for (int32_t row = 0; row < 32; ++row)
-            Copy(trans_[row * 32], currentR[row * 256], uint64_t(32),
-                static_cast<uint8_t>(count), {1, 1, 128, 4});
-        V2M3();
-        for (int32_t lane = 0; lane < count; ++lane)
-            DataCopy(rotations[static_cast<int64_t>(slots[lane]) * 1024],
-                trans_[lane * 1024], 1024);
-        M3V();
-    }
-
     __aicore__ inline void CopyResidentRowBlockWidth(LocalTensor<float> dst,
         LocalTensor<float> src, int32_t tailCount, int32_t rowWidth)
     {
@@ -688,7 +418,7 @@ private:
 
     __aicore__ inline LocalTensor<uint32_t> ResidentNormMap()
     {
-        // Queue Gram maps are dead during a Resident solve. Order32's maps
+        // The index buffer is free during a resident solve. Order32's maps
         // are kept beyond the Q ping-pong range; other orders use transposeIdx_.
         return d_ == 32 ? aIdx_ : transposeIdx_;
     }
@@ -697,7 +427,6 @@ private:
         int32_t valuesPerField)
     {
         if (kPad >= 8) return;
-        if (d_ == 32) gramMapsValid_ = false;
         auto map = ResidentNormMap();
         const int32_t panelValues = pairs * kPad;
         for (int32_t i = 0; i < valuesPerField; ++i) {
@@ -788,8 +517,9 @@ private:
         auto v = params[8 * valuesPerField];
         auto t = params[10 * valuesPerField];
         auto one = params[13 * valuesPerField];
-        Mul(u, a, b, mask, angleRepeat, binary);
-        Abs(u, u, mask, angleRepeat, unary);
+        Maxs(u, a, kMinGramDiagonal, mask, angleRepeat, unary);
+        Maxs(v, b, kMinGramDiagonal, mask, angleRepeat, unary);
+        Mul(u, u, v, mask, angleRepeat, binary);
         Sqrt(u, u, mask, angleRepeat, unary);
         Muls(u, u, noiseTol, mask, angleRepeat, unary);
         Adds(u, u, 1e-30f, mask, angleRepeat, unary);
@@ -2426,240 +2156,15 @@ private:
         }
     }
 
-    __aicore__ inline void BroadcastRotationGroup(int32_t firstMatrix, int32_t count)
-    {
-        for (int32_t i = 0; i < count; ++i) {
-            const int32_t matrix = firstMatrix + i;
-            const int32_t coefficientOffset = i * (matrixFloats_ / 2);
-            BroadcastRows(cos_[coefficientOffset],
-                params_[11 * angleStride_ + matrix * pivotStride_], pairs_, d_);
-            BroadcastRows(sin_[coefficientOffset],
-                params_[12 * angleStride_ + matrix * pivotStride_], pairs_, d_);
-        }
-    }
-
-    __aicore__ inline void BatchAngles(float tol, int32_t repeats)
-    {
-        Duplicate(params_, 0.0f, pivotStride_, repeats, 1, pivotStride_ / 8);
-        Duplicate(params_[angleStride_], 0.0f, pivotStride_, repeats, 1,
-            pivotStride_ / 8);
-        Duplicate(params_[2 * angleStride_], 0.0f, pivotStride_, repeats, 1,
-            pivotStride_ / 8);
-        if (pairs_ == pivotStride_) {
-            GatherGramBatch(params_, g_, aIdx_, repeats, pairs_);
-            GatherGramBatch(params_[angleStride_], g_, bIdx_, repeats, pairs_);
-            GatherGramBatch(params_[2 * angleStride_], g_, cIdx_, repeats, pairs_);
-        } else {
-            // Order 8 has four real pivots in an eight-lane parameter pitch.
-            for (int32_t i = 0; i < repeats; ++i) {
-                const int32_t offset = i * pivotStride_;
-                Gather(params_[offset], g_[i * matrixFloats_], aIdx_, 0, pairs_);
-                Gather(params_[angleStride_ + offset], g_[i * matrixFloats_],
-                    bIdx_, 0, pairs_);
-                Gather(params_[2 * angleStride_ + offset], g_[i * matrixFloats_],
-                    cIdx_, 0, pairs_);
-            }
-        }
-        RotationThresholdRepeated(params_, activeMask_, pivotStride_, repeats, angleStride_, tol);
-        RotationCoefficientsRepeated(params_, activeMask_, signMask_, pivotStride_, repeats,
-            angleStride_);
-    }
-
-    __aicore__ inline void GatherGramBatch(LocalTensor<float> dst,
-        LocalTensor<float> src, LocalTensor<uint32_t> baseIndices,
-        int32_t repeats, int32_t elements)
-    {
-        if (repeats == 1) {
-            Gather(dst, src, baseIndices, 0, elements);
-            return;
-        }
-        if (SmallGramGatherUsesPerMatrix(d_)) {
-            // Keep rNext_ intact: order-32 uses it for expanded cos/sin planes.
-            for (int32_t matrix = 0; matrix < repeats; ++matrix)
-                Gather(dst[matrix * elements], src[matrix * matrixFloats_],
-                    baseIndices, 0, elements);
-            return;
-        }
-        auto indices = rNext_.ReinterpretCast<uint32_t>();
-        BuildBatchedIndices(indices, baseIndices, repeats, elements);
-        Gather(dst, src, indices, 0, repeats * elements);
-    }
-
-    __aicore__ inline void BuildBatchedIndices(LocalTensor<uint32_t> dst,
-        LocalTensor<uint32_t> base, int32_t repeats, int32_t elements)
-    {
-        auto dstIndices = dst.ReinterpretCast<int32_t>();
-        auto baseIndices = base.ReinterpretCast<int32_t>();
-        for (int32_t matrix = 0; matrix < repeats; ++matrix) {
-            const int32_t baseOffset = static_cast<int32_t>(
-                SmallBatchedGatherSourceOffsetBytes(matrix, matrixFloats_));
-            Adds(dstIndices[matrix * elements], baseIndices, baseOffset, elements);
-        }
-    }
-
-    __aicore__ inline void Prepare()
-    {
-        if (d_ == 32) {
-            // Persistent tables live outside resident Q and sort workspaces.
-            for (int32_t pair = 0; pair < 16; ++pair) {
-                for (int32_t lane = 0; lane < 8; ++lane) {
-                    const int32_t item = pair * 8 + lane;
-                    aIdx_.SetValue(item, ((pair * 8 + lane) * 32 + pair) * 4);
-                    bIdx_.SetValue(item, (((pair + 16) * 8 + lane) * 32 + pair + 16) * 4);
-                    cIdx_.SetValue(item, ((pair * 8 + lane) * 32 + pair + 16) * 4);
-                }
-            }
-            S2V();
-            prepared_ = true;
-            gramMapsValid_ = true;
-            return;
-        }
-        SetFlag<HardEvent::S_V>(s2v_);
-        WaitFlag<HardEvent::S_V>(s2v_);
-        auto sequence = tmp_;
-        auto next = tmp_[128];
-        rotation_prepare::Templates(sequence, next, tmp2_, activeMask_, d_, false);
-        for (int32_t p = pairs_; p < pivotStride_; ++p) {
-            aIdx_[p].SetValue(0, 0);
-            bIdx_[p].SetValue(0, 0);
-            cIdx_[p].SetValue(0, 0);
-        }
-        rotation_prepare::Pivots(aIdx_, bIdx_, cIdx_, sequence, tmp2_, d_);
-        rotation_prepare::Grids(r_, g_, sequence, tmp2_, d_);
-        Compare(identityMask_, g_, r_, CMPMODE::EQ, d_ * d_);
-        Muls(g_, g_, static_cast<float>(d_ * 4), d_ * d_);
-        Muls(r_, r_, 4.0f, d_ * d_);
-        Add(trans_, g_, r_, d_ * d_);
-        rotation_prepare::Indices(transposeIdx_, trans_, d_ * d_);
-        rotation_prepare::Grids(r_, g_, next, tmp2_, d_);
-        Muls(g_, g_, static_cast<float>(d_ * 4), d_ * d_);
-        Muls(r_, r_, 4.0f, d_ * d_);
-        Add(trans_, g_, r_, d_ * d_);
-        rotation_prepare::Indices(nextTransposeIdx_, trans_, d_ * d_);
-        Muls(r_, r_, static_cast<float>(d_), d_ * d_);
-        rotation_prepare::Columns(g_, sequence, d_);
-        Muls(g_, g_, 4.0f, d_ * d_);
-        Add(trans_, r_, g_, d_ * d_);
-        rotation_prepare::Indices(nextRowIdx_, trans_, d_ * d_);
-        prepared_ = true;
-    }
-
-    __aicore__ inline void BroadcastRows(LocalTensor<float> dst, LocalTensor<float> src,
-        int32_t rows, int32_t width)
-    {
-        Brcb(tmp_, src, rows < 8 ? 1 : rows / 8, {1, 8});
-        Brcb(broadcast_, tmp_, rows, {1, 8});
-        Copy(dst, broadcast_, static_cast<uint64_t>(width), rows,
-            {1, 1, static_cast<uint8_t>(width / 8), 8});
-    }
-
-    __aicore__ inline void RotateRowsBatch(LocalTensor<float> dst,
-        LocalTensor<float> src, LocalTensor<float> cos, LocalTensor<float> sin,
-        int32_t repeats)
-    {
-        const int32_t half = matrixFloats_ / 2;
-        if (repeats == 1) {
-            Mul(tmp_, src, cos, half);
-            Mul(tmp2_, src[half], sin, half);
-            Sub(dst, tmp_, tmp2_, half);
-            Mul(tmp2_, src, sin, half);
-            Mul(dst[half], src[half], cos, half);
-            Add(dst[half], dst[half], tmp2_, half);
-            return;
-        }
-        const uint8_t matrixRepeatStride = static_cast<uint8_t>(
-            SmallGramRepeatStrideBlocks(d_));
-        const uint8_t coefficientRepeatStride = static_cast<uint8_t>(
-            SmallGramCoefficientRepeatStrideBlocks(d_));
-        const BinaryRepeatParams matrixRepeat{1, 1, 1, matrixRepeatStride,
-            matrixRepeatStride, matrixRepeatStride};
-        const BinaryRepeatParams coefficientRepeat{1, 1, 1, matrixRepeatStride,
-            matrixRepeatStride, coefficientRepeatStride};
-        const int32_t chunks = SmallGramRotateChunkCount(d_);
-        if (d_ == 32) {
-            for (int32_t chunk = 0; chunk < chunks; ++chunk) {
-                const int32_t offset = chunk * kSmallVectorRepeatChunkElements;
-                const int32_t width = SmallGramRotateChunkElements(d_, chunk);
-                const uint8_t scratchRepeatStride = static_cast<uint8_t>(width / 8);
-                const BinaryRepeatParams compactScratchRepeat{1, 1, 1,
-                    scratchRepeatStride, matrixRepeatStride, coefficientRepeatStride};
-                const BinaryRepeatParams compactScratchCombine{1, 1, 1,
-                    matrixRepeatStride, matrixRepeatStride, scratchRepeatStride};
-                Mul(dst[offset], src[offset], cos[offset], width, repeats,
-                    coefficientRepeat);
-                Mul(tmp_, src[half + offset], sin[offset], width, repeats,
-                    compactScratchRepeat);
-                Sub(dst[offset], dst[offset], tmp_, width, repeats,
-                    compactScratchCombine);
-                Mul(tmp_, src[offset], sin[offset], width, repeats,
-                    compactScratchRepeat);
-                Mul(dst[half + offset], src[half + offset], cos[offset], width,
-                    repeats, coefficientRepeat);
-                Add(dst[half + offset], dst[half + offset], tmp_, width,
-                    repeats, compactScratchCombine);
-            }
-            return;
-        }
-        for (int32_t chunk = 0; chunk < chunks; ++chunk) {
-            const int32_t offset = chunk * kSmallVectorRepeatChunkElements;
-            const int32_t width = SmallGramRotateChunkElements(d_, chunk);
-            Mul(dst[offset], src[offset], cos[offset], width, repeats, coefficientRepeat);
-            Mul(rNext_[offset], src[half + offset], sin[offset], width, repeats,
-                coefficientRepeat);
-            Sub(dst[offset], dst[offset], rNext_[offset], width, repeats, matrixRepeat);
-            Mul(rNext_[offset], src[offset], sin[offset], width, repeats,
-                coefficientRepeat);
-            Mul(dst[half + offset], src[half + offset], cos[offset], width,
-                repeats, coefficientRepeat);
-            Add(dst[half + offset], dst[half + offset], rNext_[offset], width,
-                repeats, matrixRepeat);
-        }
-    }
-
-    __aicore__ inline void RotateRowsBatchSingle(LocalTensor<float> dst,
-        LocalTensor<float> src)
-    {
-        const int32_t half = matrixFloats_ / 2;
-        Mul(tmp_, src, cos_, half);
-        Mul(tmp2_, src[half], sin_, half);
-        Sub(dst, tmp_, tmp2_, half);
-        Mul(tmp2_, src, sin_, half);
-        Mul(dst[half], src[half], cos_, half);
-        Add(dst[half], dst[half], tmp2_, half);
-    }
-
-    __aicore__ inline void MakeResidentCoefficients(int32_t paddedCount)
-    {
-        for (int32_t group = 0; group < paddedCount; group += 8) {
-            const int32_t offset = group * 8;
-            Brcb(tmp2_[offset], broadcast_[group], 1, {1, 8});
-            Brcb(cos_[offset], broadcast_[64 + group], 1, {1, 8});
-            Brcb(sin_[offset], broadcast_[128 + group], 1, {1, 8});
-        }
-    }
-
-    __aicore__ inline void RotateResidentRows(LocalTensor<float> u, LocalTensor<float> v,
-        int32_t width, int32_t count)
-    {
-        const BinaryRepeatParams repeat{1, 1, 0,
-            static_cast<uint8_t>(width / 8), static_cast<uint8_t>(width / 8), 1};
-        const int32_t total = count * width;
-        Mul(tmp_, u, cos_, width, count, repeat);
-        Mul(u, u, tmp2_, width, count, repeat);
-        MulAddDst(u, v, sin_, width, count, repeat);
-        Mul(v, v, tmp2_, width, count, repeat);
-        Add(v, v, tmp_, total);
-    }
-
     __aicore__ inline void VectorToScalar()
     { SetFlag<HardEvent::V_S>(v2s_); WaitFlag<HardEvent::V_S>(v2s_); }
 
     TBuf<TPosition::VECCALC> buf_;
     LocalTensor<float> g_, r_, trans_, rNext_, tmp_, tmp2_, cos_, sin_, broadcast_, params_;
     LocalTensor<float> memory_, residentQ_, order32QPanelB_, sortScratch_;
-    LocalTensor<uint32_t> transposeIdx_, nextTransposeIdx_, nextRowIdx_, aIdx_, bIdx_, cIdx_;
-    LocalTensor<uint8_t> identityMask_, activeMask_, signMask_, participantMask_;
-    int32_t d_, colsPad_, capacity_, pairs_, matrixFloats_, worksetFloats_, pivotStride_, angleStride_;
+    LocalTensor<uint32_t> transposeIdx_, nextTransposeIdx_, aIdx_;
+    LocalTensor<uint8_t> activeMask_, signMask_, participantMask_;
+    int32_t d_, colsPad_, capacity_, pairs_, worksetFloats_, pivotStride_, angleStride_;
     int32_t order32TailPolicy_ = 0, order24ReduceMode_ = 0, order8Policy_ = 0;
     int32_t narrowPolicy_ = 0;
     int32_t deRijkSweeps_ = 0, earlyThreshold_ = 0;
@@ -2676,9 +2181,7 @@ private:
     bool narrowDiagnostics_ = false;
     int32_t narrowStages_[kMaxSmallUbBatchWidth]{};
     int32_t residentCapacity_, residentBSize_;
-    int32_t m2v_, v2m2_, v2s_, s2v_, v2m3_, m3v_, m2s_, m3m2_, m3s_;
-    bool prepared_;
-    bool gramMapsValid_ = false;
+    int32_t v2m2_, v2s_, s2v_;
 };
 
 }  // namespace batched_gesvdj

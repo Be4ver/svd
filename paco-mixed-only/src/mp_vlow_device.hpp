@@ -15,8 +15,10 @@ __aicore__ inline void PublishMpVlowLane(GM_ADDR completion,int lane,int tag,int
     done.SetValue(lane*16+1,lane);
     done.SetValue(lane*16+2,count);
     done.SetValue(lane*16+3,weak);
+    DataSyncBarrier<MemDsbT::DDR>();
     DataCacheCleanAndInvalid<int32_t,CacheLine::SINGLE_CACHE_LINE,
         DcciDst::CACHELINE_OUT>(done[lane*16]);
+    DataSyncBarrier<MemDsbT::DDR>();
 }
 
 }
@@ -117,7 +119,7 @@ __aicore__ inline int RestoreSpectrum(GM_ADDR sigma,GM_ADDR output,int n,int k,f
     Muls(values,values,scale,n);
     const int v2s=pipe.FetchEventID(HardEvent::V_S);
     SetFlag<HardEvent::V_S>(v2s); WaitFlag<HardEvent::V_S>(v2s);
-    const float bound=2.f*sqrt(blocked_jacobi::kMinGramDiagonal)*values.GetValue(0);
+    const float bound=2.f*sqrt(n>64?blocked_jacobi::kBlockGramFloor:blocked_jacobi::kMinGramDiagonal)*values.GetValue(0);
     int first=k;
     if(values.GetValue(k-1)<=bound) {
         int lo=0;

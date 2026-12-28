@@ -31,8 +31,13 @@ def check(args, work, m, n, *, condition=0, u=True, vt=True, zero=False):
     assert d['converged']
     if zero:
         assert d['algorithm'] == 'zero' and not d['stream_ms']
+    elif d['algorithm'] in ('aiv_vector_norm', 'aiv_ring', 'aiv_narrow'):
+        assert d['logical_k'] == d['working_k'] == k <= 32 and d['kernel_launches'] == 1
+        assert len(d['runs']) == len(d['stream_ms']) == args.repeat
+        assert all(run['stage3_converged'] for run in d['runs'])
+        assert all(t > 0 for t in d['stream_ms'])
     else:
-        active = m != n and 32 <= k <= 512
+        active = m != n and k <= 512 and (k >= 32 or (max(m, n) > 64 and k >= 2))
         micro = active and k <= 64 and length > 64
         width = 64 if micro else k
         assert d['logical_k'] == k and d['working_k'] == width
@@ -81,7 +86,7 @@ if __name__ == '__main__':
         raise SystemExit('Run without -O to enable output checks.')
     with tempfile.TemporaryDirectory() as name:
         wd = Path(name)
-        for rows, cols in [(71, 31), (64, 48), (65, 32), (4096, 48), (63, 1025), (4096, 64),
+        for rows, cols in [(1, 8192), (4096, 3), (71, 31), (64, 48), (65, 32), (4096, 48), (63, 1025), (4096, 64),
                            (64, 64), (129, 65), (511, 191), (192, 513), (1025, 319), (4096, 320),
                            (321, 1027), (320, 320), (1024, 512), (800, 513)]:
             check(args, wd, rows, cols, condition=1e7 if min(rows, cols) in (48, 63, 320) else 0)

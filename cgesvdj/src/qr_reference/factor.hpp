@@ -15,16 +15,13 @@ namespace AscendC
         TQue<QuePosition::VECOUT, 1> wQueueOut; // 32 * 32 * 2 = 2048
         TQue<QuePosition::VECIN, 1> normQueueIn; // 64
         TQue<QuePosition::VECOUT, 1> tmpQueueOut; // 8 * 32 * 3 = 768
-        TQue<QuePosition::VECIN, 1> gatherQueueIn; // gatherN: 64, gatherW: 32
         TBuf<TPosition::VECCALC> workBuf; // 64 * 32 = 2048
 
         GlobalTensor<float> aGlobalReal, aGlobalImag;
         GlobalTensor<float> tau;
         GlobalTensor<float> tGlobalReal, tGlobalImag, tGlobalImagNeg;
-        GlobalTensor<float> wGlobalReal, wGlobalImag;
+        GlobalTensor<float> wGlobalReal, wGlobalImag, v0Global;
         GlobalTensor<float> yGlobalReal, yGlobalImag, yGlobalImagNeg;
-        GlobalTensor<float> tmpGlobal, v0Global;
-        LocalTensor<uint32_t> gatherNLocal;
     public:
         __aicore__ inline HouseholderQR_VEC() : M(0), N(0), padM(0), padN(0) {}
 
@@ -37,7 +34,6 @@ namespace AscendC
             pipe->InitBuffer(wQueueOut, 1, 32 * 32 * sizeof(float) * 2);
             pipe->InitBuffer(normQueueIn, 1, 64 * sizeof(float));
             pipe->InitBuffer(tmpQueueOut, 2, 768 * sizeof(uint32_t));
-            pipe->InitBuffer(gatherQueueIn, 1, 128 * sizeof(uint32_t));
             pipe->InitBuffer(workBuf, 64 * 32 * sizeof(float));
         }
         __aicore__ inline void InitColumn() {
@@ -59,7 +55,6 @@ namespace AscendC
             this->tGlobalReal = tReal, this->tGlobalImag = tImag, this->tGlobalImagNeg = tImagNeg;
             this->wGlobalReal = wReal, this->wGlobalImag = wImag;
             this->yGlobalReal = yReal, this->yGlobalImag = yImag, this->yGlobalImagNeg = yImagNeg;
-            this->tmpGlobal = wGlobalReal[2048]; // 64
             this->v0Global = wGlobalImag[2048]; // 64
             this->M = M_;
             this->N = N_;
@@ -69,11 +64,6 @@ namespace AscendC
             InitRow();
             // else InitColumn();
         }
-        __aicore__ inline void InitGather(GlobalTensor<uint32_t> gatherGlobal, int panel_size = 32) {
-            gatherNLocal = gatherQueueIn.AllocTensor<uint32_t>();
-            DataCopy(gatherNLocal, gatherGlobal, 2 * panel_size);
-        }
-        __aicore__ inline void FreeGather() {gatherQueueIn.FreeTensor(gatherNLocal);}
         __aicore__ inline void Process(int blockDim, int blockIdx) {
             { // set zero
                 LocalTensor<float> tmpZero = tmpQueueOut.AllocTensor<float>();
@@ -82,7 +72,6 @@ namespace AscendC
                 tmpZero = tmpQueueOut.DeQue<float>();
                 if (blockIdx < 16) DataCopy(wGlobalReal[blockIdx * 64], tmpZero, 64);
                 else if (blockIdx < 32) DataCopy(wGlobalImag[(blockIdx - 16) * 64], tmpZero, 64);
-                else if (blockIdx == 32) DataCopy(tmpGlobal, tmpZero, 32);
 
                 tmpQueueOut.FreeTensor(tmpZero);
             }
@@ -110,76 +99,19 @@ namespace AscendC
                 }
             }
         }
-        __aicore__ inline void DupAndReduce2(LocalTensor<float> &aLocal, LocalTensor<float> &norm_2Local, int &columns, int &aligned_rows, int &offset, int &stride) {
-            Duplicate<float>(aLocal[aligned_rows], 0, offset - aligned_rows, columns, 1, static_cast<uint8_t>(stride / 8));
-            // int padColumns = columns / 8 * 8;
-            for (int i = 0; i < offset; i += 64) {
-                LocalTensor<float> workLocal = workBuf.Get<float>();
-                Mul(workLocal, aLocal[i], aLocal[i], 64, columns, {1, 1, 1, 8, static_cast<uint8_t>(stride / 8), static_cast<uint8_t>(stride / 8)});
-                WholeReduceSum<float>(workLocal, workLocal, 64, columns, 1, 1, 8);
-                Add(norm_2Local, norm_2Local, workLocal, PANEL_SIZE);
+        // Every physical QR height and panel offset is a multiple of 32.
+        // Use one load per plane. The 64-row tail is zero for Update().
+        __aicore__ inline void LoadPanel(int offsetA, int rows, int columns, int offset, int stride,
+                                        LocalTensor<float> real, LocalTensor<float> imag) {
+            DataCopyParams cp{static_cast<uint16_t>(columns),static_cast<uint16_t>(rows/8),
+                              static_cast<uint16_t>((padM-rows)/8),static_cast<uint16_t>((stride-rows)/8)};
+            DataCopy(real,aGlobalReal[offsetA],cp);
+            DataCopy(imag,aGlobalImag[offsetA],cp);
+            PipeBarrier<PIPE_ALL>(); // Complete both MTE2 loads before reading the first column.
+            if(rows<offset) {
+                Duplicate(real[rows],0.f,offset-rows,columns,1,static_cast<uint8_t>(stride/8));
+                Duplicate(imag[rows],0.f,offset-rows,columns,1,static_cast<uint8_t>(stride/8));
             }
-        }
-        __aicore__ inline void CopyInAndProcessNorm(int &offsetA, int &offsetM, int &rows, int &columns, int &aligned_rows, int &offset, int &stride,
-                                                    LocalTensor<float> &aLocalReal, LocalTensor<float> &aLocalImag, int &flag) {
-            LocalTensor<float> norm_2Local = tmpQueueOut.AllocTensor<float>();
-            Duplicate<float>(norm_2Local, 0.0f, PANEL_SIZE);
-            if (rows & 7) {
-                DataCopyExtParams aDataCopyInParams {
-                    static_cast<uint16_t>(columns),
-                    static_cast<uint32_t>(rows * sizeof(float)),
-                    static_cast<uint32_t>((padM - rows) * sizeof(float)),
-                    static_cast<uint32_t>((stride - aligned_rows) / 8),
-                    0
-                };
-                DataCopyPadExtParams<float> aPadParams{true, 0, static_cast<uint8_t>(aligned_rows - rows), 0};
-                DataCopyPad<float>(aLocalReal, aGlobalReal[offsetA], aDataCopyInParams, aPadParams);
-
-                int32_t eventIDMTE2ToV = static_cast<int32_t>(GetTPipePtr()->FetchEventID(AscendC::HardEvent::MTE2_V));
-                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(eventIDMTE2ToV);
-                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventIDMTE2ToV);
-
-                DupAndReduce2(aLocalReal, norm_2Local, columns, aligned_rows, offset, stride);
-
-                DataCopyPad<float>(aLocalImag, aGlobalImag[offsetA], aDataCopyInParams, aPadParams);
-                
-                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(eventIDMTE2ToV);
-                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventIDMTE2ToV);
-
-                DupAndReduce2(aLocalImag, norm_2Local, columns, aligned_rows, offset, stride);
-            }
-            else {
-                DataCopyParams aDataCopyInParams {
-                    static_cast<uint16_t>(columns),
-                    static_cast<uint16_t>(rows / 8),
-                    static_cast<uint16_t>((padM - aligned_rows) / 8),
-                    static_cast<uint16_t>((stride - aligned_rows) / 8)
-                };
-                DataCopy(aLocalReal, aGlobalReal[offsetA], aDataCopyInParams);
-                // DumpTensor(aLocalReal, 0, 32);
-                
-                int32_t eventIDMTE2ToV = static_cast<int32_t>(GetTPipePtr()->FetchEventID(AscendC::HardEvent::MTE2_V));
-                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(eventIDMTE2ToV);
-                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventIDMTE2ToV);
-                
-                DupAndReduce2(aLocalReal, norm_2Local, columns, aligned_rows, offset, stride);
-                
-                DataCopy(aLocalImag, aGlobalImag[offsetA], aDataCopyInParams);
-                // DumpTensor(aLocalImag, 1, 32);
-
-                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(eventIDMTE2ToV);
-                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventIDMTE2ToV);
-
-                
-                DupAndReduce2(aLocalImag, norm_2Local, columns, aligned_rows, offset, stride);
-            }
-            tmpQueueOut.EnQue(norm_2Local);
-            norm_2Local = tmpQueueOut.DeQue<float>();
-
-            SetAtomicAdd<float>();
-            DataCopy(tmpGlobal[(flag & 1) * PANEL_SIZE], norm_2Local, PANEL_SIZE); // columns % 8 == 0
-            SetAtomicNone();
-            tmpQueueOut.FreeTensor(norm_2Local);
         }
         __aicore__ inline void Update(int &k, int &offsetM, int &columns, int &offset, int &stride, LocalTensor<float> &vReal, LocalTensor<float> &vImag,
                                         LocalTensor<float> &aLocalReal, LocalTensor<float> &aLocalImag,
@@ -292,7 +224,9 @@ namespace AscendC
                 ReduceSum(tmp[1024],tmp,tmp[1152],2*GetBlockNum()*16);
                 PipeBarrier<PIPE_ALL>(); result=tmp.GetValue(1024);
             }
-            CrossCoreSetFlag<0,PIPE_MTE3>(0); CrossCoreWaitFlag(0);
+            // The following W/tau barrier is mandatory for every lane,
+            // even zero and empty lanes. Its head signal follows this load,
+            // so no lane can publish another norm before the head is done.
             return result;
         }
         __aicore__ inline void RowSplitProcessHead(int blockDim, int blockIdx, int offsetM, int offsetIdx, int rows, int columns, int flag) {
@@ -306,11 +240,9 @@ namespace AscendC
             LocalTensor<float> aLocalImag = aLocalReal[offset];
             LocalTensor<float> wLocalReal = wQueueOut.AllocTensor<float>();
             LocalTensor<float> wLocalImag = wLocalReal[PANEL_SIZE * PANEL_SIZE];
-            LocalTensor<float> norm_2 = normQueueIn.AllocTensor<float>();
             LocalTensor<float> aUpper = aQueueOut.AllocTensor<float>();
             { // set zero
                 Duplicate<float>(wLocalReal, 0.0f, 2 * PANEL_SIZE * PANEL_SIZE);
-                Duplicate<float>(norm_2, 0.0f, PANEL_SIZE);
 
                 int32_t eventIDVToMTE3= static_cast<int32_t>(GetTPipePtr()->FetchEventID(AscendC::HardEvent::V_MTE3));
                 AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventIDVToMTE3);
@@ -318,7 +250,6 @@ namespace AscendC
 
                 DataCopy(wGlobalReal[(~flag & 1) * PANEL_SIZE * PANEL_SIZE], wLocalReal, PANEL_SIZE * PANEL_SIZE);
                 DataCopy(wGlobalImag[(~flag & 1) * PANEL_SIZE * PANEL_SIZE], wLocalImag, PANEL_SIZE * PANEL_SIZE);
-                DataCopy(tmpGlobal[(~flag & 1) * PANEL_SIZE], norm_2, PANEL_SIZE);
             }
             
             if (offsetM) {
@@ -326,23 +257,24 @@ namespace AscendC
                 CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
                 CrossCoreWaitFlag(0x0);
             }
-            CopyInAndProcessNorm(offsetA, offsetM, rows, columns, aligned_rows, offset, stride, aLocalReal, aLocalImag, flag);
+            LoadPanel(offsetA,rows,columns,offset,stride,aLocalReal,aLocalImag);
 
             CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
             CrossCoreWaitFlag(0x0);
 
-            DataCopy(norm_2, tmpGlobal[(flag & 1) * PANEL_SIZE], PANEL_SIZE);
-            normQueueIn.EnQue(norm_2);
 
-            norm_2 = normQueueIn.DeQue<float>();
             for (int k = 0; k < columns; ++k) {
                 float currentNorm=CurrentNorm(aLocalReal[k*stride],aLocalImag[k*stride],aligned_rows,k);
                 float x0Real = aLocalReal.GetValue(k * stride + k - offsetIdx);
                 float x0Imag = aLocalImag.GetValue(k * stride + k - offsetIdx);
                 float x02 = x0Real * x0Real + x0Imag * x0Imag;
-                if (x0Imag == 0 && currentNorm == x02) {
-                // if (0) {
-                    // skip to next col
+                // A vanishing complex pivot can have nonzero components but
+                // zero squared norm in FP32. Forming tau would then divide
+                // by beta and |v0|^2. The input is power-of-two scaled, and
+                // a 2^-40 column is below the working accuracy even in A^H A.
+                // Reuse the identity-reflector path, including its panel
+                // publication, so all 40 AIVs keep the same flag sequence.
+                if ((x0Imag == 0 && currentNorm == x02) || max(x02, currentNorm) < 0x1p-80f) {
                     tau.SetValue((offsetM + k) * 2, 0.0f);
                     tau.SetValue((offsetM + k) * 2 + 1, 0.0f);
                     DataCacheCleanAndInvalid<float, AscendC::CacheLine::SINGLE_CACHE_LINE, AscendC::DcciDst::CACHELINE_OUT>(tau[(offsetM + k) * 2]);
@@ -370,7 +302,7 @@ namespace AscendC
                 else {
                     Copy(aUpper[k * stride], aLocalReal[k * stride], 64, 2, { 1, 1, 8, 8 });
                     float norm_2_k = max(x02, currentNorm);
-                    float sqrx02 = sqrt(x02), beta = sqrt(norm_2_k) * (x0Real >= 0 ? -1 : 1);
+                    float beta = sqrt(norm_2_k) * (x0Real >= 0 ? -1 : 1);
                     float v0Real = x0Real - beta, v0Imag = x0Imag;
                     float v02 = v0Real * v0Real + v0Imag * v0Imag;
                     LocalTensor<float> tauOut = tmpQueueOut.AllocTensor<float>();
@@ -423,15 +355,7 @@ namespace AscendC
                     Update(k, offsetM, columns, offset, stride, vReal, vImag, aLocalReal, aLocalImag, wLocalReal[k * PANEL_SIZE], wLocalImag[k * PANEL_SIZE], flag);
                     
                 }
-                LocalTensor<float> norm_dir = tmpQueueOut.AllocTensor<float>();
-                Gather(norm_dir, aLocalReal, gatherNLocal, k * sizeof(float), 2 * PANEL_SIZE);
-                Mul(norm_dir, norm_dir, norm_dir, 2 * PANEL_SIZE);
-                Sub(norm_2, norm_2, norm_dir, PANEL_SIZE);
-                Sub(norm_2, norm_2, norm_dir[PANEL_SIZE], PANEL_SIZE);
-                tmpQueueOut.FreeTensor(norm_dir);
             }
-            normQueueIn.FreeTensor(norm_2);
-
             LocalTensor<float> tauLocal = normQueueIn.AllocTensor<float>();
             DataCopyExtParams tauDataCopyParams {
                 static_cast<uint16_t>(1),
@@ -566,7 +490,7 @@ namespace AscendC
                 CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
                 CrossCoreWaitFlag(0x0);
             }
-            CopyInAndProcessNorm(offsetA, offsetM, rows, columns, aligned_rows, offset, stride, aLocalReal, aLocalImag, flag);
+            LoadPanel(offsetA,rows,columns,offset,stride,aLocalReal,aLocalImag);
 
             CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
             CrossCoreWaitFlag(0x0);
@@ -798,7 +722,7 @@ namespace AscendC
 
         GlobalTensor<float> aGlobalReal, aGlobalImag;
         GlobalTensor<float> tGlobalReal, tGlobalImag, tGlobalImagNeg;
-        GlobalTensor<float> wGlobalReal, wGlobalImag;
+        GlobalTensor<float> wGlobalReal, wGlobalImag, v0Global;
         GlobalTensor<float> yGlobalReal, yGlobalImag, yGlobalImagNeg;
         GlobalTensor<float> eyeGlobal;
 

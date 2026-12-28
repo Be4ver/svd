@@ -53,6 +53,10 @@ ascendc_compile_options(blocked_fused PRIVATE "-DSVD_MICRO_MANUAL=1" "-ffunction
 ascendc_library(mp_micro STATIC src/mp_micro_kernel.cpp)
 ascendc_compile_options(mp_micro PRIVATE "-DSVD_MICRO_MANUAL=1" "--cce-auto-sync=off")
 ascendc_include_directories(mp_micro PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
+# Keep compiler scheduling for the parallel pair ring. The small compensated
+# solver uses explicit event dependencies and is built separately.
+ascendc_library(mp_ring STATIC src/mp_ring_kernel.cpp)
+ascendc_include_directories(mp_ring PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_executable(jacobi_svd_main src/main.cpp)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(jacobi_svd_main PRIVATE -Werror=address)
@@ -60,9 +64,9 @@ endif()
 function(svd_link_runtime target)
     target_include_directories(${target} PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/include/blocked_fused)
-    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/include/mp_micro)
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/include/mp_micro ${CMAKE_CURRENT_BINARY_DIR}/include/mp_ring)
     target_link_directories(${target} PRIVATE ${ASCEND_CANN_PACKAGE_PATH}/lib64)
-    target_link_libraries(${target} PRIVATE blocked_fused mp_micro ascendcl pthread)
+    target_link_libraries(${target} PRIVATE blocked_fused mp_micro mp_ring ascendcl pthread)
 endfunction()
 svd_link_runtime(jacobi_svd_main)
 

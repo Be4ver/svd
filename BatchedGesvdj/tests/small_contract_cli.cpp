@@ -1,4 +1,4 @@
-#include "small_task_queue.hpp"
+#include "small_path_contract.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -24,13 +24,6 @@ int main() {
     assert(SmallResidentPanelFloats(16, 4, 16) == 512);
     assert(SmallResidentPanelFloats(24, 4, 24) == 1152);
     assert(SmallResidentPaddedWidth(32, 2, 1) == 2);
-    assert(SmallUseResidentDirect(32, 64));
-    assert(SmallUseResidentDirect(32, 128));
-    assert(!SmallUseResidentDirect(32, 256));
-    assert(SmallUseResidentDirect(32, 4096, 1));
-    assert(!SmallUseResidentDirect(32, 64, 2));
-    assert(SmallUseResidentDirect(16, 4096));
-    assert(SmallUseResidentDirect(8, 64));
     for (int width : {2, 4, 8}) {
         constexpr int pairs = 16;
         const int field = pairs * width;
@@ -64,7 +57,6 @@ int main() {
     assert(SmallResidentNormRingSourceIndex(12, 4, 47, 0) == -1);
     assert(SmallResidentNormRingSourceIndex(12, 4, 64, 96) == -1);
 
-    // These regions survive across queue Gram / resident Q / sort transitions.
     // Sorting and persistent angle indices cannot alias a live Q panel.
     assert(SmallSort32ScratchStartFloats(32) >= SmallResidentOrder32LiveEndFloats());
     assert(SmallSort32UbRequiredFloats(32, 8) <= 184 * 1024 / 4);
@@ -97,17 +89,6 @@ int main() {
     assert(!SmallResidentRowReorderSweepSupported(24, 3));
     assert(SmallUbBatchWidth(7) == 0);
     assert(SmallUbBatchWidth(64) == 0);
-    assert(SmallQueueInitialState(8) == kQueueTailReady);
-    assert(SmallQueueInitialState(16) == kQueueTailReady);
-    assert(SmallQueueInitialState(32) == kQueueGramReady);
-    assert(SmallQueueInitialState(8, 0) == kQueueTailReady);
-    assert(SmallQueueInitialState(16, 0) == kQueueTailReady);
-    assert(SmallQueueInitialState(16, 1) == kQueueGramReady);
-    assert(SmallQueueInitialState(32, 0) == kQueueTailReady);
-    assert(SmallQueueInitialState(32, 5) == kQueueGramReady);
-    assert(SmallQueueInitialState(24) == kQueueTailReady);
-    assert(SmallGramPreludeSweepTarget(24) == 0);
-    assert(SmallGramPreludeSweepTarget(32) == 4);
 
     assert(SmallPaddedCols(1) == 8);
     assert(SmallPaddedCols(8) == 8);
@@ -361,54 +342,6 @@ int main() {
         assert(fixedMap.row0 >= 0 && fixedMap.row1 >= 0);
     }
 
-    // All supported orders enter Resident Tail directly; Order8 retains its
-    // three-sweep minimum inside the direct path.
-    for (const int32_t order : {8, 16, 24, 32}) {
-        const int32_t target = order == 32 ? 4 : 0;
-        assert(SmallGramPreludeSweepTarget(order) == target);
-        if (target == 0) {
-            assert(SmallQueueInitialState(order) == kQueueTailReady);
-            assert(SmallQueueInitialState(order, 0) == kQueueTailReady);
-            if (order == 8)
-                assert(SmallQueueInitialState(order, 1) == kQueueTailReady);
-            else
-                assert(SmallQueueInitialState(order, 1) == kQueueGramReady);
-            assert(SmallQueueGramSweepCount(0, order, 0, 100, false) == 0);
-            assert(SmallQueueGramSweepCount(999, order, 0, 10, false) == 0);
-            assert(!ShouldEnterResidentTail(0, order, 0, 100));
-            continue;
-        }
-        assert(SmallQueueGramSweepCount(0, order, 0, 100, false) == target);
-        assert(SmallQueueGramSweepCount(999, order, 0, 10, false) == target);
-        assert(SmallQueueGramSweepCount(0, order, target - 1, 10, false) == 1);
-        assert(SmallQueueGramSweepCount(999, order, 2, 10, true) ==
-            (target > 2 ? target - 2 : 0));
-        assert(SmallQueueGramSweepCount(0, order, 0, target - 1, false) == target - 1);
-        assert(SmallQueueGramSweepCount(0, order, 10, 10, false) == 0);
-        assert(!ShouldEnterResidentTail(0, order, target - 2, 100));
-        assert(ShouldEnterResidentTail(0, order, target - 1, 100));
-        assert(ShouldEnterResidentTail(999, order, target - 1, 100));
-        assert(!ShouldEnterResidentTail(999, order, target - 1, target));
-        assert(SmallQueueActionForResult(0, order, false, target - 2, 100) ==
-            SmallQueueAction::ApplyAndRequeue);
-        assert(SmallQueueActionForResult(0, order, false, target - 1, 100) ==
-            SmallQueueAction::ApplyAndResidentTail);
-        assert(SmallQueueActionForResult(999, order, false, target - 1, 100) ==
-            SmallQueueAction::ApplyAndResidentTail);
-        assert(SmallQueueActionForResult(0, order, false, target - 2, target - 1) ==
-            SmallQueueAction::ApplyAndFinalize);
-        const int32_t sharedBatchCount = SmallQueueGramSweepCount(0, order,
-            target - 2, 100, false);
-        assert(sharedBatchCount == 2);
-        // Queue members with different sweep progress receive the same AIV
-        // batch work, then the AIC routes each member by its own fixed count.
-        assert(SmallQueueActionForResult(0, order, false,
-            (target - 2) + sharedBatchCount - 1, 100) ==
-            SmallQueueAction::ApplyAndResidentTail);
-        assert(SmallQueueActionForResult(0, order, false,
-            sharedBatchCount - 1, 100) == SmallQueueAction::ApplyAndRequeue);
-    }
-
     // Initialization loads all logical input rows in one padded copy while
     // placing each row at the fixed 32-float UB stride.
     for (int32_t rows = 1; rows <= 32; ++rows) {
@@ -446,19 +379,6 @@ int main() {
     assert(SmallResidentTailWidth(8) * 8 * (32 + 8) <= 4 * 32 * 8 * 8);
     assert(SmallResidentTailWidth(16) * 16 * (32 + 16) <= 4 * 16 * 16 * 16);
     assert(SmallResidentTailWidth(32) * 32 * (32 + 32) <= 4 * 8 * 32 * 32);
-
-    // A lane has one full UB batch and a one-item tail at the next head.
-    for (const int32_t width : {32, 16, 8}) {
-        const int32_t depth = 2 * width + 1;
-        assert(SmallQueueIsBatchHead(0, width));
-        assert(SmallQueueBatchCount(0, depth, width) == width);
-        const int32_t tailHead = 2 * width;
-        assert(SmallQueueIsBatchHead(tailHead, width));
-        assert(SmallQueueBatchCount(tailHead, depth, width) == 1);
-        assert(!SmallQueueIsBatchHead(2, width));
-        assert(SmallQueueBatchSlot(0, width - 1) == 2 * (width - 1));
-        assert(SmallQueueBatchSlot(tailHead, 0) == tailHead);
-    }
 
     // Resident-tail chunks can be smaller than K after a mixed convergence batch.
     assert(ResidentTailChunkCount(1, 16) == 1);
@@ -519,16 +439,17 @@ int main() {
     assert(SmallAicProfileLine(-1) == -1);
     assert(SmallAicProfileLine(20) == -1);
 
-    // Descriptor words use a literal 64-byte line with mailbox followed by payload.
-    const int64_t descriptorWords[8] = { 6, 0x102030405LL, 17, 23, 1, 29, 3, 31 };
-    const SmallQueueDescriptor descriptor = DecodeSmallQueueDescriptor(descriptorWords);
-    assert(descriptor.mailbox == 6);
-    assert(descriptor.entry.ticket == 0x102030405LL);
-    assert(descriptor.entry.matrix == 17);
-    assert(descriptor.entry.sweep == 23);
-    assert(descriptor.entry.lane == 1);
-    assert(descriptor.entry.activeRotations == 29);
-    assert(descriptor.entry.state == 3);
-    assert(descriptor.entry.sweepsProcessed == 31);
-
+    assert(!SmallUsePaddedQr(12,16,640));
+    assert(SmallUsePaddedQr(13,16,1));
+    assert(SmallUsePaddedQr(19,22,1));
+    assert(!SmallUsePaddedQr(17,32,40));
+    assert(SmallUsePaddedQr(17,32,41));
+    assert(!SmallUsePaddedQr(16,32,640));
+    for (int m=1;m<=32;++m) for(int n=1;n<=32;++n) {
+        for(int b : {1,40,41,641}) if(SmallUsePaddedQr(m,n,b)) {
+            int d=SmallPaddedCols(n);
+            assert(d>=m && d>=n && (d==16 || d==24 || d==32));
+            assert(SmallResidentTailWidth(d,d)*m<=256);
+        }
+    }
 }

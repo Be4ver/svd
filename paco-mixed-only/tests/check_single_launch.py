@@ -59,10 +59,12 @@ def main():
                 for path in root.rglob('op_summary*.csv'):
                     with path.open(encoding='utf-8-sig') as f:
                         rows.extend(csv.DictReader(f))
-                expected = 'mp_micro' if max(m, n) <= 32 else 'blocked_jacobi_fused'
+                data = json.loads((root / 'metrics.json').read_text())
+                expected = {'aiv_ring': 'mp_ring', 'aiv_narrow': 'mp_micro',
+                            'aiv_vector_norm': 'mp_micro', 'aiv_givens_compensated': 'mp_micro'
+                            }.get(data['algorithm'], 'blocked_jacobi_fused')
                 if len(rows) != 1 or rows[0]['Op Name'] != expected:
                     raise RuntimeError((m, n, [r['Op Name'] for r in rows]))
-                data = json.loads((root / 'metrics.json').read_text())
                 if not data['converged'] or (kind != 'zero' and len(data['runs']) != repeat):
                     raise RuntimeError((m, n, data))
                 if kind == 'rank' and data['basis_completion_vectors'] <= 0:

@@ -27,7 +27,9 @@ __aicore__ inline void SquareAngles(LocalTensor<float> params, LocalTensor<uint8
     auto cs = params[11 * pitch], sn = params[12 * pitch], one = params[13 * pitch];
     auto accum = params[14 * pitch], active = params[15 * pitch];
 
-    Mul(thr, a, b, mask, repeats, bin);
+    Maxs(thr, a, kMinGramDiagonal, mask, repeats, un);
+    Maxs(h, b, kMinGramDiagonal, mask, repeats, un);
+    Mul(thr, thr, h, mask, repeats, bin);
     Sub(d, b, a, mask, repeats, bin);
     Muls(v, c, 0x1p40f, mask, repeats, un);
     Sqrt(thr, thr, mask, repeats, un);
@@ -112,6 +114,8 @@ __aicore__ inline LocalTensor<float> SingleMaxExcess(LocalTensor<float> src, Loc
         WholeReduceSum(partners[(delta - 1) * N], products, N, N, 1, 1, N / 8);
     }
 
+    Maxs(norms, norms, kMinGramDiagonal, N);
+    Maxs(partners, partners, kMinGramDiagonal, count);
     Mul(bounds, norms, partners, uint64_t(N), rows, {1, 1, 1, N / 8, 0, N / 8});
     Abs(dots, dots, count);
     Sqrt(bounds, bounds, count);

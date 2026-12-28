@@ -1,101 +1,89 @@
 #pragma once
 
 #include "contract.hpp"
-#include "postprocess.hpp"
+#include "../../../small_complex.hpp"
 #include <vector>
 
 namespace bcj {
 
+// One matrix per launch. The row transformation H supplies U for a
+// wide or square input and V^H for a tall input. Only append it if used.
 struct Plan {
-    int m, n, k, cols, order, length, width, panels, chunkPanels, plane, normSize;
-    bool vectors, withU, withH, normalize;
+    int m, n, k, cols, order, length, plane, normSize;
+    bool vectors, withU, withVh, withH, normalize, narrow;
 
-    Plan(int rows, int columns, int batch, bool valuesOnly, bool computeU, int requestedWidth)
+    Plan(int rows, int columns, bool computeU, bool computeVh)
         : m(rows), n(columns), k(std::min(m, n)), cols((std::max(m, n) + 7) / 8 * 8),
-          order((k + 1) / 2 * 2), vectors(!valuesOnly), withU(computeU),
-          withH(withU || (vectors && m > n)), normalize(withU || (vectors && m <= n))
+          order((k + 1) / 2 * 2), vectors(computeU || computeVh),
+          withU(computeU), withVh(computeVh), withH(m > n ? computeVh : computeU),
+          normalize(m > n ? computeU : computeVh)
     {
+        if(k==1) {
+            // The short-side unit vector is the scalar one. Its plane and
+            // the usual second, dummy row are unnecessary.
+            withH=false;
+            order=1;
+        }
+        narrow=(cols<=32 && k==5) || (cols>32 && k>1 && !UseRing(cols,k,true));
+        if(narrow) order=k;
         length = cols + (withH ? (k + 7) / 8 * 8 : 0);
-        const int capacity = kPitch / (order / 2);
-        if (requestedWidth < 0 || requestedWidth > capacity)
-            throw std::invalid_argument("panel width exceeds pair capacity");
-        const auto divideUp = [](int a, int b) { return 1 + (a - 1) / b; };
-        // Balance the last wave without sacrificing workers on small batches.
-        const int waves = divideUp(batch, capacity * kWorkers);
-        width = requestedWidth ? requestedWidth : divideUp(batch, waves * kWorkers);
-        panels = divideUp(batch, width);
-        plane = width * order * length;
-        normSize = divideUp(width * order, 8) * 8;
-        // Bound packed input/output to 32 MiB each, cutting only at wave boundaries.
-        const int waveBytes = 2 * plane * kWorkers * sizeof(float);
-        chunkPanels = std::min(panels, (32 * 1024 * 1024 / waveBytes) * kWorkers);
+        plane = order * length;
+        normSize = (order + 7) / 8 * 8;
+        if (order / 2 > kPitch || (k > 1 && plane > kPlane && !Narrow(cols,k,true)) || cols > 8192)
+            throw std::invalid_argument("micro panel exceeds the AIV workspace");
     }
 };
 
 struct Chunk {
     Plan plan;
-    std::vector<Complex> input, u, vh;
+    std::vector<Complex> u, vh;
     std::vector<float> packed, rawNorms, sigma;
-    std::vector<double> scales;
-    std::vector<uint64_t> trace;
+    double scale;
 
-    explicit Chunk(Plan p) : plan(p)
+    Chunk(Plan p, const std::vector<Complex>& input, double peak)
+        : plan(p), u(p.withU ? p.m * p.k : 0), vh(p.withVh ? p.k * p.n : 0),
+          packed(2 * p.plane, 0.f), sigma(p.k),
+          scale(peak ? std::ldexp(1.0, std::ilogb(peak) - (p.narrow?0:39)) : 1.0)
     {
-        const size_t count = p.chunkPanels * p.width;
-        input.resize(count * p.m * p.n);
-        packed.resize(p.chunkPanels * 2 * p.plane);
-        rawNorms.resize(p.chunkPanels * p.normSize);
-        sigma.resize(count * p.k);
-        if (p.withU) u.resize(count * p.m * p.k);
-        if (p.vectors) vh.resize(count * p.k * p.n);
-        scales.resize(count);
-        trace.resize(p.chunkPanels * TraceWords);
+        // CheckAndMax already validated the complete complex input.
+        // The narrow solver uses [1, 2). Other panels use [2^39, 2^40).
+        const double inv = 1.0 / scale;
+        for (int r = 0; r < p.k; ++r) {
+            float* row = packed.data() + r * p.length;
+            for (int j = 0; j < std::max(p.m, p.n); ++j) {
+                const auto x = p.m > p.n ? std::conj(input[j * p.n + r]) : input[r * p.n + j];
+                row[j] = static_cast<float>(x.real() * inv);
+                row[p.plane + j] = static_cast<float>(x.imag() * inv);
+            }
+            if (p.withH) row[p.cols + r] = 1.0f;
+        }
     }
 
-    void Pack(int count, int panels)
+    void Unpack(float weakRelative)
     {
         const auto& p = plan;
-        std::fill_n(packed.data(), panels * 2 * p.plane, 0.0f);
-        const int size = p.m * p.n;
-        for (int i = 0; i < count; ++i) {
-            const auto* a = input.data() + i * size;
-            float peak = 0;
-            for (int j = 0; j < size; ++j) {
-                if (!std::isfinite(a[j].real()) || !std::isfinite(a[j].imag()))
-                    throw std::invalid_argument("nonfinite complex input");
-                peak = std::max(peak, std::max(std::abs(a[j].real()), std::abs(a[j].imag())));
-            }
-            // Leave headroom on both sides of the FP32 exponent range. The
-            // largest component is in [2^39,2^40), so ||X||_F^2 < 2^91.
-            scales[i] = peak ? std::ldexp(1.0, std::ilogb(peak) - 39) : 1.0;
-            const double inv = 1.0 / scales[i];
-            auto* base = packed.data() + (i / p.width) * 2 * p.plane + (i % p.width) * p.length;
-            for (int r = 0; r < p.k; ++r) {
-                float* row = base + r * p.width * p.length;
-                for (int j = 0; j < std::max(p.m, p.n); ++j) {
-                    const auto x = p.m > p.n ? std::conj(a[j * p.n + r]) : a[r * p.n + j];
-                    row[j] = static_cast<float>(x.real() * inv);
-                    row[p.plane + j] = static_cast<float>(x.imag() * inv);
+        if(p.k==1) {
+            const double s=rawNorms[0]*scale;
+            if(!(s>=0. && s<=std::numeric_limits<float>::max()))
+                throw std::overflow_error("invalid vector norm or singular value exceeds FP32");
+            sigma[0]=float(s);
+            const bool tall=p.m>p.n;
+            if(p.withU && !tall) u[0]=1.f;
+            if(p.withVh && tall) vh[0]=1.f;
+            if(p.normalize) {
+                auto& factor=tall?u:vh;
+                for(int j=0;j<std::max(p.m,p.n);++j) {
+                    const Complex z(packed[j],packed[p.plane+j]);
+                    if(!std::isfinite(z.real()) || !std::isfinite(z.imag()))
+                        throw std::runtime_error("invalid normalized vector");
+                    factor[j]=tall?std::conj(z):z;
                 }
-                if (p.withH) row[p.cols + r] = 1.0f;
             }
+            return;
         }
-    }
-
-    void Unpack(int count, bool sort, float weakRelative)
-    {
-        const auto& p = plan;
-        for (int i = 0; i < count; ++i) {
-            const int panel = i / p.width, lane = i % p.width;
-            float norms[32];
-            for (int r = 0; r < p.k; ++r)
-                norms[r] = rawNorms[panel * p.normSize + r * p.width + lane];
-            const float* base = packed.data() + panel * 2 * p.plane + lane * p.length;
-            FinishMatrix(p.m, p.n, norms, base, base + p.plane, p.width * p.length,
-                scales[i], sort, sigma.data() + i * p.k,
-                p.withU ? u.data() + i * p.m * p.k : nullptr,
-                p.vectors ? vh.data() + i * p.k * p.n : nullptr, weakRelative);
-        }
+        FinishMatrix(p.m, p.n, rawNorms.data(), packed.data(), packed.data() + p.plane, p.length,
+                     scale, true, sigma.data(), p.withU ? u.data() : nullptr,
+                     p.withVh ? vh.data() : nullptr, p.narrow?1.e-7f:kMinPivotNorm, weakRelative);
     }
 };
 } // namespace bcj

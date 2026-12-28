@@ -1,53 +1,54 @@
 #pragma once
 
-#include "aclrtlaunch_batched_cgesvdj.h"
+#include "aclrtlaunch_cgesvdj_micro.h"
 #include "micro/panel.hpp"
 
 // The width-one BatchedCgesvdj panel runs on one AIV, with no MIX launch.
 // The standalone copy in micro/ also keeps cgesvdj's separate final check
 // and weak-vector completion threshold. Only the last result is unpacked.
-static int RunMicro(const Config& c,const std::vector<Complex>& raw) {
-    const bcj::Plan p(c.m,c.n,1,!c.wantU && !c.wantVh,c.wantU,1);
-    bcj::Chunk chunk(p);
-    chunk.input=raw;
-    chunk.Pack(1,1);
-    const int flags=int(p.vectors) | (int(p.normalize)<<1);
-    Runtime runtime(c.device);
-    Buffer input(chunk.packed.size()*sizeof(float)),output(p.vectors?input.bytes:64),
-           norms(p.normSize*sizeof(float)),status(bcj::TraceWords*sizeof(uint64_t));
+static int RunMicro(const Config& c,const std::vector<Complex>& raw,double peak,Runtime& runtime) {
+    const bcj::Plan p(c.m,c.n,c.wantU,c.wantVh);
+    bcj::Chunk chunk(p,raw,peak);
+    const int flags=int(p.vectors) | (int(p.normalize)<<1) | (int(p.narrow)<<2);
+    Buffer input(chunk.packed.size()*sizeof(float),Buffer::Overwrite),
+           output(p.vectors?input.bytes:64,Buffer::Overwrite),
+           norms(p.normSize*sizeof(float),Buffer::Overwrite),
+           status(c.repeat*bcj::TraceWords*sizeof(uint64_t),Buffer::Overwrite);
     input.Upload(chunk.packed.data());
     Event begin,end;
     struct Run { float ms; int sweeps; bool converged; };
     std::vector<Run> runs;
     bool allConverged=true;
+    ACL(aclrtMemset(status.ptr,status.bytes,0xff,status.bytes));
+    ACL(aclrtRecordEvent(begin.value,runtime.stream));
+    ACL(aclrtlaunch_cgesvdj_micro(1,runtime.stream,input.ptr,norms.ptr,
+        p.vectors?output.ptr:nullptr,status.ptr,p.order,p.cols,p.length,
+        c.sweeps,c.tolerance,flags,c.repeat));
+    ACL(aclrtRecordEvent(end.value,runtime.stream));
+    ACL(aclrtSynchronizeStream(runtime.stream));
+    float launchMs=0;
+    ACL(aclrtEventElapsedTime(&launchMs,begin.value,end.value));
+    const auto records=status.Download<uint64_t>();
     for(int rep=0;rep<c.repeat;++rep) {
-        ACL(aclrtMemset(status.ptr,status.bytes,0xff,status.bytes));
-        ACL(aclrtRecordEvent(begin.value,runtime.stream));
-        ACL(aclrtlaunch_batched_cgesvdj(1,runtime.stream,input.ptr,norms.ptr,
-            p.vectors?output.ptr:nullptr,status.ptr,1,1,p.order,p.cols,p.length,1,
-            c.sweeps,c.tolerance,flags));
-        ACL(aclrtRecordEvent(end.value,runtime.stream));
-        ACL(aclrtSynchronizeStream(runtime.stream));
-        float ms=0;
-        ACL(aclrtEventElapsedTime(&ms,begin.value,end.value));
-        chunk.trace=status.Download<uint64_t>();
-        const auto& t=chunk.trace;
+        const auto* t=records.data()+rep*bcj::TraceWords;
+        const float ms=c.repeat==1?launchMs:
+            (t[bcj::LoadCycles]+t[bcj::SolveCycles]+t[bcj::NormalizeCycles]+t[bcj::StoreCycles])/50000.f;
         if(t[bcj::PanelId] || t[bcj::WorkerId] || t[bcj::Sweeps]>uint64_t(c.sweeps))
             throw std::runtime_error("invalid micro AIV completion");
         runs.push_back({ms,int(t[bcj::Sweeps]),t[bcj::LastRotations]==0});
         allConverged=allConverged && runs.back().converged;
     }
     chunk.rawNorms=norms.Download<float>();
-    if(p.vectors) chunk.packed=output.Download<float>();
-    chunk.Unpack(1,true,c.weak);
+    if(p.vectors && (p.k!=1 || p.normalize)) chunk.packed=output.Download<float>();
+    chunk.Unpack(c.weak);
     const auto* s=chunk.rawNorms.data();
-    const float cutoff=*std::max_element(s,s+p.k)*c.weak;
+    const float cutoff=std::max(p.narrow?1.e-7f:bcj::kMinPivotNorm,*std::max_element(s,s+p.k)*c.weak);
     const auto weak=p.normalize?std::count_if(s,s+p.k,[cutoff](float x){return x<=cutoff;}):0;
     fs::create_directories(c.output);
     Write(c.output/"sigma.bin",chunk.sigma);
     if(c.wantU) Write(c.output/"U.bin",chunk.u); else fs::remove(c.output/"U.bin");
     if(c.wantVh) Write(c.output/"Vh.bin",chunk.vh); else fs::remove(c.output/"Vh.bin");
-    const auto& t=chunk.trace;
+    const auto* t=records.data()+(c.repeat-1)*bcj::TraceWords;
     const auto& last=runs.back();
     const int tasks=(last.sweeps+1)*p.k*(p.k-1)/2;
     std::ofstream trace(c.output/"trace.csv");
@@ -68,11 +69,11 @@ static int RunMicro(const Config& c,const std::vector<Complex>& raw) {
              "\n  \"coarse_sweeps\": 0, \"coarse_hf32\": false, \"band_cycle\": false, \"coarse_tolerance\": "
            <<c.coarseTolerance<<",\n  \"rows\": "<<c.m<<", \"cols\": "<<c.n
            <<", \"cores\": 1, \"aiv_count\": 1, \"aic_count\": 0, \"wide_conjugate_transpose\": "<<(c.m>c.n)
-           <<",\n  \"cube_refresh\": false, \"kernel_launches\": "<<c.repeat
+           <<",\n  \"cube_refresh\": false, \"kernel_launches\": 1, \"launch_ms\": "<<launchMs
            <<", \"tolerance\": "<<c.tolerance<<", \"weak_relative\": "<<c.weak
-           <<",\n  \"scale_exponent\": "<<std::ilogb(chunk.scales[0])<<", \"timer_hz\": 50000000,"
+           <<",\n  \"scale_exponent\": "<<std::ilogb(chunk.scale)<<", \"timer_hz\": 50000000,"
            <<" \"sweeps\": "<<last.sweeps<<", \"converged\": "<<last.converged
-           <<", \"completed_weak_columns\": "<<weak<<",\n  \"runs\": [";
+           <<", \"completed_weak_columns\": "<<weak<<", \"completion_qr\": false,\n  \"runs\": [";
     for(size_t i=0;i<runs.size();++i) {
         if(i) metrics<<',';
         metrics<<"{\"kernel_ms\":"<<runs[i].ms<<",\"sweeps\":"<<runs[i].sweeps

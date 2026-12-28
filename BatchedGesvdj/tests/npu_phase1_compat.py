@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise odd shapes, queue tails, and legacy CLI modes on 910B3."""
+"""Exercise odd shapes, partial panels, and legacy CLI modes on 910B3."""
 import argparse
 import json
 from pathlib import Path

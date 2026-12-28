@@ -63,7 +63,7 @@ inline void CheckProjection(const Buffer& status,int mn,int nn,bool packed) {
 }
 } // namespace triangular
 
-static int RunTriangularSvd(const Config& requested) {
+static int RunTriangularSvd(const Config& requested,svd_cli::Session<Runtime>& session) {
     using namespace triangular;
     using toms25::Check;
     // Solve the taller orientation. The user's flags still describe A.
@@ -77,12 +77,13 @@ static int RunTriangularSvd(const Config& requested) {
     const auto layoutPlan=PlanRectangular(m,k);
     const int n=layoutPlan.width;
     const auto input=toms25::Read(c.input+"/A_batch.bin",size_t(m)*k);
-    Runtime runtime(c.device);
+    Runtime& runtime=session.Get(c.device);
     const auto stream=runtime.stream;
     if (Cores(c.device,ACL_DEV_ATTR_AICORE_CORE_NUM)!=20 ||
         Cores(c.device,ACL_DEV_ATTR_VECTOR_CORE_NUM)!=40)
         throw std::runtime_error("mixed requires 20 AIC / 40 AIV");
     const bool sortRows=OrderInputRows(c.rowOrder);
+    if(k==1 || (c.adaptive && bcj::Narrow(m,k,false))) return RunSmall(requested,input,k,stream,false);
     if(const int order=MicroOrder(m,k)) return RunSmall(requested,input,order,stream,sortRows);
 
     const size_t mn=static_cast<size_t>(m)*n, nn=static_cast<size_t>(n)*n;
@@ -93,11 +94,13 @@ static int RunTriangularSvd(const Config& requested) {
         c.basisProduct=k>=1024?BasisProduct::StructuredFp32:BasisProduct::Fp32;
     const bool tall=m>n,qrSeed=layoutPlan.qrSeed,packed=layoutPlan.packed;
     const bool polish=c.useMicroFinish && c.computeVt;
-    const auto product=PlanBasis(c.basisProduct,k,qrSeed);
-    const int maxSteps=tune && !c.manualSteps?(k<=5120?2:3):c.projectionSteps;
+    const auto product=PlanBasis(c.basisProduct,k,qrSeed,tune && !c.manualProduct);
+    const int maxSteps=tune && !c.manualSteps?
+        (k>5120 || (m==k && k==4096)?3:2):c.projectionSteps;
     const int maxCap=qrSeed?0:((tune && !c.fixedSeed) || legacy?4:c.mpFp16MaxSweeps);
-    const bool compact=tall && c.computeU && maxSteps>1;
-    const size_t mp=(m+63)/64*64,np=(n+63)/64*64,pm=mp*np,pn=np*np;
+    const bool mayProjectR=input_plan::ProjectR(m,k,tune?input_plan::Adaptive:input_plan::None);
+    const int accumulated=tall && c.computeU?maxSteps-int(!mayProjectR):0;
+    const size_t mp=paco::ProductExtent(m,n),np=paco::ProductExtent(n,n),pm=mp*np,pn=np*np;
     // Keep the input intact for device repetitions. Reuse projection digit
     // storage for Jacobi scratch and the partials for Qout, then the long side.
     StageStorage slots(StageStorageLayout::ForProjection(pm,pn,pm,false,packed));
@@ -105,17 +108,19 @@ static int RunTriangularSvd(const Config& requested) {
     Buffer times(size_t(c.repeat)*paco::stride),descriptor(sizeof(paco::Solve));
     Buffer b0(nn*4),b1(qrSeed?0:nn*4),w(nn*4),q(nn*4);
     Buffer l0((!tall || c.computeU)?mn*4:0),l1(!tall?nn*4:0);
-    Buffer z0(compact?nn*4:0),z1(compact && maxSteps>2?nn*4:0);
-    Buffer projected(tall?mn*4:0),triangle(tall && !qrSeed?nn*4:0);
+    Buffer z0(accumulated>0?nn*4:0),z1(accumulated>1?nn*4:0);
+    // For A V, all digits have been packed and synchronized before the
+    // first merge. Reuse A for the result and the expired basis W for R.
+    Buffer projected(tall?mn*4:0,&a),triangle(tall && !qrSeed?nn*4:0,&w);
     Buffer x(pm*4),y((wide && c.computeU?pm:pn)*4),z((m!=mp || k!=np)?pm*4:0);
     Buffer ordered(c.computeU || polish?nn*4:0,&w);
     Buffer u(c.computeU?mn*4:0,&slots.partial);
     Buffer shortResult((qrSeed || wide) && c.computeVt?nn*4:0,&b0);
     Buffer nullQ(c.computeVt?size_t(k)*k*4:0,&y);
-    Buffer mergeDone((packed?3:9)*40*64),scaleDone(9*64),rightDone(polish?40*64:0);
+    Buffer mergeDone((packed?3:projection_contract::kDigits+2)*40*64),scaleDone(9*64),rightDone(polish?40*64:0);
     Buffer sortedDone(c.computeU && !c.useMicroFinish?40*32:0);
     Buffer microDone(c.useMicroFinish?32:0),rawSigma(c.useMicroFinish?64*4:0);
-    NativeHouseholderQr initial(a.ptr,tall?nullptr:l0.ptr,b0.ptr,m,n,x,slots,
+    NativeHouseholderQr initial(a.ptr,tall && !mayProjectR?nullptr:l0.ptr,b0.ptr,m,n,x,slots,
                                 false,false,sortRows,c.qrForm);
     using QR=NativeHouseholderQr;
     auto transposeQr=[&](void* in,void* out,int size) {
@@ -189,15 +194,49 @@ static int RunTriangularSvd(const Config& requested) {
         WriteZero(c,requested,prep,launchMs,parts,raw,a);
         return 0;
     }
+    if(ticks[paco::OuterProduct]) {
+        std::ofstream out(c.output+"/metrics.json");
+        out<<std::setprecision(9)
+           <<R"({"algorithm":"rank_one","plan":"adaptive","plan_reason":"rank-one","kernel_launches":1)"
+           <<R"(,"stream_includes_prepare":true,"device_resident":true,"converged":true,"basis_steps":0)"
+           <<R"(,"basis_product":"none","fp16_cap":0,"logical_k":)"<<k<<",\"working_k\":"<<k
+           <<",\"launch_ms\":"<<launchMs<<",\"compute_u\":"<<(requested.computeU?"true":"false")
+           <<",\"compute_vt\":"<<(requested.computeVt?"true":"false");
+        prep.Timings(out);
+        out<<",\"runs\":[";
+        std::vector<float> samples;
+        for(int rep=0;rep<c.repeat;++rep) {
+            const auto* t=ticks.data()+size_t(rep)*paco::Slots;
+            if(t[paco::Completed]!=paco::version || !t[paco::OuterProduct] || t[paco::End]<=t[paco::Begin])
+                throw std::runtime_error("invalid rank-one completion");
+            const float ms=c.repeat==1?launchMs:(t[paco::End]-t[paco::Begin])/50000.f;
+            samples.push_back(ms);
+            out<<(rep?",":"")<<R"({"stage1_sweeps":0,"stage3_sweeps":0,"stage3_converged":true)"
+               <<",\"total_stream_ms\":"<<ms<<"}";
+        }
+        out<<"],\"stream_ms\":[";
+        for(int i=0;i<c.repeat;++i) out<<(i?",":"")<<samples[i];
+        out<<"]";
+        const auto* last=ticks.data()+size_t(c.repeat-1)*paco::Slots;
+        SaveOutputs(c.output,high.sigma,shortSide,c.computeU?&u:nullptr,m,k,wide,out,
+                    shortSide?k-1:0,shortSide?(last[paco::End]-last[paco::Restored])/50000.f:0.f);
+        out<<"}\n";
+        if(!out) throw std::runtime_error("rank-one metrics write failed");
+        return 0;
+    }
     int cap=p.cap<0?prep.fields[input_plan::Cap]:p.cap;
     int steps=p.steps<0?prep.fields[input_plan::Steps]:p.steps;
     if(cap<0 || cap>maxCap || steps<1 || steps>maxSteps)
         throw std::runtime_error("invalid device adaptive schedule");
+    if(!cap && steps==1 && input_plan::DirectAfterQr(
+           m,k,p.steps,p.cap,prep.fields[input_plan::ReasonId]))
+        steps=0;
     initial.CheckCompletion();
-    if(basis) basis->CheckCompletion();
-    if(right) right->CheckCompletion();
-    const int panel=refresh?refresh->CheckCompletion():0;
-    CheckProjection(mergeDone,pm,pn,packed);
+    if(basis && steps) basis->CheckCompletion();
+    const bool projectR=input_plan::ProjectR(m,k,p.probe,prep.fields[input_plan::ReasonId]);
+    if(right && !projectR) right->CheckCompletion();
+    const int panel=refresh && !projectR?refresh->CheckCompletion():0;
+    if(steps) CheckProjection(mergeDone,projectR?pn:pm,pn,packed);
     const int actualSeed=cap?seed->Completion().first:0;
     int refined=0,weak=ticks[ticks.size()-paco::Slots+paco::Weak];
     if(p.micro) MicroCompletion(microDone,c.sweeps,refined);
@@ -221,13 +260,17 @@ static int RunTriangularSvd(const Config& requested) {
         <<",\"logical_k\":"<<k<<",\"working_k\":"<<n
         <<",\"plan\":\""<<(c.adaptive?"adaptive":"legacy")<<"\""
         <<",\"plan_reason\":\""<<input_plan::Name(prep.fields[input_plan::ReasonId])<<"\""
+        <<",\"weak_pivots\":"<<prep.fields[input_plan::WeakPivots]
         <<",\"sample_max_cos\":"<<prep.Value(input_plan::MaxCos)<<",\"sample_small\":"<<prep.fields[input_plan::Small]
         <<",\"fp16_mode\":\""<<(tune && !c.fixedSeed?"adaptive":c.autoSeed?"auto":c.fixedSeed?"fixed":"default")<<"\""
         <<",\"fp16_score\":"<<prep.Value(input_plan::Score)<<",\"fp16_policy_ms\":0"
-        <<",\"fp16_cap\":"<<cap
+        <<",\"fp16_cap\":"<<cap<<",\"fp32_block\":"<<c.mpFp32Block
+        <<",\"product_rows\":"<<mp<<",\"product_cols\":"<<np
         <<",\"basis_steps\":"<<(qrSeed?0:steps)
         <<",\"basis_requested\":\""<<BasisName(c.basisProduct)<<"\""
-        <<",\"basis_product\":\""<<(qrSeed?"none":BasisName(product))<<"\""
+        <<",\"basis_product\":\""<<(qrSeed || !steps?"none":BasisName(product))<<"\""
+        <<",\"direct_after_qr\":"<<(!steps?"true":"false")
+        <<",\"project_r\":"<<(projectR && steps?"true":"false")
         <<",\"qr_seed\":"<<(qrSeed?"true":"false")<<",\"direct_factor\":"<<(qrSeed?"true":"false")
         <<",\"packed_projection\":"<<(packed?"true":"false")
         <<",\"band_passes\":"<<c.band.passes<<",\"band_width\":"<<c.band.width
@@ -243,7 +286,11 @@ static int RunTriangularSvd(const Config& requested) {
         if(t[Completed]!=paco::version || t[Sweeps]<=c.band.passes || t[Sweeps]>c.sweeps ||
            t[SeedSweeps]>cap || (cap && !t[SeedSweeps]) || (p.low.fixed && t[SeedSweeps]!=cap) ||
            t[Converged]<0 || t[Converged]>1 || t[Weak]<0 || t[Weak]>k)
-            throw std::runtime_error("invalid device solve timeline");
+            throw std::runtime_error("invalid device solve timeline at repeat "+std::to_string(rep)+
+                ", version="+std::to_string(t[Completed])+", sweeps="+std::to_string(t[Sweeps])+
+                ", band="+std::to_string(c.band.passes)+", seed="+std::to_string(t[SeedSweeps])+
+                ", cap="+std::to_string(cap)+", convergence="+std::to_string(t[Converged])+
+                ", weak="+std::to_string(t[Weak]));
         converged=converged && t[Converged];
         const float total=c.repeat==1?launchMs:ms(Begin,End);
         samples.push_back(total);
@@ -264,9 +311,10 @@ static int RunTriangularSvd(const Config& requested) {
                        <<"\",\"w_ms\":"<<ms(prev,at+2);
                 if(kind!=BasisProduct::Fp32) {
                     bool gram=i || !cap;
-                    float pack=kind==BasisProduct::Rot128?ms(prev,at):0;
-                    float mirror=gram?ms(at+1,at+2):0;
-                    metrics<<",\"reuse_pack\":"<<(pack?"true":"false")<<",\"pack_ms\":"<<pack
+                    const bool padded=kind==BasisProduct::StructuredFp32 && k%128;
+                    float pack=kind==BasisProduct::Rot128 || padded?ms(prev,at):0;
+                    float mirror=gram || padded?ms(at+1,at+2):0;
+                    metrics<<",\"reuse_pack\":"<<(kind==BasisProduct::Rot128?"true":"false")<<",\"pack_ms\":"<<pack
                            <<",\"cube_ms\":"<<ms(prev,at+2)-pack-mirror<<",\"mirror_ms\":"<<mirror;
                 }
                 metrics<<",\"qr_ms\":"<<ms(at+2,at+3)<<",\"update_ms\":"<<ms(at+3,at+4)<<"}";
@@ -274,7 +322,7 @@ static int RunTriangularSvd(const Config& requested) {
             prev=i?Step0+i*5+4:Refreshed;
         }
         completionMs=weak && shortSide?ms(Restored,End):0;
-        metrics<<"],\"refresh_ms\":"<<ms(qrSeed?Seed:Step0+4,Refreshed)
+        metrics<<"],\"refresh_ms\":"<<(steps?ms(qrSeed?Seed:Step0+4,Refreshed):0.f)
             <<",\"stage2_ms\":"<<ms(Seed,prev)<<",\"stage3_fp32_ms\":"<<ms(prev,High)
             <<",\"stage3_sweeps\":"<<t[Sweeps]<<",\"stage3_converged\":"<<(t[Converged]?"true":"false")
             <<",\"refined_tail_rows\":"<<t[Refined]

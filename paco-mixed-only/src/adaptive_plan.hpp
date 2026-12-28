@@ -1,6 +1,7 @@
 #pragma once
 
 #include "basis_policy.hpp"
+#include "input_contract.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -46,25 +47,10 @@ inline AdaptivePlan SelectAdaptive(const float* x,int h,int k,bool wide) {
     p.score=pairs?k*squares/pairs:0;
     p.maxCos=std::sqrt(maxSquare);
     p.product=k>=1024 ? BasisProduct::StructuredFp32:BasisProduct::Fp32;
-    if(p.small>=samples/4 || p.maxCos>=0.999) {
-        p.reason="graded-or-dependent";
-        p.cap=0;
-        p.steps=k<=5120?2:3;
-    } else if(p.maxCos<=1e-5) {
-        p.reason="nearly-orthogonal";
-        p.cap=0;
-        p.steps=1;
-    } else if(p.score>1.8) {
-        p.reason="concentrated";
-        p.cap=0;
-        p.steps=k<=5120?2:3;
-    } else {
-        p.reason="general";
-        // The 8192 path uses 64-row blocks also for high precision.
-        // Earlier convergence can still shorten the FP16 stage.
-        p.cap=k==8192?4:(k<1024?1:2);
-        p.steps=k<=3072?1:(k<=5120?2:3);
-    }
+    const auto choice=input_plan::Choose(k,p.small,float(p.maxCos),float(p.score),h);
+    p.reason=input_plan::Name(choice.reason);
+    p.cap=choice.cap;
+    p.steps=choice.steps;
     return p;
 }
 } // namespace triangular

@@ -8,6 +8,15 @@
 using namespace AscendC;
 using namespace blocked_jacobi;
 
+__aicore__ inline bool SweepDone(GlobalTensor<int32_t> state,bool seed) {
+    // DCCI must precede a fresh scalar load on each core, including AICs
+    // with no assigned pairs. A stale stop bit would split a MIX barrier.
+    DataCacheCleanAndInvalid<int32_t,CacheLine::SINGLE_CACHE_LINE,DcciDst::CACHELINE_OUT>(state);
+    DataSyncBarrier<MemDsbT::DDR>();
+    auto p=reinterpret_cast<volatile __gm__ int32_t*>(state.GetPhyAddr(0));
+    return p[1]!=0 || (seed && p[5]!=0);
+}
+
 template<typename T>
 __aicore__ inline void RunJacobi(
     GM_ADDR input, GM_ADDR matrix, GM_ADDR panels, GM_ADDR gram, GM_ADDR rotations,
@@ -143,13 +152,9 @@ __aicore__ inline void RunJacobi(
 #ifdef __DAV_C220_VEC__
         bool converged;
         if (resident) converged = vec.Converged() || vec.MixedStage1Stopped();
-        else {
-            DataCacheCleanAndInvalid<int32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(state[0]);
-            converged = state.GetValue(1) != 0 || (mixedStage1Stop && state.GetValue(5)!=0);
-        }
+        else converged=SweepDone(state,mixedStage1Stop);
 #else
-        DataCacheCleanAndInvalid<int32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_OUT>(state[0]);
-        const bool converged = state.GetValue(1) != 0 || (mixedStage1Stop && state.GetValue(5)!=0);
+        const bool converged=SweepDone(state,mixedStage1Stop);
 #endif
         if (split < 0 && signals.Aborted()) break;
         if (!fixed && converged) break;

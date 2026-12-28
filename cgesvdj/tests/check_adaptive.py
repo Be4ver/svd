@@ -54,7 +54,7 @@ def main():
     # Expected reason, FP16 cap, QR steps and effective product. A missing
     # reason denotes an inactive plan, including the 512 rectangular boundary.
     cases = [
-        (512, 512, "random", ["--basis-product", "fp32"], "general", 1, 1, "fp32"),
+        (512, 512, "random", adaptive + ["--basis-product", "fp32"], "general", 1, 1, "fp32"),
         (512, 512, "dependent", adaptive, "graded-or-dependent", 0, 2, "fp32"),
         (512, 512, "orthogonal", adaptive, "nearly-orthogonal", 0, 1, "fp32"),
         (512, 512, "graded", adaptive, "graded-or-dependent", 0, 2, "fp32"),

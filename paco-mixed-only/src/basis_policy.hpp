@@ -16,9 +16,13 @@ constexpr BasisProduct BasisAt(BasisProduct mode,int index,int steps) {
     return index+1==steps ? BasisProduct::StructuredFp32:BasisProduct::Rot128;
 }
 
-// No padding or tail reads. A direct QR seed bypasses all W products
+// Explicit mixed products require complete panels. A direct QR seed bypasses all W products
 // under the rectangular policy. Only the normal Jacobi seed consumes R0.
-constexpr BasisProduct PlanBasis(BasisProduct request,int k,bool qrSeed) {
+constexpr BasisProduct PlanBasis(BasisProduct request,int k,bool qrSeed,bool automatic=false) {
+    // The automatic FP32 route can pack a final partial 128-panel. A
+    // manually requested digit product keeps its original alignment rule.
+    if(automatic && !qrSeed && k>=1024 && request==BasisProduct::StructuredFp32)
+        return request;
     return !qrSeed && k>=512 && k%128==0 ? request:BasisProduct::Fp32;
 }
 

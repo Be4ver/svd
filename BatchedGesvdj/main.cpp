@@ -1,3 +1,4 @@
+#include "../svd_session.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -8,15 +9,18 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #include <utility>
 
 #include "acl/acl.h"
-#include "aclrtlaunch_batched_gesvdj_small.h"
 #include "aclrtlaunch_batched_gesvdj_square.h"
+#include "aclrtlaunch_batched_gesvdj_resident.h"
 #include "host_postprocess.hpp"
+#include "../svd_input.hpp"
+#include "../svd_replay.hpp"
 #include "small_path_contract.hpp"
 #include "small_common.hpp"
 
@@ -65,7 +69,7 @@ struct Runtime {
 };
 
 struct Config {
-    int rows = 0, cols = 0, batch = 0, device = 0, block = 16, sweeps = 200, repeat = 5;
+    int rows = 0, cols = 0, batch = 0, device = 0, block = 16, sweeps = 200, repeat = 1;
     int residentRowReorderSweep = -1;
     // Same-input 64-case ablation: direct wins every route comparison;
     // a two-matrix tail is faster at pad2 than pad4 or two Single solves.
@@ -76,12 +80,21 @@ struct Config {
     int deRijkSweeps = 0, earlyThreshold = 0;
     int microPolicy = 0;
     bool sweepDiagnostics = false;
-    bool legacySquare = false, valuesOnly = false;
+    bool valuesOnly = false, manualSchedule = false;
     float tol = std::numeric_limits<float>::epsilon();
     bool q = false, sort = true, fixed = false, planOnly = false;
-    bool rowPermutation = true;
+    bool rowPermutation = true, explicitPermutation = false;
     std::string input = "input", output = "output";
 };
+
+static void SetShapeDefaults(Config& c)
+{
+    c.dynamicNarrow = c.rows > 16 && c.rows <= 24 ? 3 : 2;
+    c.order8Policy = c.rows == 8 && c.cols == 8 ? 3 : 0;
+    // Skip the final diagonal recurrence and map the order 16/24 norm
+    // cache directly to the rotation parameters.
+    c.microPolicy = 2 | ((c.rows == 16 || c.rows == 24) ? 4 : 0);
+}
 
 static int Integer(const char* value)
 {
@@ -94,32 +107,35 @@ static int Integer(const char* value)
 static Config Parse(int argc, char** argv)
 {
     if (argc < 4) throw std::runtime_error(
-        "usage: batched_gesvdj_main m n batch [--device 0] [--compute-q|--values-only] "
-        "[--sort|--no-sort] [--no-row-permutation] "
+        "usage: batched_gesvdj_main m n batch [--device 0] [--compute-q|--compute-u|--values-only] "
+        "[--sort|--no-sort] [--row-permutation|--no-row-permutation] "
         "[--resident-row-reorder 0|1|2] "
-        "[--order32-route direct|queue|auto (default direct)] "
+        "[--order32-route direct|auto (default direct)] "
         "[--order32-tail pad2|pad4|single (default pad2)] [--order8-policy 0..3] "
-        "[--order24-reduce whole|block] [--legacy-square] "
+        "[--order24-reduce whole|block] "
         "[--max-sweeps N] [--tol X] [--fixed-sweeps] "
         "[--repeat N] [--input-dir DIR] [--output-dir DIR] [--plan-only]");
     Config c;
     c.rows = Integer(argv[1]); c.cols = Integer(argv[2]); c.batch = Integer(argv[3]);
-    c.dynamicNarrow = c.rows > 16 && c.rows <= 24 ? 3 : 2;
-    c.order8Policy = c.rows == 8 && c.cols == 8 ? 3 : 0;
-    // Selected Task3 micro optimizations: skip the dead final norm refresh
-    // for every order; map the Order16/24 norm cache to params directly.
-    c.microPolicy = 2 | ((c.rows == 16 || c.rows == 24) ? 4 : 0);
+    SetShapeDefaults(c);
     for (int i = 4; i < argc;) {
         const std::string option = argv[i++];
+        if (option == "--resident-row-reorder" || option == "--dynamic-narrow" ||
+            option == "--micro-policy" || option == "--de-rijk" ||
+            option == "--early-threshold" || option.rfind("--order", 0) == 0)
+            c.manualSchedule = true;
         if (option == "--compute-q" || option == "--compute-u") { c.q = true; continue; }
         if (option == "--values-only") { c.valuesOnly = true; continue; }
         if (option == "--sort") { c.sort = true; continue; }
         if (option == "--no-sort") { c.sort = false; continue; }
-        if (option == "--no-row-permutation") { c.rowPermutation = false; continue; }
+        if (option == "--row-permutation" || option == "--no-row-permutation") {
+            c.rowPermutation = option == "--row-permutation";
+            c.explicitPermutation = true;
+            continue;
+        }
         if (option == "--fixed-sweeps") { c.fixed = true; continue; }
         if (option == "--plan-only") { c.planOnly = true; continue; }
         if (option == "--sweep-diagnostics") { c.sweepDiagnostics = true; continue; }
-        if (option == "--legacy-square") { c.legacySquare = true; continue; }
         if (i == argc) throw std::runtime_error("missing value for " + option);
         const char* value = argv[i++];
         if (option == "--device") c.device = Integer(value);
@@ -128,7 +144,11 @@ static Config Parse(int argc, char** argv)
         else if (option == "--repeat") c.repeat = Integer(value);
         else if (option == "--input-dir") c.input = value;
         else if (option == "--output-dir") c.output = value;
-        else if (option == "--tol") c.tol = std::stof(value);
+        else if (option == "--tol") {
+            size_t used = 0;
+            c.tol = std::stof(value, &used);
+            if (value[used]) throw std::runtime_error("invalid tolerance");
+        }
         else if (option == "--resident-row-reorder") c.residentRowReorderSweep = Integer(value);
         else if (option == "--micro-policy") { c.microPolicy = Integer(value);
             if (c.microPolicy < 0 || c.microPolicy > 127) throw std::runtime_error("micro policy must be 0..127"); }
@@ -146,9 +166,9 @@ static Config Parse(int argc, char** argv)
         }
         else if (option == "--order32-route") {
             const std::string mode = value;
-            if (mode != "auto" && mode != "direct" && mode != "queue")
-                throw std::runtime_error("order32 route must be auto, direct or queue");
-            c.order32Route = mode == "direct" ? 1 : mode == "queue" ? 2 : 0;
+            if (mode != "auto" && mode != "direct")
+                throw std::runtime_error("order32 route must be auto or direct");
+            c.order32Route = 1;
         } else if (option == "--order32-tail") {
             const std::string mode = value;
             if (mode != "pad4" && mode != "pad2" && mode != "single")
@@ -163,7 +183,7 @@ static Config Parse(int argc, char** argv)
         else throw std::runtime_error("unknown option " + option);
     }
     if (c.rows < 1 || c.rows > 32 || c.cols < 1 || c.cols > 32 || c.batch < 1 ||
-        c.device < 0 || c.device > 1 || c.block < 16 || c.block > 64 ||
+        c.device < 0 || c.block < 16 || c.block > 64 ||
         c.sweeps < 1 || c.sweeps > 200 || c.repeat < 1 || c.repeat > 100 ||
         !std::isfinite(c.tol) || c.tol < 1e-8f || c.tol > 1e-2f)
         throw std::runtime_error("only finite 1..32 by 1..32 batches are supported");
@@ -173,11 +193,17 @@ static Config Parse(int argc, char** argv)
 }
 
 template<class T> static void Write(const std::filesystem::path& path,
-    const std::vector<T>& values)
+    const T* values, size_t count)
 {
     std::ofstream stream(path, std::ios::binary);
-    stream.write(reinterpret_cast<const char*>(values.data()), values.size() * sizeof(T));
+    stream.write(reinterpret_cast<const char*>(values), count * sizeof(T));
     if (!stream) throw std::runtime_error("cannot write " + path.string());
+}
+
+template<class T> static void Write(const std::filesystem::path& path,
+    const std::vector<T>& values)
+{
+    Write(path, values.data(), values.size());
 }
 
 static std::vector<float> ReadInput(const Config& c)
@@ -188,7 +214,7 @@ static std::vector<float> ReadInput(const Config& c)
         throw std::runtime_error("input/A_batch.bin missing or has the wrong size");
     input.seekg(0);
     input.read(reinterpret_cast<char*>(data.data()), data.size() * sizeof(float));
-    if (!input || !std::all_of(data.begin(), data.end(), [](float x) { return std::isfinite(x); }))
+    if (!input || svd_input::PeakBits(data.data(),data.size())>=svd_input::kInfinity)
         throw std::runtime_error("input contains nonfinite values or could not be read");
     return data;
 }
@@ -204,95 +230,105 @@ static std::pair<double, uint64_t> SummarizeEndpointCycles(
     return {median, values.back()};
 }
 
-static void Run(const Config& c)
+static int Run(const Config& requested, svd_cli::Session<Runtime>& session)
 {
-    const int d = SmallGramOrderForRows(c.rows);
+    Config c = requested;
+    // Run tall inputs in the smaller orientation. Preserve the original
+    // row ordering for explicit schedules and row diagnostics.
+    const bool transpose = c.sort && c.rows > c.cols &&
+        (c.cols == 1 || SmallGramOrderForRows(c.cols) < SmallGramOrderForRows(c.rows)) &&
+        !c.manualSchedule && !c.explicitPermutation && !c.fixed && !c.sweepDiagnostics;
+    if (transpose) {
+        std::swap(c.rows, c.cols);
+        c.q = !c.valuesOnly; // The row transform of A^T is the requested V^T.
+        SetShapeDefaults(c);
+    }
     const int colsPad = SmallPaddedCols(c.cols);
+    const bool paddedQr = c.sort && !c.manualSchedule && !c.explicitPermutation &&
+        !c.fixed && !c.sweepDiagnostics && SmallUsePaddedQr(c.rows,c.cols,c.batch);
+    const int d = paddedQr ? colsPad : SmallGramOrderForRows(c.rows);
     const int width = SmallUbBatchWidth(d);
     const int residentWidth = SmallResidentTailWidth(d, colsPad, c.order8Policy);
-    const bool residentDirect = SmallUseResidentDirect(d, c.batch, c.order32Route);
-    if (c.order32TailPolicy == 2 && d == 32 && !residentDirect)
-        throw std::runtime_error("single tail diagnostic requires direct Order32 route");
-    const bool rowPermutation = c.rowPermutation && c.rows > 8;
     const int residentRowReorderSweep = c.residentRowReorderSweep < 0
         ? 0 : c.residentRowReorderSweep;
     // The specialized solver starts at sweep zero with B and Q already in UB.
-    // Keep fixed sweeps, alternate pivot rules and queue diagnostics on the
-    // original path, which supports all shapes and policies.
-    const bool square = !c.legacySquare && residentDirect && c.rows == c.cols &&
+    // Keep fixed sweeps and alternate pivot rules on the
+    // general AIV path, which supports all shapes and policies.
+    const bool square = paddedQr || (c.rows == c.cols &&
         (c.rows == 16 || c.rows == 24 || c.rows == 32) && !c.fixed && residentRowReorderSweep == 0 &&
         c.deRijkSweeps == 0 && c.earlyThreshold == 0 && c.order24ReduceMode == 1 &&
-        c.order32TailPolicy == 1 && c.microPolicy == (c.rows == 32 ? 2 : 6);
+        c.order32TailPolicy == 1 && c.microPolicy == (c.rows == 32 ? 2 : 6));
+    // The 16/24/32 QR panels already establish an effective pivot order.
+    // Avoid the extra norm reduction, Sort32 and scalar index reads.
+    const bool rowPermutation = c.rowPermutation && c.rows > 8 &&
+        (c.explicitPermutation || !square);
     if (residentRowReorderSweep != 0 &&
         !SmallResidentRowReorderSweepSupported(d, residentRowReorderSweep))
         throw std::runtime_error("resident row reorder supports only sweep 1 or 2 for order 24/32");
-    const int queueDepth = square ? 0 : 2 * width;
-    const int queueSlots = 20 * queueDepth;
-    const int syncLines = square ? 0 : 140 + queueSlots;
-    const size_t matrixBytes = square ? 0 : static_cast<size_t>(c.batch) * d * colsPad * sizeof(float);
-    const size_t gramBytes = static_cast<size_t>(queueSlots) * d * d * sizeof(float);
-    const size_t rotationBytes = gramBytes;
-    const size_t qBytes = c.q && !square ? static_cast<size_t>(c.batch) * d * d * sizeof(float) : 0;
-    auto input = ReadInput(c);
+    constexpr int queueSlots=0,queueDepth=0;
+    const char* schedule = square ? "square_aiv" : "resident_aiv";
     if (c.planOnly) {
         std::cout << "{\"small_batch\":true,\"rows_pad\":" << d
+            << ",\"schedule\":\"" << schedule << "\",\"row_permutation\":" << (rowPermutation ? "true" : "false")
+            << ",\"transposed_input\":" << (transpose ? "true" : "false")
             << ",\"cols_pad\":" << colsPad << ",\"small_ub_batch_matrices\":" << width
             << ",\"resident_tail_width\":" << residentWidth
             << ",\"queue_depth_per_core\":" << queueDepth
             << ",\"queue_slots\":" << queueSlots << "}\n";
-        return;
+        return 0;
     }
 
-    Runtime runtime(c.device);
+    auto input = ReadInput(requested);
+    if (transpose) TransposeBatch(input, requested.rows, requested.cols);
+    Runtime& runtime = session.Get(c.device);
     int64_t aicCount = 0, aivCount = 0;
     ACL_CHECK(aclrtGetDeviceInfo(c.device, ACL_DEV_ATTR_AICORE_CORE_NUM, &aicCount));
     ACL_CHECK(aclrtGetDeviceInfo(c.device, ACL_DEV_ATTR_VECTOR_CORE_NUM, &aivCount));
     if (aicCount != 20 || aivCount != 40)
         throw std::runtime_error("BatchedGesvdj requires 910B3: 20 AIC / 40 AIV");
 
+    // On A^T, the internal row transform is V^T. B_rot is reconstructed
+    // from those rows and sigma. Only a requested Q needs the long rows.
+    const bool shortRight = transpose && !c.valuesOnly;
+    const bool emitRows = !c.valuesOnly && (!shortRight || requested.q);
+    const bool emitRotated = !c.valuesOnly && !shortRight;
     DeviceBuffer inputDev(input.size() * sizeof(float)); inputDev.Upload(input.data());
-    DeviceBuffer matrix(matrixBytes), gram(gramBytes), rotations(rotationBytes),
-        scales(square ? 0 : static_cast<size_t>(c.batch) * 8 * sizeof(float)),
-        sigma(static_cast<size_t>(c.batch) * c.rows * sizeof(float)),
-        vt(c.valuesOnly ? 0 : input.size() * sizeof(float)),
-        bout(c.valuesOnly ? 0 : input.size() * sizeof(float)),
-        q(qBytes), qout(c.q ? static_cast<size_t>(c.batch) * c.rows * c.rows * sizeof(float) : 0),
-        status((40 + (c.sweepDiagnostics ? static_cast<size_t>(c.batch) : 0)) * 8 * sizeof(int32_t)), sync(static_cast<size_t>(syncLines) * 64),
-        profile(static_cast<size_t>(kSmallProfileEndpointCount) * kSmallProfileLineBytes);
+    DeviceBuffer sigma(static_cast<size_t>(c.batch) * c.rows * sizeof(float)),
+        vt(emitRows ? input.size() * sizeof(float) : 0),
+        bout(emitRotated ? input.size() * sizeof(float) : 0),
+        qout(c.q ? static_cast<size_t>(c.batch) * c.rows * c.rows * sizeof(float) : 0),
+        status((40 + (c.sweepDiagnostics ? static_cast<size_t>(c.batch) : 0)) * 8 * sizeof(int32_t)),
+        profile(static_cast<size_t>(kSmallProfileEndpointCount) * kSmallProfileLineBytes +
+                (c.repeat > 1 ? c.repeat * kWorkerCount * svd_replay::bytes : 0));
 
     std::vector<float> kernelMs;
     aclrtEvent begin = nullptr, end = nullptr;
     ACL_CHECK(aclrtCreateEvent(&begin)); ACL_CHECK(aclrtCreateEvent(&end));
-    std::cout << "BatchedGesvdj " << c.rows << 'x' << c.cols << " batch=" << c.batch
+    std::cout << "BatchedGesvdj " << requested.rows << 'x' << requested.cols << " batch=" << c.batch
         << " gram=" << d << " ub_batch=" << width << " resident_tail_width="
         << residentWidth << " queue_depth=" << queueDepth << std::endl;
-    for (int rep = 0; rep < c.repeat; ++rep) {
-        ACL_CHECK(aclrtMemset(status.ptr, status.bytes, 0xff, status.bytes));
-        if (sync.bytes) ACL_CHECK(aclrtMemset(sync.ptr, sync.bytes, 0, sync.bytes));
-        ACL_CHECK(aclrtMemset(profile.ptr, profile.bytes, 0, profile.bytes));
-        ACL_CHECK(aclrtRecordEvent(begin, runtime.stream));
-        if (square) {
-            ACL_CHECK(aclrtlaunch_batched_gesvdj_square(kWorkerCount, runtime.stream,
-                inputDev.ptr, sigma.ptr, vt.ptr, status.ptr, bout.ptr, qout.ptr,
-                profile.ptr, d, c.batch, c.sweeps, c.tol, c.q, rowPermutation,
-                c.dynamicNarrow, c.sweepDiagnostics));
-        } else {
-            const int policy = c.order32TailPolicy | (c.dynamicNarrow << 2) |
-                (c.sweepDiagnostics ? 16 : 0) | (c.deRijkSweeps << 5) |
-                (c.earlyThreshold << 8) | (c.microPolicy << 11) | (c.order8Policy << 18);
-            ACL_CHECK(aclrtlaunch_batched_gesvdj_small(kAicCount, runtime.stream,
-                inputDev.ptr, matrix.ptr, gram.ptr, rotations.ptr, scales.ptr, sigma.ptr,
-                vt.ptr, status.ptr, bout.ptr, q.ptr, qout.ptr, sync.ptr,
-                profile.ptr, c.rows, c.cols, c.batch, d, queueDepth, c.sweeps, c.tol,
-                c.fixed ? 1 : 0, c.q ? 1 : 0, rowPermutation ? 1 : 0,
-                residentRowReorderSweep, c.order32Route, policy, c.order24ReduceMode));
-        }
-        ACL_CHECK(aclrtRecordEvent(end, runtime.stream));
-        ACL_CHECK(aclrtSynchronizeStream(runtime.stream));
-        float elapsed = 0.0f;
-        ACL_CHECK(aclrtEventElapsedTime(&elapsed, begin, end));
-        kernelMs.push_back(elapsed);
+    ACL_CHECK(aclrtMemset(status.ptr, status.bytes, 0xff, status.bytes));
+    ACL_CHECK(aclrtMemset(profile.ptr, profile.bytes, 0, profile.bytes));
+    ACL_CHECK(aclrtRecordEvent(begin, runtime.stream));
+    const int policy = c.order32TailPolicy | (c.dynamicNarrow << 2) |
+        (c.sweepDiagnostics ? 16 : 0) | (c.deRijkSweeps << 5) |
+        (c.earlyThreshold << 8) | (c.microPolicy << 11) | (c.order8Policy << 18);
+    if (square) {
+        ACL_CHECK(aclrtlaunch_batched_gesvdj_square(kWorkerCount, runtime.stream,
+            inputDev.ptr, sigma.ptr, vt.ptr, status.ptr, bout.ptr, qout.ptr,
+            profile.ptr, d, c.rows, c.cols, c.batch, c.sweeps, c.tol, c.q, rowPermutation,
+            c.dynamicNarrow, c.sweepDiagnostics, c.repeat));
+    } else {
+        ACL_CHECK(aclrtlaunch_batched_gesvdj_resident(kWorkerCount, runtime.stream,
+            inputDev.ptr, sigma.ptr, vt.ptr, status.ptr, bout.ptr, qout.ptr,
+            profile.ptr, c.rows, c.cols, c.batch, d, c.sweeps, c.tol, c.fixed,
+            c.q, rowPermutation, residentRowReorderSweep, policy, c.order24ReduceMode, c.repeat));
     }
+    ACL_CHECK(aclrtRecordEvent(end, runtime.stream));
+    ACL_CHECK(aclrtSynchronizeStream(runtime.stream));
+    float elapsed = 0.0f;
+    ACL_CHECK(aclrtEventElapsedTime(&elapsed, begin, end));
+    if (c.repeat == 1) kernelMs.push_back(elapsed);
     ACL_CHECK(aclrtDestroyEvent(begin)); ACL_CHECK(aclrtDestroyEvent(end));
 
     std::vector<int32_t> states((40 + (c.sweepDiagnostics ? static_cast<size_t>(c.batch) : 0)) * 8);
@@ -306,9 +342,13 @@ static void Run(const Config& c)
         Write(std::filesystem::path(c.output) / "matrix_sweeps.bin", counts);
         Write(std::filesystem::path(c.output) / "matrix_narrow_stages.bin", stages);
     }
-    std::vector<uint64_t> profileWords(
-        static_cast<size_t>(kSmallProfileEndpointCount) * kSmallProfileLineWords);
+    std::vector<uint64_t> profileWords(profile.bytes / sizeof(uint64_t));
     profile.Download(profileWords.data());
+    if (c.repeat > 1) {
+        const auto* lines = profileWords.data() + kSmallProfileEndpointCount * kSmallProfileLineWords;
+        for (int rep = 0; rep < c.repeat; ++rep)
+            kernelMs.push_back(svd_replay::Milliseconds(lines, rep, kWorkerCount));
+    }
     std::vector<SmallEndpointCycles> aivCycles(kSmallProfileAivEndpoints);
     std::vector<SmallEndpointCycles> aicCycles(kSmallProfileAicEndpoints);
     for (int32_t worker = 0; worker < kSmallProfileAivEndpoints; ++worker) {
@@ -327,7 +367,7 @@ static void Run(const Config& c)
         const int32_t* state = states.data() + worker * 8;
         if (state[3] != kSmallWorkerDone || state[0] < 0 || state[0] > c.sweeps ||
             state[2] < 0 || (state[1] != 0 && state[1] != 1))
-            throw std::runtime_error("invalid AIV completion or local AIC/AIV timeout");
+            throw std::runtime_error("invalid AIV completion");
         maxSweeps = std::max(maxSweeps, state[0]);
         if (state[5] < 0) throw std::runtime_error("invalid AIV sweep total");
         totalSweeps += state[5];
@@ -336,21 +376,41 @@ static void Run(const Config& c)
     }
     int completed = 0;
     for (int worker = 0; worker < 40; ++worker) completed += states[worker * 8 + 2];
-    if (completed != c.batch) throw std::runtime_error("small queue lost or duplicated matrices");
+    if (completed != c.batch) throw std::runtime_error("AIV workers lost or duplicated matrices");
     if (totalSweeps < maxSweeps || totalSweeps > static_cast<int64_t>(completed) * c.sweeps)
         throw std::runtime_error("invalid aggregate sweep count");
 
     std::filesystem::create_directories(c.output);
     std::vector<float> rawSigma(static_cast<size_t>(c.batch) * c.rows);
-    std::vector<float> rawVt(vt.bytes / sizeof(float));
-    std::vector<float> rotated(bout.bytes / sizeof(float));
+    std::vector<float> rawVt((shortRight ? qout.bytes : vt.bytes) / sizeof(float));
+    std::vector<float> rotated(c.valuesOnly ? 0 : input.size());
+    // Both DMA and the signed-reflector extension fully define the result.
+    // Allocate without clearing another batch*M*M floats first.
+    const size_t qCount=requested.q?size_t(c.batch)*requested.rows*requested.rows:0;
+    std::unique_ptr<float[]> qoutHost(qCount?new float[qCount]:nullptr);
     sigma.Download(rawSigma.data());
-    if (!c.valuesOnly) {
+    if (shortRight) {
+        qout.Download(rawVt.data());
+        // The unpermuted rows of Q A are sigma_i V_i^T followed by
+        // m-k zero rows. Keep the on-disk B layout in the input orientation.
+        svd_batch::ForPanels(c.batch,1,rawVt.size(),[&](int b) {
+            const size_t row0 = size_t(b)*c.rows;
+            for (int i=0; i<c.rows; ++i)
+                for (int j=0; j<c.rows; ++j)
+                    rotated[row0*c.cols+i*c.rows+j] = rawSigma[row0+i] * rawVt[(row0+i)*c.rows+j];
+        });
+        if (requested.q) {
+            const int m = requested.rows, k = c.rows;
+            // The last input DMA has completed. Reuse this storage for the thin rows.
+            vt.Download(input.data());
+            ExtendBatch(input.data(),rawSigma.data(),c.batch,m,k,qoutHost.get());
+        }
+    } else if (!c.valuesOnly) {
         vt.Download(rawVt.data());
         bout.Download(rotated.data());
     }
     HostSvdRows output = PostprocessSvdRows(rawSigma, rawVt,
-        c.rows, c.cols, c.batch, c.sort, c.valuesOnly);
+        c.rows, shortRight ? c.rows : c.cols, c.batch, c.sort, c.valuesOnly);
     Write(std::filesystem::path(c.output) / "sigma.bin", output.sigma);
     if (c.valuesOnly) {
         std::filesystem::remove(std::filesystem::path(c.output) / "B_rot.bin");
@@ -359,10 +419,11 @@ static void Run(const Config& c)
         Write(std::filesystem::path(c.output) / "B_rot.bin", rotated);
         Write(std::filesystem::path(c.output) / "Vt.bin", output.vt);
     }
-    if (c.q) {
-        std::vector<float> qoutHost(static_cast<size_t>(c.batch) * c.rows * c.rows);
-        qout.Download(qoutHost.data());
-        Write(std::filesystem::path(c.output) / "Q.bin", qoutHost);
+    if (requested.q) {
+        if (!shortRight) {
+            qout.Download(qoutHost.get());
+        }
+        Write(std::filesystem::path(c.output) / "Q.bin", qoutHost.get(), qCount);
         Write(std::filesystem::path(c.output) / "Q_order.bin", output.qOrder);
     } else {
         std::filesystem::remove(std::filesystem::path(c.output) / "Q.bin");
@@ -386,11 +447,13 @@ static void Run(const Config& c)
         phaseSummaries[phase] = SummarizeEndpointCycles(phaseValues[phase]);
 
     std::ofstream metrics(std::filesystem::path(c.output) / "metrics.json");
-    metrics << std::setprecision(9) << "{\"rows\":" << c.rows << ",\"cols\":" << c.cols
-        << ",\"batch\":" << c.batch << ",\"compute_q\":" << (c.q ? "true" : "false")
+    metrics << std::setprecision(9) << "{\"rows\":" << requested.rows << ",\"cols\":" << requested.cols
+        << ",\"transposed_input\":" << (transpose ? "true" : "false")
+        << ",\"batch\":" << c.batch << ",\"compute_q\":" << (requested.q ? "true" : "false")
         << ",\"values_only\":" << (c.valuesOnly ? "true" : "false")
         << ",\"compute_vt\":" << (c.valuesOnly ? "false" : "true")
         << ",\"vt_normalization\":\"" << (c.valuesOnly ? "off" : "positive_norm") << "\""
+        << ",\"complete_zero_rows\":" << (c.valuesOnly ? "false" : "true")
         << ",\"emit_b_rot\":" << (c.valuesOnly ? "false" : "true")
         << ",\"sort_enabled\":" << (c.sort ? "true" : "false")
         << ",\"row_permutation_enabled\":" << (rowPermutation ? "true" : "false")
@@ -403,10 +466,10 @@ static void Run(const Config& c)
         << ",\"sweeps\":" << maxSweeps
         << ",\"average_sweeps\":" << (static_cast<double>(totalSweeps) / completed)
         << ",\"total_sweeps\":" << totalSweeps
-        << ",\"kernel_launches_per_run\":1"
+        << ",\"kernel_launches\":1,\"kernel_launches_per_run\":1,\"launch_ms\":" << elapsed
         << ",\"max_remaining_rotations\":" << maxRemainingRotations
         << ",\"resident_direct_init\":"
-        << (residentDirect ? "true" : "false")
+        << "true"
         << ",\"order32_route\":" << c.order32Route
         << ",\"order32_tail_policy\":" << c.order32TailPolicy
         << ",\"order24_reduce_mode\":" << c.order24ReduceMode
@@ -436,19 +499,26 @@ static void Run(const Config& c)
             << phaseSummaries[phase].second << "}";
     }
     metrics << "}"
-        << ",\"launch_aic\":" << (square ? 0 : 20) << ",\"launch_aiv\":40,\"schedule\":\""
-        << (square ? "square_aiv" : "resident_order8_16_24_32") << "\""
+        << ",\"launch_aic\":" << 0 << ",\"launch_aiv\":40,\"schedule\":\""
+        << schedule << "\""
         << ",\"stream_ms\":[";
     for (size_t i = 0; i < kernelMs.size(); ++i) metrics << (i ? "," : "") << kernelMs[i];
     metrics << "],\"group_sweeps\":[" << maxSweeps << "],\"l2_plan\":{\"small_batch\":true"
-        << ",\"aiv_prelude_sweeps\":" << (residentDirect ? 0 : SmallGramPreludeSweepTarget(d))
+        << ",\"aiv_prelude_sweeps\":" << 0
         << ",\"small_ub_batch_matrices\":" << width << ",\"resident_tail_width\":" << residentWidth
         << ",\"small_queue_slots_per_core\":" << queueDepth << ",\"queue_slots\":" << queueSlots
         << ",\"rows_pad\":" << d << ",\"cols_pad\":" << colsPad << "}}\n";
+    metrics.close();
+    if (!metrics) throw std::runtime_error("cannot write metrics.json");
+    return converged || c.fixed ? 0 : 2;
 }
 
-int main(int argc, char** argv)
+static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session)
 {
-    try { Run(Parse(argc, argv)); return 0; }
+    try { return Run(Parse(argc, argv), session); }
     catch (const std::exception& e) { std::cerr << "[ERROR] " << e.what() << '\n'; return 1; }
+}
+
+int main(int argc, char** argv) {
+    return svd_cli::Dispatch<Runtime>(argc, argv, RunOne);
 }

@@ -18,8 +18,8 @@ __aicore__ inline void RotationThreshold(AscendC::LocalTensor<float> params,
     auto ac = params[320], u = params[448];
     auto one = params[832], active = params[896], accum = params[960];
     Abs(u, a, mask, 1, unary); Abs(ac, b, mask, 1, unary);
-    Maxs(u, u, kMinGramDiagonal, mask, 1, unary);
-    Maxs(ac, ac, kMinGramDiagonal, mask, 1, unary);
+    Maxs(u, u, kBlockGramFloor, mask, 1, unary);
+    Maxs(ac, ac, kBlockGramFloor, mask, 1, unary);
     Mul(u, u, ac, mask, 1, binary); Sqrt(u, u, mask, 1, unary);
     Muls(u, u, tol, mask, 1, unary); Adds(u, u, 1e-30f, mask, 1, unary);
     Abs(ac, c, mask, 1, unary);

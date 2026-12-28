@@ -14,9 +14,16 @@ from check_adaptive import make_input, sample_reference
 CASES = [
     (8, 8, "random"), (17, 31, "random"), (32, 32, "condition10000"),
     (31, 32, "rank"), (512, 64, "random"), (63, 257, "random"),
+    (167, 167, "random"), (168, 168, "random"), (191, 191, "random"),
+    (192, 192, "condition10000"), (193, 193, "rank"),
+    (319, 319, "duplicate"), (511, 511, "imaginary"),
+    (255, 255, "rank"), (512, 512, "rank"), (513, 513, "rank"),
+    (512, 512, "duplicate"), (513, 513, "identity"),
     (192, 384, "condition10000"), (512, 513, "random"),
+    (512, 512, "collinear"), (1025, 513, "collinear"),
     (512, 512, "orthogonal"), (512, 512, "hidden"), (512, 512, "graded"),
-    (512, 512, "random"), (1024, 1024, "random"), (1024, 1024, "condition10000"),
+    (512, 512, "random"), (960, 960, "random"), (961, 961, "random"),
+    (1023, 1057, "random"), (1024, 1024, "random"), (1024, 1024, "condition10000"),
     (17, 31, "random", "--compute-u", "off", "--compute-vh", "off"),
     (512, 512, "random", "--fp16-sweeps", "0", "--basis-steps", "2"),
     (17, 31, "random", "--max-sweeps", "0"),
@@ -24,6 +31,8 @@ CASES = [
     (256, 4096, "random"), (2049, 127, "condition10000"),
     (4096, 128, "random", "--compute-u", "off", "--compute-vh", "off"),
     (2048, 256, "condition10000"), (2048, 2048, "random"),
+    (2048, 64, "rank"), (127, 2049, "rank"), (193, 2049, "rank"),
+    (193, 2051, "outside"), (2049, 128, "outside"), (513, 1024, "outside"),
 ]
 
 
@@ -56,6 +65,19 @@ def verify(out, a, values_only, limited):
 
 def check(args, m, n, kind, *options):
     a = make_input(m, n, "identity" if kind == "hidden" else kind)
+    if kind == "collinear":
+        # Purely imaginary correlations and an exact rank-one spectrum.
+        a[:] = a[:, :1] * (1j**(np.arange(n) % 4))[None, :]
+    if kind == "outside":
+        # The prefix used for QR completion is identically zero. The
+        # significant directions have support only on the remaining rows.
+        k = min(m, n)
+        if m > n:
+            a[:-k//2] = 0
+            a[:, k//2:] = 0
+        else:
+            a[:, :-k//2] = 0
+            a[k//2:] = 0
     if kind == "hidden":
         # The 16 bin centres see orthogonal columns. A complete check must
         # still detect this large imaginary correlation outside the sample.
@@ -74,10 +96,35 @@ def check(args, m, n, kind, *options):
         assert proc.returncode == (2 if limited else 0), (cmd, proc.returncode, proc.stdout, proc.stderr)
         meta = json.loads((out / "metrics.json").read_text())
         runs = meta["runs"]
+        assert meta["kernel_launches"] == 1, meta
         assert meta["plan"] == "adaptive-v2" and len(runs) == repeat, meta
         assert meta["converged"] == (not limited) and all(r["converged"] == (not limited) for r in runs), meta
         if limited:
             assert meta["sweeps"] == 0, meta
+        if not options and m == n and 168 <= n < 512:
+            assert meta["route"] == "blocked-basis" and meta["basis_steps"] == 1, meta
+        if not options and m == n == 167:
+            assert meta["route"] == "column", meta
+        if (not options and kind in ("rank", "duplicate", "identity", "outside") and
+                (min(m, n) >= 192 or meta["route"] == "rect-qr")):
+            # Exercise both sides of the QR completion threshold, including
+            # an incomplete final tile and the direct near-orthogonal route.
+            weak = meta["completed_weak_columns"]
+            if kind in ("rank", "outside"):
+                assert 16 <= weak < min(m, n), meta
+            else:
+                assert weak == int(kind == "duplicate"), meta
+            # These cases have either a long weak suffix or at most
+            # one missing column on a square matrix.
+            assert meta["completion_qr"] == (kind in ("rank", "outside")), meta
+        if not options and kind == "collinear":
+            assert meta["route"] == "rank-one" and not meta["completion_qr"], meta
+            assert meta["completed_weak_columns"] == min(m, n)-1, meta
+            assert meta["basis_steps"] == meta["fp16_cap"] == 0, meta
+        if not options and (m, n) == (2048, 128):
+            assert meta["route"] == "direct-block", meta
+        if not options and min(m, n) in (960, 961, 1023):
+            assert meta["band_passes"] == (0 if min(m, n) == 960 else 5), meta
         if "--basis-steps" in options:
             assert meta["basis_steps"] == 2 and meta["fp16_cap"] == 0, meta
         errors = verify(out, a, values_only, limited)

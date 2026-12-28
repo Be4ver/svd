@@ -22,7 +22,7 @@ def matrix(m, n, kind):
         a, rank = np.eye(h, k, dtype='f'), k - 1
         a[1, 1] = 0
     elif kind == 'tiny':
-        # Exactly representable by the seven-digit projection, yet below
+        # Exactly representable by the six-digit projection, yet below
         # the QR trigger. Check the signs and order of both directions.
         rank = k
         a = np.eye(h, k, dtype='f')
@@ -48,10 +48,13 @@ def validate(a, rank, kind, d, s, u, vt):
     k = min(m, n)
     assert d['converged'] and all(run['stage3_converged'] for run in d['runs'])
     assert s.size == k and np.isfinite(s).all() and np.all(s >= 0) and np.all(s[1:] <= s[:-1])
-    short = u if m < n else vt
+    if d['algorithm'] in ('aiv_ring', 'aiv_narrow', 'aiv_vector_norm'):
+        repaired = u if m > n else vt
+    else:
+        repaired = u if m < n else vt
     count = d['basis_completion_vectors']
     assert 0 <= count <= k and d['basis_completion_ms'] >= 0
-    if short is None:
+    if repaired is None:
         assert count == 0
     elif kind in ('hole', 'zeros', 'tiny'):
         assert count > 0

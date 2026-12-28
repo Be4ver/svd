@@ -271,6 +271,8 @@ private:
     {
         Gather(params_, g_, aIdx_, 0, 64);
         Gather(params_[64], g_, bIdx_, 0, 64);
+        Abs(params_,params_,128);
+        Maxs(params_,params_,kBlockGramFloor,128);
         for (int32_t row = 0; row < 64; row += 32) {
             BroadcastRows(cos_, params_[row]);
             auto threshold = refinement ? r_[row * 64] : tmp_;

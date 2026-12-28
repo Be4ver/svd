@@ -1,9 +1,9 @@
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import tempfile
 import unittest
+
+from host_compile import compile_and_run
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,17 +11,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class SmallPathContractTest(unittest.TestCase):
     def test_small_dispatch_and_order24_batch_tail_alignment(self):
-        compiler = shutil.which('g++') or shutil.which('clang++') or shutil.which('c++')
-        if compiler is None:
-            self.skipTest('host C++ compiler is unavailable')
         with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / 'small_contract'
-            subprocess.run([
-                compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror',
-                '-I', str(ROOT), str(ROOT / 'tests' / 'small_contract_cli.cpp'),
-                '-o', str(exe),
-            ], check=True)
-            subprocess.run([str(exe)], check=True)
+            compile_and_run(ROOT / 'tests' / 'small_contract_cli.cpp', tmp)
+
+    def test_values_and_null_space(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            compile_and_run(ROOT / 'tests' / 'values_only_test.cpp', tmp)
 
     def test_resident_rotations_use_fused_full_panel_updates(self):
         source = (ROOT / 'small_rotation.hpp').read_text(encoding='utf-8')
@@ -60,28 +55,43 @@ class SmallPathContractTest(unittest.TestCase):
         self.assertNotIn(
             'CopyRotationBuffer(residentQ_, srcB, 2 * qPanelFloats)', order32)
 
-    def test_zero_prelude_path_initializes_and_finalizes_in_resident_ub(self):
-        vector = (ROOT / 'small_vector.hpp').read_text(encoding='utf-8')
-        kernel = (ROOT / 'small_kernel.hpp').read_text(encoding='utf-8')
-        self.assertIn('RunResidentDirect(', vector)
-        self.assertRegex(vector, r'InitializeMatrixGroup\(ids,\s*\w+,\s*true\)')
-        self.assertIn('SolveResidentTail(', vector)
-        self.assertIn('ResidentScales()', vector)
-        self.assertIn('SmallUseResidentDirect(gramOrder, batch, order32Route)', kernel)
-        self.assertIn('SmallResidentDirectScaleStartFloats(',
-            (ROOT / 'small_path_contract.hpp').read_text(encoding='utf-8'))
+    def test_direct_kernel_uses_resident_panels(self):
+        kernel = (ROOT / 'resident_kernel.cpp').read_text(encoding='utf-8')
+        self.assertIn('KERNEL_TYPE_AIV_ONLY', kernel)
+        self.assertIn('vec.RunResidentDirect(', kernel)
+        vec = (ROOT / 'small_vector.hpp').read_text(encoding='utf-8')
+        self.assertIn('InitializeMatrixGroup(ids, count)', vec)
+        self.assertIn('FinalizeResidentTail(ids, count)', vec)
 
     def test_direct_resident_packs_rows_from_already_sorted_panel(self):
         vector = (ROOT / 'small_vector.hpp').read_text(encoding='utf-8')
-        direct_start = vector.index('if (residentDirect) {')
-        direct_end = vector.index('\n        rotation_.V2M3();', direct_start)
+        direct_start = vector.index('auto directScales = rotation_.ResidentScales()')
+        direct_end = vector.index('inline float RightRowScale', direct_start)
         direct_init = vector[direct_start:direct_end]
-        self.assertIn('sortedPanel[k * matrixElems + row * colsPad_]', direct_init)
-        self.assertNotIn('sortedPanel[k * matrixElems + srcRow * colsPad_]', direct_init)
+        self.assertIn('Copy(matrixPanel[k * colsPad_], sortedPanel[k * matrixElems]', direct_init)
+        self.assertIn('d_, {1, 1, dstStep, srcStep}', direct_init)
+        # Simulate Copy's repeat strides in 32-byte blocks. Include every
+        # partial panel, since its row pitch uses live count, not capacity.
+        for order in (8, 16, 24, 32):
+            for cols in (8, 16, 24, 32):
+                for count in range(1, (16 if order <= 16 else 8) + 1):
+                    pitch = count * cols // 8
+                    self.assertLessEqual(pitch, 255)
+                    size = order * cols
+                    self.assertLessEqual(size * count, 8192)
+                    self.assertEqual(size * count % 64, 0)
+                    got = [None] * (order * count)
+                    for k in range(count):
+                        for row in range(order):
+                            src = k * size + row * (cols // 8) * 8
+                            dst = k * cols + row * pitch * 8
+                            got[dst // cols] = src
+                    self.assertEqual(got, [k * size + r * cols
+                                           for r in range(order) for k in range(count)])
 
     def test_direct_resident_sweep_controls_are_plumbed_to_metrics(self):
         main = (ROOT / 'main.cpp').read_text(encoding='utf-8')
-        kernel = (ROOT / 'small_kernel.hpp').read_text(encoding='utf-8')
+        kernel = (ROOT / 'resident_kernel.cpp').read_text(encoding='utf-8')
         vector = (ROOT / 'small_vector.hpp').read_text(encoding='utf-8')
         self.assertIn('--resident-row-reorder', main)
         self.assertIn('resident_row_reorder_sweep', main)
@@ -93,34 +103,6 @@ class SmallPathContractTest(unittest.TestCase):
             r'const int residentRowReorderSweep = c\.residentRowReorderSweep < 0\s*'
             r'\? 0 : c\.residentRowReorderSweep;', main),
             'the throughput default must skip resident row reordering')
-
-    def test_queue_resident_tail_applies_requested_bq_reorder(self):
-        kernel = (ROOT / 'small_kernel.hpp').read_text(encoding='utf-8')
-        vector = (ROOT / 'small_vector.hpp').read_text(encoding='utf-8')
-        self.assertTrue(
-            'vec.RunQueue(signals, queueDepth, activeCores, maxSweeps,\n'
-            '        tol, fixed, residentRowReorderSweep);' in kernel,
-            'RunAiv must forward the requested resident reorder sweep to its queue')
-        queue_start = vector.index('void RunQueue(')
-        queue_end = vector.index(
-            '\n    __aicore__ inline void RunResidentChunkSweeps(', queue_start)
-        queue = vector[queue_start:queue_end]
-        self.assertIn('rowReorderSweep', queue)
-        self.assertIn('SolveResidentQueueChunkWithReorder(', queue)
-        helper_start = vector.index(
-            'void SolveResidentQueueChunkWithReorder(')
-        helper_end = vector.index('\n    __aicore__ inline void ', helper_start + 1)
-        helper = vector[helper_start:helper_end]
-        solves = [i for i in range(len(helper))
-            if helper.startswith('rotation_.SolveResidentTail(', i)]
-        row_sort = helper.index('rotation_.SortResidentRows(')
-        self.assertEqual(len(solves), 3)
-        self.assertLess(solves[1], row_sort)
-        self.assertLess(row_sort, solves[2])
-        self.assertNotIn(', true);', helper[:row_sort],
-            'the first queue segment must load the GM-resident B/Q panels')
-        self.assertIn(', true);', helper[row_sort:],
-            'the post-sort segment must resume from the current UB B/Q panels')
 
     def test_resident_reorder_uses_at_most_two_full_solves(self):
         vector = (ROOT / 'small_vector.hpp').read_text(encoding='utf-8')
