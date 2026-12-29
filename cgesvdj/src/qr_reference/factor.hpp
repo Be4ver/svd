@@ -64,7 +64,7 @@ namespace AscendC
             InitRow();
             // else InitColumn();
         }
-        __aicore__ inline void Process(int blockDim, int blockIdx) {
+        __aicore__ inline void Process(int blockDim, int blockIdx, int limit = 0) {
             { // set zero
                 LocalTensor<float> tmpZero = tmpQueueOut.AllocTensor<float>();
                 Duplicate<float>(tmpZero, 0.0f, 64);
@@ -80,7 +80,7 @@ namespace AscendC
             
             panelYSize = MAX_PANEL_SIZE * padM;
             panelTSize = MAX_PANEL_SIZE * MAX_PANEL_SIZE;
-            int minMN = min(M, N);
+            int minMN = limit > 0 ? min(limit, min(M, N)) : min(M, N);
             int offset = 0, curM = M;
             for (int i = 0; offset < minMN; ++i, offset += 32, curM -= 32) {
                 int columns = min(32, minMN - offset);
@@ -1044,9 +1044,9 @@ namespace AscendC
             offsetYF = (panelId & 4) ? 0 : MAX_PANEL_SIZE * padM;
             offsetTF = (panelId & 4) ? 0 : MAX_PANEL_SIZE * MAX_PANEL_SIZE;
         }
-        __aicore__ inline void Process(int blockIdx) {
+        __aicore__ inline void Process(int blockIdx, int limit = 0) {
             offsetF = lenL = lenR = stepNum = 0;
-            int minMN = min(M, N);
+            int minMN = limit > 0 ? min(limit, min(M, N)) : min(M, N);
             int panelNum = (minMN + 31) / 32;
             int offset = 32, curM = M, offsetY = 0, offsetInBlock = 0;
 

@@ -187,7 +187,7 @@ public:
 #endif
 // The same Householder implementation factors either [W I] or the
 // rectangular input itself. Both use all 20 AIC and 40 AIV endpoints.
-__aicore__ inline void AugmentedQr(Plan p,bool rectangular=false) {
+__aicore__ inline void AugmentedQr(Plan p,bool rectangular=false,int limit=0) {
     const int k=rectangular?p->hp:p->kp, cols=rectangular?p->kp:2*k;
     auto ar=Global<float>(rectangular?p->a:p->product),ai=ar[cols*k];
     auto tr=Global<float>(p->qrWork),ti=tr[32768],tn=ti[32768],wr=tn[32768];
@@ -197,14 +197,14 @@ __aicore__ inline void AugmentedQr(Plan p,bool rectangular=false) {
     TBufPool<TPosition::VECCALC,16> pool; pipe.InitBufPool(pool,192*1024);
     HouseholderQR_VEC op; op.Init(&pool);
     op.SetMatrix(ar,ai,tau,tr,ti,tn,wr,wi,yr,yi,yn,k,cols,k,cols);
-    op.Process(2*p->cores,GetBlockIdx()); pool.Reset();
+    op.Process(2*p->cores,GetBlockIdx(),limit); pool.Reset();
     CrossCoreWaitFlag(2);
     CrossCoreSetFlag<0,PIPE_MTE3>(0); CrossCoreWaitFlag(0);
 #else
     SetHF32Mode(false);
     CMatmulCustom<float> mm; mm.Init(&pipe); HouseholderQR_CUBE op;
     op.Init(&mm,ar,ai,tr,ti,tn,wr[2112],wi[2112],yr,yi,yn,Global<float>(p->qrEye),k,k,cols,p->cores);
-    op.Process(GetBlockIdx());
+    op.Process(GetBlockIdx(),limit);
 #endif
 }
 __aicore__ inline void CompleteByQr(Plan p,int first) {
@@ -212,7 +212,10 @@ __aicore__ inline void CompleteByQr(Plan p,int first) {
     { BasisVector op(p); op.OrthogonalInput(first); }
 #endif
     MixedBarrier(); // ORTHOGONAL_INPUT_READY publishes [U_strong 0 I].
-    AugmentedQr(p);
+    // Columns [first, kp) of [U_strong, 0, I] are identically zero; stop
+    // Householder reduction once all strong columns have been factored.
+    const int active=min(int(p->kp),align_to(first,32));
+    AugmentedQr(p,false,active);
     MixedBarrier(); // ORTHOGONAL_QR_DONE releases QR scratch.
 #ifdef __DAV_C220_VEC__
     { BasisVector op(p); op.OrthogonalOutput(first); }

@@ -37,7 +37,7 @@ constexpr Choice Choose(int k,int small,float cosine,float score,int h=0) {
         // On the largest square, very concentrated spectra need fewer QR
         // steps. These decisions affect preconditioning only.
         if(h==k && k==4096 && score<6.f) return {0,3,Concentrated};
-        if(h==k && k==8192 && score>=6.f) return {0,2,Concentrated};
+        if(h==k && k>=7168 && score>=6.f) return {0,2,Concentrated};
         return {0,extra,Concentrated};
     }
     if(k>7168 && !small && cosine<.075f && score<=1.45f) return {4,2,General};

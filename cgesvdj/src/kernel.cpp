@@ -222,9 +222,30 @@ public:
         norms=Global<float>(p->norms); sigma=Global<float>(p->sigma); order=Global<int32_t>(p->order);
         lanes=Global<int64_t>(p->lanes); status=Global<int64_t>(p->status); trace=Global<int64_t>(p->trace);
     }
+    __aicore__ inline void PublishFloor(float localPeak) {
+        norms.SetValue(lane*16,localPeak);
+        Clean(norms,lane*16);
+        WaitRound();
+        if(lane==0) {
+            float peak=localPeak;
+            for(int i=1;i<workers;++i) {
+                Clean(norms,i*16);
+                peak=max(peak,norms.GetValue(i*16));
+            }
+            const float updated=max(p->floorSquared,peak*1.e-14f);
+            if(updated>p->floorSquared) {
+                const_cast<__gm__ Args*>(p)->floorSquared=updated;
+                Clean(Global<int32_t>(reinterpret_cast<uint64_t>(p)),48);
+            }
+        }
+        WaitRound();
+        Clean(Global<int32_t>(reinterpret_cast<uint64_t>(p)),48);
+    }
     __aicore__ inline void InitializeMatrix(int qrStride=0) {
         SetPhase(Initialize);
+        float localPeak=0.f;
         for(int j=lane;j<p->kp;j+=workers) {
+            float energy=0.f,err=0.f;
             for(int off=0;off<p->hp;off+=C) {
                 const int n=min(C,p->hp-off);
                 if(qrStride) {
@@ -246,8 +267,13 @@ public:
                 PipeBarrier<PIPE_ALL>();
                 DataCopy(b[j*p->hp+off],z,n);
                 DataCopy(b[p->hp*p->kp+j*p->hp+off],z[C],n);
+                if(qrStride && j<p->k && off<=j) {
+                    Mul(z[4*C],z,z,n); MulAddDst(z[4*C],z[C],z[C],n);
+                    AddKahan(Sum(z[4*C],n),energy,err);
+                }
                 PipeBarrier<PIPE_ALL>();
             }
+            if(qrStride && j<p->k) localPeak=max(localPeak,energy);
             for(int off=0;off<p->kp;off+=C) {
                 const int n=min(C,p->kp-off);
                 Duplicate(z,0.f,n); Duplicate(z[C],0.f,n);
@@ -260,6 +286,7 @@ public:
             }
         }
         WaitRound();
+        if(qrStride) PublishFloor(localPeak);
     }
     __aicore__ inline void Diagonalize(int limit,int prior,bool final) {
         SetPhase(Jacobi);
@@ -321,18 +348,32 @@ public:
         Write(trace,lane*8+ArithmeticTicks,max(int64_t(0),compute-mte));
     }
     __aicore__ inline void MergeRefresh() {
-        const int size=p->hp*p->kp;
-        for(int off=lane*C;off<size;off+=workers*C) {
-            const int n=min(C,size-off);
-            for(int q=0;q<4;++q) DataCopy(z[q*C],product[q*size+off],n);
-            PipeBarrier<PIPE_ALL>();
-            Sub(z[4*C],z,z[C],n);
-            Add(z[5*C],z[2*C],z[3*C],n);
-            PipeBarrier<PIPE_ALL>();
-            DataCopy(b[off],z[4*C],n); DataCopy(b[size+off],z[5*C],n);
-            PipeBarrier<PIPE_ALL>();
+        const int hp=p->hp,size=hp*p->kp;
+        float localPeak=0.f;
+        for(int col=lane;col<p->kp;col+=workers) {
+            float energy=0.f,err=0.f;
+            const int base=col*hp;
+            for(int off=0;off<hp;off+=C) {
+                const int n=min(C,hp-off);
+                for(int q=0;q<4;++q) DataCopy(z[q*C],product[q*size+base+off],n);
+                PipeBarrier<PIPE_ALL>();
+                Sub(z[4*C],z,z[C],n);
+                Add(z[5*C],z[2*C],z[3*C],n);
+                PipeBarrier<PIPE_ALL>();
+                DataCopy(b[base+off],z[4*C],n); DataCopy(b[size+base+off],z[5*C],n);
+                if(col<p->k) {
+                    Mul(z[6*C],z[4*C],z[4*C],n); MulAddDst(z[6*C],z[5*C],z[5*C],n);
+                    AddKahan(Sum(z[6*C],n),energy,err);
+                }
+                PipeBarrier<PIPE_ALL>();
+            }
+            if(col<p->k) localPeak=max(localPeak,energy);
         }
         WaitRound();
+        // Basis preconditioning concentrates dominant singular energy into
+        // leading columns. Update the Gram floor to track the actual peak
+        // column energy rather than the unrotated input's spread average.
+        PublishFloor(localPeak);
     }
     template<bool seed=false> __aicore__ inline void NormsAndSort() {
         if constexpr(seed) {
@@ -404,51 +445,113 @@ public:
         PipeBarrier<PIPE_ALL>();
         return sqrt(max(0.f,z.GetValue(11*C)));
     }
-    // If the first coordinate belongs to the current span, a sequential
-    // search can require O(h) full projections, for example on a diagonal
-    // matrix with one interior zero. Minimize diag(U U^H) in a single
-    // streaming pass, then project that coordinate twice as usual.
-    __aicore__ inline int LeastCoveredRow(int col) {
+    // Parallel across all active AIVs. Each lane accumulates diag(U U^H)
+    // on its disjoint 8-aligned row slice [r0, r0+rlen).
+    __aicore__ inline int LeastCoveredRow(int col,int r0,int rlen) {
         const int h=p->hp,area=p->kp*h;
-        Duplicate(z,0.f,h);
-        PipeBarrier<PIPE_ALL>();
-        for(int prev=0;prev<col;++prev) {
-            DataCopy(vr,uout[prev*h],h);
-            DataCopy(vi,uout[area+prev*h],h);
+        float localWeight=1e30f;
+        int localBest=0;
+        if(rlen>0) {
+            Duplicate(cr,0.f,rlen);
             PipeBarrier<PIPE_ALL>();
-            MulAddDst(z,vr,vr,h);
-            MulAddDst(z,vi,vi,h);
-            PipeBarrier<PIPE_ALL>();
+            for(int prev=0;prev<col;++prev) {
+                DataCopy(vr,uout[prev*h+r0],rlen);
+                DataCopy(vi,uout[area+prev*h+r0],rlen);
+                PipeBarrier<PIPE_ALL>();
+                MulAddDst(cr,vr,vr,rlen);
+                MulAddDst(cr,vi,vi,rlen);
+                PipeBarrier<PIPE_ALL>();
+            }
+            const int end=min(r0+rlen,int(p->h));
+            for(int i=r0;i<end && localWeight>0.f;++i) {
+                const float value=cr.GetValue(i-r0);
+                if(value<localWeight) { localWeight=value; localBest=i; }
+            }
         }
-        int best=0;
-        float weight=z.GetValue(0);
-        for(int i=1;i<p->h && weight>0.f;++i) {
-            const float value=z.GetValue(i);
-            if(value<weight) { weight=value; best=i; }
+        norms.SetValue(lane*16,localWeight);
+        Clean(norms,lane*16);
+        Write(lanes,lane*8,localBest);
+        WaitRound();
+        if(lane==0) {
+            int best=localBest;
+            float weight=localWeight;
+            for(int i=1;i<workers && weight>0.f;++i) {
+                Clean(norms,i*16);
+                const float value=norms.GetValue(i*16);
+                const int idx=int(Read(lanes,i*8));
+                if(value<weight) { weight=value; best=idx; }
+            }
+            Write(lanes,0,best);
         }
-        return best;
+        WaitRound();
+        return int(Read(lanes,0));
     }
-    __aicore__ inline void Orthogonalize(int col) {
+    // Two-pass Classical Gram-Schmidt (CGS2) parallelized across all AIVs:
+    // dot products are column-partitioned (disjoint 64-byte blocks in norms),
+    // updates are row-partitioned on [r0, r0+rlen).
+    __aicore__ inline void Orthogonalize(int col,int target,int r0,int rlen) {
+        if(col<=0) return;
         const int h=p->hp,area=p->kp*h;
-        for(int pass=0;pass<2;++pass) for(int prev=0;prev<col;++prev) {
-            DataCopy(vr,uout[prev*h],h);
-            DataCopy(vi,uout[area+prev*h],h);
+        const int colBlocks=(col+15)/16;
+        const int p0=(colBlocks*lane/workers)*16;
+        const int p1=min(col,(colBlocks*(lane+1)/workers)*16);
+        for(int pass=0;pass<2;++pass) {
+            for(int chunk=p0;chunk<p1;chunk+=512) {
+                const int cnt=min(512,p1-chunk);
+                const int pad=(cnt+15)/16*16;
+                Duplicate(z[9*C],0.f,pad);
+                Duplicate(z[9*C+512],0.f,pad);
+                PipeBarrier<PIPE_ALL>();
+                for(int t=0;t<cnt;++t) {
+                    const int prev=chunk+t;
+                    DataCopy(vr,uout[prev*h],h);
+                    DataCopy(vi,uout[area+prev*h],h);
+                    PipeBarrier<PIPE_ALL>();
+                    Mul(z,vr,cr,h); MulAddDst(z,vi,ci,h);
+                    ReduceSum(z[11*C],z,z[8*C],h);
+                    Mul(z,vi,cr,h); Muls(z,z,-1.f,h); MulAddDst(z,vr,ci,h);
+                    ReduceSum(z[11*C+8],z,z[8*C],h);
+                    PipeBarrier<PIPE_ALL>();
+                    z.SetValue(9*C+t,z.GetValue(11*C));
+                    z.SetValue(9*C+512+t,z.GetValue(11*C+8));
+                }
+                PipeBarrier<PIPE_ALL>();
+                DataCopy(norms[chunk],z[9*C],pad);
+                DataCopy(norms[p->kp+chunk],z[9*C+512],pad);
+                PipeBarrier<PIPE_ALL>();
+            }
+            WaitRound(); // All dot products committed to norms[0..kp-1] and norms[kp..2*kp-1].
+            if(rlen>0) {
+                for(int base=0;base<col;base+=512) {
+                    const int cnt=min(512,col-base);
+                    const int pad=(cnt+15)/16*16;
+                    DataCopy(z[9*C],norms[base],pad);
+                    DataCopy(z[9*C+512],norms[p->kp+base],pad);
+                    PipeBarrier<PIPE_ALL>();
+                    for(int t=0;t<cnt;++t) {
+                        const int prev=base+t;
+                        const float gr=z.GetValue(9*C+t),gi=z.GetValue(9*C+512+t);
+                        DataCopy(vr,uout[prev*h+r0],rlen);
+                        DataCopy(vi,uout[area+prev*h+r0],rlen);
+                        PipeBarrier<PIPE_ALL>();
+                        Axpy(cr[r0],vr,-gr,rlen); Axpy(ci[r0],vi,-gr,rlen);
+                        Axpy(cr[r0],vi,gi,rlen); Axpy(ci[r0],vr,-gi,rlen);
+                        PipeBarrier<PIPE_ALL>();
+                    }
+                }
+                DataCopy(uout[target*h+r0],cr[r0],rlen);
+                DataCopy(uout[area+target*h+r0],ci[r0],rlen);
+                PipeBarrier<PIPE_ALL>();
+            }
+            WaitRound(); // Updated candidate visible across all lanes.
+            DataCopy(cr,uout[target*h],h);
+            DataCopy(ci,uout[area+target*h],h);
             PipeBarrier<PIPE_ALL>();
-            // g = v^H c. Reduce both components before scalar acquisition.
-            Mul(z,vr,cr,h); MulAddDst(z,vi,ci,h);
-            ReduceSum(z[11*C],z,z[8*C],h);
-            Mul(z,vi,cr,h); Muls(z,z,-1.f,h); MulAddDst(z,vr,ci,h);
-            ReduceSum(z[11*C+8],z,z[8*C],h);
-            PipeBarrier<PIPE_ALL>();
-            const float gr=z.GetValue(11*C),gi=z.GetValue(11*C+8);
-            Axpy(cr,vr,-gr,h); Axpy(ci,vi,-gr,h);
-            Axpy(cr,vi,gi,h); Axpy(ci,vr,-gi,h);
-            PipeBarrier<PIPE_ALL>(); // Finish using vr/vi before the next MTE2 load.
         }
     }
     __aicore__ inline void CompleteWeak() {
         const int64_t start=GetSystemCycle();
-        const int hp=p->hp;
+        const int hp=p->hp,area=p->kp*hp;
         if(lane==0) {
             Clean(sigma); const float largest=sigma.GetValue(0);
             // Sorted spectrum. Locate the weak suffix with logarithmic
@@ -461,38 +564,57 @@ public:
                 else last=mid;
             }
             const int weak=p->k-first;
-            const bool byQr=CanCompleteByQr(p) && QrCompletionCount(weak,p->k,p->hp);
-            for(int j=first;!byQr && j<p->k;++j) {
-                // Deterministic complement. Zero matrices use the direct
-                // identity shortcut and keep every singular value at zero.
-                float norm=0;
-                // For an orthonormal prefix of j<h columns, some coordinate
-                // has complement norm >=sqrt((h-j)/h)>=1/sqrt(h).
-                const float minimum=0.5f/sqrt(float(p->h));
+            const bool byQr=CanCompleteByQr(p) && QrCompletionCount(weak,p->k,hp);
+            Write(status,WeakColumns,weak);
+            lanes.SetValue(0,first);
+            lanes.SetValue(1,byQr?1:0);
+            lanes.SetValue(2,largest>0.f?1:0);
+            Clean(lanes,0);
+            if(!byQr && first>=p->k) SetPhase(Complete);
+        }
+        WaitRound();
+        Clean(lanes,0);
+        const int first=int(lanes.GetValue(0));
+        const bool byQr=lanes.GetValue(1)!=0;
+        const bool nonzero=lanes.GetValue(2)!=0;
+        if(!byQr && first<p->k) {
+            const int blocks=hp/8;
+            const int r0=(blocks*lane/workers)*8;
+            const int r1=(blocks*(lane+1)/workers)*8;
+            const int rlen=r1-r0;
+            // For an orthonormal prefix of j<h columns, some coordinate
+            // has complement norm >=sqrt((h-j)/h)>=1/sqrt(h).
+            const float minimum=0.5f/sqrt(float(p->h));
+            for(int j=first;j<p->k;++j) {
+                float norm=0.f;
                 for(int attempt=0;attempt<=p->h;++attempt) {
-                    // Keep the exhaustive fallback in case loss of
-                    // orthogonality makes the diagonal estimate unreliable.
-                    const int index=attempt==1?LeastCoveredRow(j):
+                    const int index=attempt==1?LeastCoveredRow(j,r0,rlen):
                         (j+(attempt>1?attempt-1:0))%p->h;
                     Duplicate(cr,0.f,hp); Duplicate(ci,0.f,hp);
                     PipeBarrier<PIPE_ALL>();
                     cr.SetValue(index,1.f);
                     PipeBarrier<PIPE_ALL>();
-                    if(largest>0) Orthogonalize(j);
+                    if(nonzero) Orthogonalize(j,j,r0,rlen);
                     norm=CandidateNorm();
                     if(norm>minimum) break;
                 }
-                if(norm<=minimum) { Write(status,Error,1); break; }
-                Muls(cr,cr,1.f/norm,hp); Muls(ci,ci,1.f/norm,hp);
-                PipeBarrier<PIPE_ALL>();
-                DataCopy(uout[j*p->hp],cr,p->hp);
-                DataCopy(uout[p->hp*p->kp+j*p->hp],ci,p->hp);
-                PipeBarrier<PIPE_ALL>();
+                if(norm<=minimum) {
+                    if(lane==0) Write(status,Error,1);
+                    break;
+                }
+                if(rlen>0) {
+                    Muls(cr[r0],cr[r0],1.f/norm,rlen);
+                    Muls(ci[r0],ci[r0],1.f/norm,rlen);
+                    PipeBarrier<PIPE_ALL>();
+                    DataCopy(uout[j*hp+r0],cr[r0],rlen);
+                    DataCopy(uout[area+j*hp+r0],ci[r0],rlen);
+                    PipeBarrier<PIPE_ALL>();
+                }
+                WaitRound();
             }
-            Write(status,WeakColumns,weak);
-            if(!byQr) SetPhase(Complete);
+            if(lane==0) SetPhase(Complete);
+            WaitRound();
         }
-        WaitRound();
         Write(trace,lane*8+FinalizeTicks,GetSystemCycle()-start);
     }
 };
@@ -903,6 +1025,28 @@ __aicore__ inline void SolveBlocked(Plan p) {
         { VectorSolver solver(small); solver.InitializeMatrix(p->hp); }
 #endif
         MixedBarrier(); // RECT_R_READY publishes compact R and identity V.
+        Clean(Global<int32_t>(reinterpret_cast<uint64_t>(small)),48);
+        if(small->kp>=512) {
+#ifdef __DAV_C220_VEC__
+            {
+                TPipe pipe; TBuf<TPosition::VECCALC> buf;
+                constexpr int tile=4096;
+                pipe.InitBuffer(buf,tile*sizeof(float));
+                auto z=buf.Get<float>();
+                Duplicate(z,0.f,tile);
+                PipeBarrier<PIPE_ALL>();
+                auto work=Global<float>(small->qrWork);
+                const int count=QrWords(small->kp);
+                for(int off=GetBlockIdx()*tile;off<count;off+=2*small->cores*tile)
+                    DataCopy(work[off],z,min(tile,count-off));
+                PipeBarrier<PIPE_ALL>();
+            }
+#endif
+            MixedBarrier(); // RECT_QR_WORK_READY clears square QR scratch before preconditioning R.
+            const int rectSteps=small->kp>=1024?2:1;
+            for(int step=0;step<rectSteps;++step)
+                QrBasis(small,false,false,false,small->kp%128==0);
+        }
         BlockedSweeps(small,p->maxSweeps,0,true);
         if((p->reserved2&kNoLong) && !(p->reserved2&kRefineShort)) {
             FinalizeBlocked(small);
@@ -930,6 +1074,7 @@ __aicore__ inline void SolveBlocked(Plan p) {
         { VectorSolver solver(p); solver.MergeRefresh(); }
 #endif
         MixedBarrier(); // REFRESH_MERGED publishes B before block Gram reads.
+        Clean(Global<int32_t>(reinterpret_cast<uint64_t>(p)),48);
         const int prior=Read(Global<int64_t>(p->status),Sweeps);
         BlockedSweeps(p,p->maxSweeps-prior,prior,true);
     } else if(direct) {
@@ -959,8 +1104,8 @@ __aicore__ inline void RestoreRectangle(Plan p) {
         DataCopy(dst[off],x,count);
         PipeBarrier<PIPE_ALL>();
     }
-    // A square null-space QR may have used a different workspace layout.
-    if(CanCompleteByQr(p) && p->hp!=p->kp) {
+    // A square basis or null-space QR may have used a different workspace layout.
+    if(p->hp!=p->kp) {
         auto work=Global<float>(p->qrWork);
         const int words=QrWords(p->hp);
         Duplicate(x,0.f,tile);

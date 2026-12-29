@@ -140,6 +140,7 @@ __aicore__ inline void ProbePlan(Plan p) {
     // before the 4096-square finish. Preserve the original seed policy.
     if(p->reserved2&kLargePipeline) {
         if(p->kp==4096 && choice.reason==Concentrated && score<6.f) choice.steps=3;
+        if(p->kp>=7168 && choice.reason==Concentrated && score>=6.f) choice.steps=2;
         // For well-spread panels one basis step is both faster and less
         // susceptible to loss of orthogonality in repeated QR products.
         // Always refresh against the original matrix and verify in FP32.
