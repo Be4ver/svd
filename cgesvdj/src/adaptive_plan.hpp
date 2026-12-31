@@ -145,11 +145,10 @@ __aicore__ inline void ProbePlan(Plan p) {
                 choice.steps=1;
                 choice.cap=0;
             } else {
-                // FP16 seeding rapidly aligns the dominant singular subspace
-                // at ~4x lower cost while two FP32 QR steps purify small
-                // singular directions and preserve full FP32 orthogonality.
-                choice.steps=2;
-                choice.cap=4;
+                // Match paco-mixed-only: FP16 seeding on AIV is nearly as slow
+                // as FP32 sweeps here and disables upper-triangle BasisGram.
+                choice.steps=(p->kp>=3072)?3:2;
+                choice.cap=0;
             }
         } else if(choice.reason==Graded && p->kp>=7168) {
             choice.steps=2;

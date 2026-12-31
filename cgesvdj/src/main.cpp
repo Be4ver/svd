@@ -92,7 +92,7 @@ struct Config {
     int device=0,m=0,n=0,cores=20,sweeps=100,repeat=1,block=0,basis=0,band=0,pipeline=0,initial=2,local=1,coarse=0;
     int fp16=0;
     bool adaptive=true,tune=false,structured=false;
-    bool v2=true,automatic=false,manualSchedule=false,directBlock=false,rectQr=false,compactBand=false;
+    bool v2=true,automatic=false,manualSchedule=false,directBlock=false,rectQr=false,projectR=false,compactBand=false;
     bool manualBlock=false,manualBasis=false,manualSeed=false,manualProduct=false;
     bool manualInitial=false,manualPipeline=false;
     std::string product="fp32";
@@ -174,11 +174,20 @@ static Config Parse(int argc,char** argv) {
     // For long rectangles without a long-side output, a compact QR solve
     // can return immediately. Avoid the tall Gram and AV refinement.
     const bool shortOnly=!(c.m<c.n?c.wantVh:c.wantU);
-    const bool tallShort=shortOnly && !c.manualSeed && k>512 && k<=2048 && h>=4096;
-    if(c.automatic && !c.manualSeed && cgesvdj::DirectBlock(h,k,shortOnly)) {
+    const bool projectR=shortOnly && c.automatic && !c.manualSeed && k>512 && h>=3*k/2;
+    if(c.automatic && !c.manualSeed && k>32 && k<=64) {
+        c.block=32; c.pipeline=2; c.initial=0;
+        if(h>64) c.rectQr=true;
+        else c.basis=2;
+    } else if(c.automatic && !c.manualSeed && cgesvdj::DirectBlock(h,k,shortOnly)) {
         c.directBlock=true;
         c.block=32; c.pipeline=2; c.initial=0;
-    } else if(c.automatic && (k<=512 || tallShort) && h>k && k>=64 && h>=2048 && h>=4*k) {
+    } else if(c.automatic && ((k>=129 && k<=512 && h>=3*k/2) ||
+                              (k<=512 && h>k && k>=64 && h>=2048 && h>=4*k))) {
+        c.rectQr=true;
+        c.block=32; c.pipeline=2; c.initial=0;
+    } else if(projectR) {
+        c.projectR=true;
         c.rectQr=true;
         c.block=32; c.pipeline=2; c.initial=0;
     } else if(c.automatic && k>=168 && (k<512 || (k==512 && h!=k))) {
@@ -190,7 +199,7 @@ static Config Parse(int argc,char** argv) {
     // On these inputs keep the existing complex path and user options.
     const bool eligible=k>=512 && !(c.m!=c.n && k<=512);
     const auto shape=cgesvdj::Physical(h,k,c.automatic);
-    c.tune=!c.rectQr && !c.directBlock && c.adaptive && eligible && c.cores==20 && c.refresh &&
+    c.tune=(!c.rectQr || c.projectR) && !c.directBlock && c.adaptive && eligible && c.cores==20 && c.refresh &&
            (!c.manualBlock || c.block==32) && (!c.manualBasis || c.basis!=0);
     if(c.tune) {
         if(!c.manualBlock) c.block=32;
@@ -305,7 +314,10 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
     Buffer vout(2*kk*4),norms(kp*64),sigma(kp*4),order(kp*4);
     const int blk=c.block, d=2*blk;
     const bool large=c.automatic && c.band && c.pipeline==2 && shape.Overlap();
-    const bool reuseDiagonal=large && c.skipUnchanged && hp>=2048;
+    const bool smallLarge=c.automatic && kp>=192 && kp<=512 &&
+                          (c.rectQr || c.basis>0) && c.pipeline==2 && c.sweeps>=12;
+    const bool useLargeTrace=large || smallLarge;
+    const bool reuseDiagonal=large && c.skipUnchanged && (c.rectQr?kp:hp)>=1024;
     const size_t diagonal=reuseDiagonal?size_t(kp)*2*blk:0;
     Buffer scratch(blk?(size_t(kp/d)*6*d*d+diagonal)*4:64);
     const size_t qrRows=c.rectQr?hp:kp;
@@ -318,7 +330,7 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
         qrEye.Upload(eye.data());
     }
     const int blockCount=blk?kp/blk:0;
-    const int traceLines=3*c.cores+(large?c.sweeps+1:0);
+    const int traceLines=3*c.cores+(useLargeTrace?c.sweeps+1:0);
     const int stride=c.rectQr?2:1;
     const size_t traceBytes=(traceLines+1)*64;
     Buffer preparation((2*c.cores+1)*64),report(64*c.repeat),lanes((2*c.cores+(blk?3*kp/d:0))*64),status(64*c.repeat),trace(traceBytes*c.repeat),
@@ -350,6 +362,13 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
         if(reuseDiagonal) p.reserved2|=cgesvdj::kDiagonal;
         if(c.compactBand) p.reserved2|=cgesvdj::kCompactBand;
         p.coarseRadius=c.compactBand?kp/(8*blk):(kp==4096?12*32/blk:32*32/blk);
+    } else if(smallLarge) {
+        p.reserved2|=cgesvdj::kLargePipeline;
+        if(shape.Compact()) p.reserved2|=cgesvdj::kCompactBand;
+        if(!c.rectQr) {
+            p.bandPasses=shape.Compact()?4:2;
+            if(!shape.Compact()) p.reserved2|=2u;
+        }
     }
     if(c.rectQr) p.reserved2|=cgesvdj::kRectQr;
     if(c.directBlock) p.reserved2|=cgesvdj::kDirectBlock;
@@ -375,6 +394,15 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
             auto& square=plans[stride*rep+1];
             square=current;
             square.h=k; square.hp=kp;
+            if(c.projectR) {
+                // Keep band/coarse/HF32 on the compact R solve; tall post-refresh
+                // cleanup runs plain fine sweeps so converged results exit at sweep 0.
+                current.bandPasses=0;
+                current.reserved2&=~((0xFu<<16)|2u|4u);
+            } else if(smallLarge) {
+                square.bandPasses=shape.Compact()?4:2;
+                if(!shape.Compact()) square.reserved2|=2u;
+            }
             // V is required by the full-height refresh even for long-only output.
             if(needCube) square.reserved2&=~cgesvdj::kNoShort;
         }

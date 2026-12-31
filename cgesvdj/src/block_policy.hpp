@@ -24,11 +24,9 @@ constexpr BlockShape Physical(int h,int k,bool automatic) {
 // second tile only pays off near the next alignment boundary. Keep
 // compact R when the long factor is not requested on tall inputs.
 constexpr bool DirectBlock(int h,int k,bool shortOnly) {
-    if(k<32 || k>512) return false;
-    if(shortOnly && k>=64 && h>=2048 && h>=4*k) return false;
-    if(k<=64) return h>=2048 && (k==64 || h*k>=176*1024);
+    (void)shortOnly;
+    if(k<=64 || k>128) return false;
     if(h>4608) return false;
-    if(k<=128) return (k>=112 && h>=768) || (k>=124 && h>=192);
-    return k>=168 && h>=2*k;
+    return (k>=112 && h>=768) || (k>=124 && h>=192);
 }
 } // namespace cgesvdj

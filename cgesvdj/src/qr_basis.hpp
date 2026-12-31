@@ -21,7 +21,7 @@ CGESVDJ_AIC_NOINLINE void BasisGram(Plan p,int part,bool seeded,bool structured,
     const uint64_t input=original?p->acube:p->b;
     const uint64_t left=seeded?p->product+int64_t(2)*hk*4:input;
     const bool wide=structured && k%128==0 && h%128==0;
-    const bool hf32=false;
+    const bool hf32=true;
     if(part==0) {
         auto x=reinterpret_cast<GM_ADDR>(left);
         auto y=reinterpret_cast<GM_ADDR>(input);

@@ -1096,25 +1096,32 @@ __aicore__ inline void SolveBlocked(Plan p) {
             if(*reinterpret_cast<volatile __gm__ int32_t*>(report.GetPhyAddr(adaptive::OuterProduct))) return;
         }
     }
-    const bool compact=p->reserved2&kRectQr;
     const bool direct=(p->reserved2&kDirectBlock) || (p->plan && steps==0 && seedCap==0);
+    const bool compact=(p->reserved2&kRectQr) && !direct;
     // With no preliminary FP32 sweeps we can use the immutable input
     // directly. The first basis extraction will materialize V, including
     // the zero columns of its rectangular identity. Refresh replaces B.
     const int initial=p->refresh?min(int(p->initialSweeps),int(p->maxSweeps)):int(p->maxSweeps);
     const bool original=!compact && steps>0 && !initial && p->refresh;
+    Plan work=compact?p+1:p;
+    Plan finalPlan=p;
+    bool finishNow=false;
     if(compact) {
         // Host provides a second immutable descriptor with hp=kp. QR may
         // overwrite a, while acube retains the original A for the final AV.
         AugmentedQr(p,true);
         MixedBarrier(); // RECT_QR_READY publishes the R prefix of every column.
-        Plan small=p+1;
 #ifdef __DAV_C220_VEC__
-        { VectorSolver solver(small); solver.InitializeMatrix(p->hp); }
+        { VectorSolver solver(work); solver.InitializeMatrix(p->hp); }
 #endif
         MixedBarrier(); // RECT_R_READY publishes compact R and identity V.
-        Clean(Global<int32_t>(reinterpret_cast<uint64_t>(small)),48);
-        if(small->kp>=512) {
+        Clean(Global<int32_t>(reinterpret_cast<uint64_t>(work)),48);
+        if(!p->plan && work->kp>=64) {
+            steps=(work->kp>=256 || work->kp==64)?2:1;
+            seedCap=0;
+            structured=(work->kp%128==0);
+        }
+        if(steps>0) {
 #ifdef __DAV_C220_VEC__
             {
                 TPipe pipe; TBuf<TPosition::VECCALC> buf;
@@ -1123,52 +1130,54 @@ __aicore__ inline void SolveBlocked(Plan p) {
                 auto z=buf.Get<float>();
                 Duplicate(z,0.f,tile);
                 PipeBarrier<PIPE_ALL>();
-                auto work=Global<float>(small->qrWork);
-                const int count=QrWords(small->kp);
-                for(int off=GetBlockIdx()*tile;off<count;off+=2*small->cores*tile)
-                    DataCopy(work[off],z,min(tile,count-off));
+                auto qrBuf=Global<float>(work->qrWork);
+                const int count=QrWords(work->kp);
+                for(int off=GetBlockIdx()*tile;off<count;off+=2*work->cores*tile)
+                    DataCopy(qrBuf[off],z,min(tile,count-off));
                 PipeBarrier<PIPE_ALL>();
             }
 #endif
             MixedBarrier(); // RECT_QR_WORK_READY clears square QR scratch before preconditioning R.
-            const int rectSteps=small->kp>=1024?2:1;
-            for(int step=0;step<rectSteps;++step)
-                QrBasis(small,false,false,false,small->kp%128==0);
-        }
-        BlockedSweeps<float>(small,p->maxSweeps,0,true);
-        if((p->reserved2&kNoLong) && !(p->reserved2&kRefineShort)) {
-            FinalizeBlocked(small);
-            return;
         }
     } else if(!original) {
         InitializeBlocked(p);
         if(initial || !p->refresh) BlockedSweeps<float>(p,initial,0);
     }
-    if(seedCap) SeedBasis(p,seedCap,original);
+    if(seedCap) SeedBasis(work,seedCap,!compact && original);
 #ifdef __DAV_C220_CUBE__
     const int64_t basisStart=GetSystemCycle();
 #endif
     for(int step=0;step<steps;++step)
-        QrBasis(p,step==0 && original,
-                step+1==steps && p->refresh,step==0 && seedCap>0,structured);
+        QrBasis(work,!compact && step==0 && original,
+                !compact && step+1==steps && p->refresh,
+                step==0 && seedCap>0,structured);
 #ifdef __DAV_C220_CUBE__
     if(steps) Write(Global<int64_t>(p->trace),
         (2*p->cores+GetBlockIdx())*8+FinalizeTicks,GetSystemCycle()-basisStart);
 #endif
-    if(p->refresh && !direct) {
-        RefreshComplex(p);
-        MixedBarrier(); // REFRESH_READY publishes refreshed B directly.
+    if(compact) {
+        BlockedSweeps<float>(work,p->maxSweeps,0,true);
+        if((p->reserved2&kNoLong) && !(p->reserved2&kRefineShort)) {
+            finalPlan=work;
+            finishNow=true;
+        }
+    }
+    if(!finishNow) {
+        if(p->refresh && !direct) {
+            RefreshComplex(p);
+            MixedBarrier(); // REFRESH_READY publishes refreshed B directly.
 #ifdef __DAV_C220_VEC__
-        { VectorSolver solver(p); solver.ScanRefreshFloor(); }
+            { VectorSolver solver(p); solver.ScanRefreshFloor(); }
 #endif
-        MixedBarrier(); // REFRESH_FLOOR publishes updated floorSquared before block Gram reads.
-        Clean(Global<int32_t>(reinterpret_cast<uint64_t>(p)),48);
+            MixedBarrier(); // REFRESH_FLOOR publishes updated floorSquared before block Gram reads.
+            Clean(Global<int32_t>(reinterpret_cast<uint64_t>(p)),48);
+        }
+        if(p->refresh || direct) {
+            const int prior=direct?0:Read(Global<int64_t>(p->status),Sweeps);
+            BlockedSweeps<float>(p,p->maxSweeps-prior,prior,true,direct);
+        }
     }
-    if(p->refresh || direct) {
-        const int prior=direct?0:Read(Global<int64_t>(p->status),Sweeps);
-        BlockedSweeps<float>(p,p->maxSweeps-prior,prior,true,direct);
-    }
-    FinalizeBlocked(p);
+    FinalizeBlocked(finalPlan);
 }
 
 // Tall QR is destructive. Replay it from the same immutable FP32 planes

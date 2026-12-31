@@ -38,12 +38,16 @@ public:
         map_ = coeff_[kBroadcast].ReinterpretCast<uint32_t>();
         chunks_ = map_[2 * kPitch];
         trace_ = chunks_[3 * kPitch].ReinterpretCast<uint64_t>();
-        reuse_ = (slots_ >= 24 && order_ >= 6) || order_ == 32;
+        reuse_ = (slots_ >= 24 && order_ >= 6) || order_ == 32 || order_ == 24;
         if (reuse_) {
-            if (cols_ == 24 && slots_ % 8 == 0) {
-                for (int block = 0; block < 3; ++block)
+            if (cols_ == 24) {
+                const int step = (slots_ + 7) / 8 * 8;
+                for (int block = 0; block < 3; ++block) {
                     for (int j = 0; j < slots_; ++j)
-                        chunks_.SetValue(block * slots_ + j, (3 * j + block) * sizeof(float));
+                        chunks_.SetValue(block * step + j, (3 * j + block) * sizeof(float));
+                    for (int j = slots_; j < step; ++j)
+                        chunks_.SetValue(block * step + j, 0);
+                }
             }
             // Map the diagonal onto the same ring permutation as Rotate.
             for (int j = 0; j < pitch_; ++j) {
@@ -139,19 +143,35 @@ public:
             // exists, but the normal output and status stores still run.
             const int limit = (flags & 8) ? 0 : maxSweeps;
             if (limit) ResetAngles(n);
-            bool trySparse = order_ == 32;
+            int sparseTries = (order_ == 32 || order_ == 24) ? 2 : 0;
             for (; sweeps < limit;) {
                 Duplicate(p_[Activity * n], 0.0f, n);
                 if (order_ == 32 && length_ == 64 && width_ == 4) {
-                    DenseSweep<4>(src, dst, tol);
+                    DenseSweep<32, 4, 64>(src, dst, tol);
                 } else if (order_ == 32 && length_ == 64 && width_ == 3) {
-                    DenseSweep<3>(src, dst, tol);
+                    DenseSweep<32, 3, 64>(src, dst, tol);
                 } else if (order_ == 32 && length_ == 64 && width_ == 2) {
-                    DenseSweep<2>(src, dst, tol);
+                    DenseSweep<32, 2, 64>(src, dst, tol);
                 } else if (order_ == 32 && length_ == 64 && width_ == 1) {
-                    DenseSweep<1>(src, dst, tol);
+                    DenseSweep<32, 1, 64>(src, dst, tol);
+                } else if (order_ == 24 && length_ == 48 && width_ == 8) {
+                    DenseSweep<24, 8, 48>(src, dst, tol);
+                } else if (order_ == 24 && length_ == 48 && width_ == 7) {
+                    DenseSweep<24, 7, 48>(src, dst, tol);
+                } else if (order_ == 24 && length_ == 48 && width_ == 4) {
+                    DenseSweep<24, 4, 48>(src, dst, tol);
+                } else if (order_ == 24 && length_ == 48 && width_ == 2) {
+                    DenseSweep<24, 2, 48>(src, dst, tol);
+                } else if (order_ == 24 && length_ == 24 && width_ == 10) {
+                    DenseSweep<24, 10, 24>(src, dst, tol);
+                } else if (order_ == 24 && length_ == 24 && width_ == 9) {
+                    DenseSweep<24, 9, 24>(src, dst, tol);
+                } else if (order_ == 24 && length_ == 24 && width_ == 8) {
+                    DenseSweep<24, 8, 24>(src, dst, tol);
+                } else if (order_ == 24 && length_ == 24 && width_ == 7) {
+                    DenseSweep<24, 7, 24>(src, dst, tol);
                 } else {
-                    DenseSweep<0>(src, dst, tol);
+                    DenseSweep<0, 0, 0>(src, dst, tol);
                 }
                 auto activity = p_[Activity * n];
                 if (n == 128) Add(activity, activity, activity[64], 64);
@@ -161,12 +181,15 @@ public:
                 rotations = static_cast<int>(dst.GetValue(0));
                 ++sweeps;
                 if (!rotations) break;
-                // One matching per pass, with room for a fallback dense sweep.
-                if (trySparse && rotations <= 80 * width_ && maxSweeps - sweeps >= 6) {
-                    // A slow sparse tail must not consume the budget through
-                    // repeated re-entry on dependent or widely scaled rows.
-                    trySparse = false;
-                    if (Sparse32(src, dst, p_, width_, length_, tol, sweeps, maxSweeps, v2s_, s2v_)) {
+                // Re-enter sparse polish up to twice on 24x24 and 32x32, leaving
+                // room for a fallback dense sweep.
+                const int sparseThresh = (order_ == 32 ? 80 : 60) * width_;
+                if (sparseTries > 0 && rotations <= sparseThresh && maxSweeps - sweeps >= 6) {
+                    --sparseTries;
+                    const bool doneSparse = (order_ == 32)
+                        ? SparsePanel<32>(src, dst, p_, chunks_, width_, length_, tol, sweeps, maxSweeps, v2s_, s2v_)
+                        : SparsePanel<24>(src, dst, p_, chunks_, width_, length_, tol, sweeps, maxSweeps, v2s_, s2v_);
+                    if (doneSparse) {
                         rotations = 0;
                         break;
                     }
@@ -209,16 +232,16 @@ private:
 
     // Fixed strides on the busiest full-output panels let CCEC issue the
     // same repeat parameters throughout a sweep. Other shapes use runtime strides.
-    template<int Width>
+    template<int Order, int Width, int Length>
     __aicore__ inline void DenseSweep(Vec& src, Vec& dst, float tol)
     {
-        if constexpr (Width != 0) {
-            order_ = cols_ = 32;
-            length_ = 64;
-            pitch_ = Width == 1 ? 16 : Width == 2 ? 32 : 64;
+        if constexpr (Order != 0) {
+            order_ = cols_ = Order;
+            length_ = Length;
             width_ = Width;
-            slots_ = 16 * Width;
-            plane_ = 2048 * Width;
+            slots_ = (Order / 2) * Width;
+            pitch_ = slots_ <= 16 ? 16 : slots_ <= 32 ? 32 : slots_ <= 64 ? 64 : 128;
+            plane_ = Order * Width * Length;
             reuse_ = true;
         }
         const bool compact = plane_ > kPlane;
@@ -263,12 +286,13 @@ private:
             PairReduceSum(result, sums, slots_ / 32, 64, 1, 1, 8);
         } else if (cols_ == 8 && slots_ % 8 == 0) {
             BlockReduceSum(result, products_, slots_ / 8, 64, 1, 1, 8);
-        } else if (cols_ == 24 && reuse_ && slots_ % 8 == 0) {
+        } else if (cols_ == 24 && reuse_) {
+            const int step = (slots_ + 7) / 8 * 8;
             auto sums = p_[4 * pitch_], parts = p_[7 * pitch_];
-            BlockReduceSum(sums, products_, slots_ * 3 / 8, 64, 1, 1, 8);
-            Gather(parts, sums, chunks_, 0, 3 * slots_);
-            Add(result, parts, parts[slots_], slots_);
-            Add(result, result, parts[2 * slots_], slots_);
+            BlockReduceSum(sums, products_, (slots_ * 3 + 7) / 8, 64, 1, 1, 8);
+            Gather(parts, sums, chunks_, 0, 3 * step);
+            Add(result, parts, parts[step], slots_);
+            Add(result, result, parts[2 * step], slots_);
         } else {
             WholeReduceSum(result, products_, cols_, slots_, 1, 1, cols_ / 8);
         }

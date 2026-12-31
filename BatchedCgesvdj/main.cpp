@@ -298,7 +298,7 @@ static void Process(const Config& c, const Schedule& schedule, Runtime& rt,
     Buffer sigma(norms + (tail ? tailPanels * tail->normBytes : 0)), status(clocks + timerBytes);
     main.Upload(file, input, 0);
     if (tail) tail->Upload(file, input, rows);
-    const bool qr = c.sort && p.m == 32 && p.n == 32;
+    const bool qr = c.sort && ((p.m == 32 && p.n == 32) || (p.m == 24 && p.n == 24));
     const int flags = int(p.vectors) | (int(p.normalize) << 1) | (int(qr) << 2) | (int(p.k == 1) << 3);
     ACL_CHECK(aclrtMemset(status.ptr, status.bytes, 0xff, status.bytes));
     ACL_CHECK(aclrtRecordEvent(rt.begin, rt.stream));
