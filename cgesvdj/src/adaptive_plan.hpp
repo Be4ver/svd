@@ -136,17 +136,29 @@ __aicore__ inline void ProbePlan(Plan p) {
     }
     const float score=pairs?k*sum/pairs:0.f,cosine=sqrt(peak);
     auto choice=Choose(k,small,cosine,score);
-    // Moderately concentrated spectra benefit from another basis step
-    // before the 4096-square finish. Preserve the original seed policy.
+    // Large-grid adaptive-v2 preconditioning policy (kLargePipeline only).
     if(p->reserved2&kLargePipeline) {
-        if(p->kp==4096 && choice.reason==Concentrated && score<6.f) choice.steps=3;
-        if(p->kp>=7168 && choice.reason==Concentrated && score>=6.f) choice.steps=2;
-        // For well-spread panels one basis step is both faster and less
-        // susceptible to loss of orthogonality in repeated QR products.
-        // Always refresh against the original matrix and verify in FP32.
-        if(choice.reason==General && !small && score<=1.45f && cosine<0.075f) {
+        if(choice.reason==Concentrated) {
+            if(score>=48.f) {
+                // Very low-rank / sharp-spike panels isolate their dominant
+                // subspace in a single QR basis step without FP16 seeding.
+                choice.steps=1;
+                choice.cap=0;
+            } else {
+                // FP16 seeding rapidly aligns the dominant singular subspace
+                // at ~4x lower cost while two FP32 QR steps purify small
+                // singular directions and preserve full FP32 orthogonality.
+                choice.steps=2;
+                choice.cap=4;
+            }
+        } else if(choice.reason==Graded && p->kp>=7168) {
+            choice.steps=2;
+        } else if(choice.reason==General && !small && score<=1.45f && cosine<0.075f) {
+            // For well-spread panels one basis step is both faster and less
+            // susceptible to loss of orthogonality in repeated QR products.
+            // Always refresh against the original matrix and verify in FP32.
             choice.steps=1;
-            choice.cap=p->kp>5120?3:2;
+            choice.cap=p->kp>5120?4:3;
         }
     }
     // The sample can bypass preconditioning, never the full FP32 sweep.

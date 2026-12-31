@@ -64,7 +64,7 @@ namespace AscendC
             InitRow();
             // else InitColumn();
         }
-        __aicore__ inline void Process(int blockDim, int blockIdx, int limit = 0) {
+        __aicore__ inline void Process(int blockDim, int blockIdx, int limit = 0, bool writeUpper = true) {
             { // set zero
                 LocalTensor<float> tmpZero = tmpQueueOut.AllocTensor<float>();
                 Duplicate<float>(tmpZero, 0.0f, 64);
@@ -85,7 +85,7 @@ namespace AscendC
             for (int i = 0; offset < minMN; ++i, offset += 32, curM -= 32) {
                 int columns = min(32, minMN - offset);
                 int offsetA = offset * padM + offset;
-                if (!blockIdx) RowSplitProcessHead(blockDim, 0, offset, 0, min(64, curM), columns, i);
+                if (!blockIdx) RowSplitProcessHead(blockDim, 0, offset, 0, min(64, curM), columns, i, writeUpper);
                 else {
                     int remainRows = max(0, curM - 64);
                     int totalNum = (remainRows + 63) / 64;
@@ -116,22 +116,21 @@ namespace AscendC
         __aicore__ inline void Update(int &k, int &offsetM, int &columns, int &offset, int &stride, LocalTensor<float> &vReal, LocalTensor<float> &vImag,
                                         LocalTensor<float> &aLocalReal, LocalTensor<float> &aLocalImag,
                                         LocalTensor<float> wLocalReal, LocalTensor<float> wLocalImag, int &flag) {
-            // v^T * a = (v_r, -v_i) * (a_r, a_i)
+            // v^H * a = (v_r - i v_i) * (a_r + i a_i): fuse both real/imag products
+            // before WholeReduceSum to halve reduction instructions.
             int offsetW = (flag & 1) * PANEL_SIZE * PANEL_SIZE + k * PANEL_SIZE;
-            for (int i = 0; i < offset; i += 64) { // w_real = a_r * v_r
-                LocalTensor<float> workLocal = workBuf.Get<float>();
-                Mul(workLocal, aLocalReal[i], vReal[i], 64, columns, {1, 1, 1, 8, static_cast<uint8_t>(stride / 8), 0});
+            LocalTensor<float> workLocal = workBuf.Get<float>();
+            const uint8_t colStride = static_cast<uint8_t>(stride / 8);
+            for (int i = 0; i < offset; i += 64) { // w_real = a_r * v_r + a_i * v_i
+                Mul(workLocal, aLocalReal[i], vReal[i], 64, columns, {1, 1, 1, 8, colStride, 0});
+                PipeBarrier<PIPE_V>();
+                MulAddDst(workLocal, aLocalImag[i], vImag[i], 64, columns, {1, 1, 1, 8, colStride, 0});
+                PipeBarrier<PIPE_V>();
                 if (i) {
                     WholeReduceSum<float>(workLocal, workLocal, 64, columns, 1, 1, 8);
                     Add(wLocalReal, wLocalReal, workLocal, PANEL_SIZE);
                 }
                 else WholeReduceSum<float>(wLocalReal, workLocal, 64, columns, 1, 1, 8);
-            }
-            for (int i = 0; i < offset; i += 64) { // w_real += a_i * v_i
-                LocalTensor<float> workLocal = workBuf.Get<float>();
-                Mul(workLocal, aLocalImag[i], vImag[i], 64, columns, {1, 1, 1, 8, static_cast<uint8_t>(stride / 8), 0});
-                WholeReduceSum<float>(workLocal, workLocal, 64, columns, 1, 1, 8);
-                Add(wLocalReal, wLocalReal, workLocal, PANEL_SIZE);
             }
             int32_t eventIDVToMTE3= static_cast<int32_t>(GetTPipePtr()->FetchEventID(AscendC::HardEvent::V_MTE3));
             AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventIDVToMTE3);
@@ -140,20 +139,18 @@ namespace AscendC
             SetAtomicAdd<float>();
             DataCopy(wGlobalReal[offsetW], wLocalReal, PANEL_SIZE);
             
-            for (int i = 0; i < offset; i += 64) { // w_imag = a_i * v_r
-                LocalTensor<float> workLocal = workBuf.Get<float>();
-                Mul(workLocal, aLocalImag[i], vReal[i], 64, columns, {1, 1, 1, 8, static_cast<uint8_t>(stride / 8), 0});
+            for (int i = 0; i < offset; i += 64) { // w_imag = a_i * v_r - a_r * v_i
+                Mul(workLocal, aLocalReal[i], vImag[i], 64, columns, {1, 1, 1, 8, colStride, 0});
+                PipeBarrier<PIPE_V>();
+                Muls(workLocal, workLocal, -1.0f, 64 * columns);
+                PipeBarrier<PIPE_V>();
+                MulAddDst(workLocal, aLocalImag[i], vReal[i], 64, columns, {1, 1, 1, 8, colStride, 0});
+                PipeBarrier<PIPE_V>();
                 if (i) {
                     WholeReduceSum<float>(workLocal, workLocal, 64, columns, 1, 1, 8);
                     Add(wLocalImag, wLocalImag, workLocal, PANEL_SIZE);
                 }
                 else WholeReduceSum<float>(wLocalImag, workLocal, 64, columns, 1, 1, 8);
-            }
-            for (int i = 0; i < offset; i += 64) { // w_imag -= a_r * v_i
-                LocalTensor<float> workLocal = workBuf.Get<float>();
-                Mul(workLocal, aLocalReal[i], vImag[i], 64, columns, {1, 1, 1, 8, static_cast<uint8_t>(stride / 8), 0});
-                WholeReduceSum<float>(workLocal, workLocal, 64, columns, 1, 1, 8);
-                Sub(wLocalImag, wLocalImag, workLocal, PANEL_SIZE);
             }
             AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(eventIDVToMTE3);
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(eventIDVToMTE3);
@@ -203,7 +200,7 @@ namespace AscendC
         // Gram panels. Recompute each live pivot from the current UB column.
         // Every AIV, including empty lanes, publishes one isolated cache line.
         __aicore__ inline float CurrentNorm(LocalTensor<float> ar, LocalTensor<float> ai,
-                                             int rows, int prefix) {
+                                             int rows, int prefix, float* localOut = nullptr) {
             auto tmp=workBuf.Get<float>();
             auto shared=tau[2*M];
             Duplicate(tmp[1024],0.f,16);
@@ -214,6 +211,7 @@ namespace AscendC
                 ReduceSum(tmp[1024],tmp,tmp[1152],rows);
             }
             PipeBarrier<PIPE_ALL>();
+            if(localOut) *localOut=tmp.GetValue(1024);
             DataCopy(shared[GetBlockIdx()*16],tmp[1024],16);
             PipeBarrier<PIPE_ALL>();
             CrossCoreSetFlag<0,PIPE_MTE3>(0); CrossCoreWaitFlag(0);
@@ -229,7 +227,7 @@ namespace AscendC
             // so no lane can publish another norm before the head is done.
             return result;
         }
-        __aicore__ inline void RowSplitProcessHead(int blockDim, int blockIdx, int offsetM, int offsetIdx, int rows, int columns, int flag) {
+        __aicore__ inline void RowSplitProcessHead(int blockDim, int blockIdx, int offsetM, int offsetIdx, int rows, int columns, int flag, bool writeUpper) {
             // assert(rows <= 64)
             int offsetA = offsetM * padM + offsetM + offsetIdx;
             int offsetY = ((flag & 4) ? panelYSize : 0) + (offsetM & 127) * (padM + 1) + offsetIdx;
@@ -241,6 +239,8 @@ namespace AscendC
             LocalTensor<float> wLocalReal = wQueueOut.AllocTensor<float>();
             LocalTensor<float> wLocalImag = wLocalReal[PANEL_SIZE * PANEL_SIZE];
             LocalTensor<float> aUpper = aQueueOut.AllocTensor<float>();
+            float diagReal[PANEL_SIZE];
+            float diagImag[PANEL_SIZE];
             { // set zero
                 Duplicate<float>(wLocalReal, 0.0f, 2 * PANEL_SIZE * PANEL_SIZE);
 
@@ -275,12 +275,14 @@ namespace AscendC
                 // Reuse the identity-reflector path, including its panel
                 // publication, so all 40 AIVs keep the same flag sequence.
                 if ((x0Imag == 0 && currentNorm == x02) || max(x02, currentNorm) < 0x1p-80f) {
+                    if (writeUpper) {
+                        Copy(aUpper[k * stride], aLocalReal[k * stride], 64, 2, { 1, 1, 8, 8 });
+                        diagReal[k] = x0Real;
+                        diagImag[k] = x0Imag;
+                    }
                     tau.SetValue((offsetM + k) * 2, 0.0f);
                     tau.SetValue((offsetM + k) * 2 + 1, 0.0f);
                     DataCacheCleanAndInvalid<float, AscendC::CacheLine::SINGLE_CACHE_LINE, AscendC::DcciDst::CACHELINE_OUT>(tau[(offsetM + k) * 2]);
-                    v0Global.SetValue(2 * k, 0.0f);
-                    v0Global.SetValue(2 * k + 1, 0.0f);
-                    DataCacheCleanAndInvalid<float, AscendC::CacheLine::SINGLE_CACHE_LINE, AscendC::DcciDst::CACHELINE_OUT>(v0Global[2 * k]);
                     
                     CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
                     
@@ -300,14 +302,13 @@ namespace AscendC
                     DataCopy(wLocalImag[k * PANEL_SIZE], wGlobalImag[offsetW], PANEL_SIZE);
                 }
                 else {
-                    Copy(aUpper[k * stride], aLocalReal[k * stride], 64, 2, { 1, 1, 8, 8 });
+                    if (writeUpper) Copy(aUpper[k * stride], aLocalReal[k * stride], 64, 2, { 1, 1, 8, 8 });
                     float norm_2_k = max(x02, currentNorm);
                     float beta = sqrt(norm_2_k) * (x0Real >= 0 ? -1 : 1);
+                    if (writeUpper) { diagReal[k] = beta; diagImag[k] = 0.0f; }
                     float v0Real = x0Real - beta, v0Imag = x0Imag;
                     float v02 = v0Real * v0Real + v0Imag * v0Imag;
                     LocalTensor<float> tauOut = tmpQueueOut.AllocTensor<float>();
-                    // tau.SetValue((offsetM + k) * 2, -v0Real / beta / v02);
-                    // tau.SetValue((offsetM + k) * 2 + 1, -v0Imag / beta / v02);
                     tauOut.SetValue(0, -v0Real / beta / v02);
                     tauOut.SetValue(1, -v0Imag / beta / v02);
                     tmpQueueOut.EnQue(tauOut);
@@ -322,13 +323,7 @@ namespace AscendC
                     DataCopyPad(tau[(offsetM + k) * 2], tauOut, tauDataCopyParams);
                     tmpQueueOut.FreeTensor(tauOut);
                     
-                    // debug((offsetM + k) * 2);
-                    // debugf(-v0Real / beta / v02);
-                    // debugf(-v0Imag / beta / v02);
                     DataCacheCleanAndInvalid<float, AscendC::CacheLine::SINGLE_CACHE_LINE, AscendC::DcciDst::CACHELINE_OUT>(tau[(offsetM + k) * 2]);
-                    v0Global.SetValue(2 * k, v0Real);
-                    v0Global.SetValue(2 * k + 1, v0Imag);
-                    DataCacheCleanAndInvalid<float, AscendC::CacheLine::SINGLE_CACHE_LINE, AscendC::DcciDst::CACHELINE_OUT>(v0Global[2 * k]);
 
                     LocalTensor<float> vReal = aLocalReal[k * stride];
                     LocalTensor<float> vImag = aLocalImag[k * stride];
@@ -365,7 +360,6 @@ namespace AscendC
                 0
             };
             DataCopyPadExtParams<float> tauPadParams{0, 0, 0, 0};
-            // DumpTensor(tau, 114514, 16);
             DataCopyPad(tauLocal, tau[2 * offsetM], tauDataCopyParams, tauPadParams);
             normQueueIn.EnQue(tauLocal);
             tauLocal = normQueueIn.DeQue<float>();
@@ -392,11 +386,7 @@ namespace AscendC
                     float sImag = workLocal.GetValue(0);
                     tLocalReal.SetValue(i, sImag * tauImag - sReal * tauReal);
                     tLocalImag.SetValue(i, -sImag * tauReal - sReal * tauImag);
-                    // debugf(tauReal);
-                    // debugf(tauImag);
-                    // debugf(sImag * tauImag - sReal * tauReal);
                 }
-                // DumpTensor(tLocalReal, 114, 32);
                 Muls(tLocalReal, tLocalReal, -1.0f, PANEL_SIZE);
                 Muls(tLocalImagNeg, tLocalImag, -1.0f, PANEL_SIZE);
                 tmpQueueOut.EnQue(tLocalReal);
@@ -410,52 +400,26 @@ namespace AscendC
             }
             wQueueOut.FreeTensor(wLocalReal);
 
-            CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
-            CrossCoreWaitFlag(0x0);
-            //CrossCoreSetFlag<0x2, PIPE_MTE3>(0x1);
-            
-            aQueueOut.EnQue(aUpper);
-            aUpper = aQueueOut.DeQue<float>();
-            
-            // can optimize here
-            for (int k = 0; k < columns; ++k) {
-                LocalTensor<float> vReal = aLocalReal[k * stride];
-                LocalTensor<float> vImag = aLocalImag[k * stride];
-                uint64_t mask[2] = {(~0ULL) << (k + 1), 0};
-                float v0Real = v0Global.GetValue(2 * k);
-                float v0Imag = v0Global.GetValue(2 * k + 1);
-                float v02 = v0Real * v0Real + v0Imag * v0Imag;
-                if (v02 == 0.0f) {
-                    tauLocal.SetValue(2 * k, 0);
-                    tauLocal.SetValue(2 * k + 1, 0);
-                    DataCopy(aGlobalReal[offsetA + k * padM], vReal, aligned_rows);
-                    DataCopy(aGlobalImag[offsetA + k * padM], vImag, aligned_rows);
-                    continue;
+            // Only rectangular QR consumes the upper triangle R from aGlobal.
+            // Lower-triangle reflectors and tau are never read after QR.
+            if (writeUpper) {
+                aQueueOut.EnQue(aUpper);
+                aUpper = aQueueOut.DeQue<float>();
+                PipeBarrier<PIPE_ALL>();
+                const int upperRows = min(PANEL_SIZE, aligned_rows);
+                for (int k = 0; k < columns; ++k) {
+                    aUpper.SetValue(k * stride + k, diagReal[k]);
+                    aUpper.SetValue(k * stride + offset + k, diagImag[k]);
                 }
-                float invReal = v0Real / v02, invImag = -v0Imag / v02;
-                tauLocal.SetValue(2 * k, tauLocal.GetValue(2 * k) * v02);
-                tauLocal.SetValue(2 * k + 1, tauLocal.GetValue(2 * k + 1) * v02);
-                
-                LocalTensor<float> tmpLocal = tmpQueueOut.AllocTensor<float>();
-                Muls(tmpLocal, vReal, invImag, aligned_rows); // [r, i, r * i]
-                Muls(vReal, vReal, invReal, aligned_rows); // [r * r, i, r * i]
-                Axpy(vReal, vImag, -invImag, aligned_rows); // [r * r - i * i, i, r * i]
-                Muls(vImag, vImag, invReal, aligned_rows); // [r * r - i * i, i * r, r * i]
-                Add(vImag, vImag, tmpLocal, aligned_rows); // [r * r - i * i, r * i + i * r, r * i]
-                vReal.SetValue(k, -v0Real / tauLocal.GetValue(2 * k));
-                vImag.SetValue(k, 0);
-                Copy(vReal, aUpper[k * stride], k, 1, { 1, 1, 8, 8 });
-                Copy(vImag, aUpper[k * stride + offset], k, 1, { 1, 1, 8, 8 });
-                tmpQueueOut.EnQue(tmpLocal);
-                tmpLocal = tmpQueueOut.DeQue<float>();
-                DataCopy(aGlobalReal[offsetA + k * padM], vReal, aligned_rows);
-                DataCopy(aGlobalImag[offsetA + k * padM], vImag, aligned_rows);
-                tmpQueueOut.FreeTensor(tmpLocal);
+                PipeBarrier<PIPE_ALL>();
+                for (int k = 0; k < columns; ++k) {
+                    DataCopy(aGlobalReal[offsetA + k * padM], aUpper[k * stride], upperRows);
+                    DataCopy(aGlobalImag[offsetA + k * padM], aUpper[k * stride + offset], upperRows);
+                }
+                PipeBarrier<PIPE_ALL>();
             }
             aQueueOut.FreeTensor(aUpper);
             aQueueIn.FreeTensor(aLocalReal);
-
-            DataCopyPad(tau[2 * offsetM], tauLocal, tauDataCopyParams);
 
             CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
             CrossCoreWaitFlag(0x0);
@@ -499,9 +463,10 @@ namespace AscendC
             for (int k = 0; k < columns; ++k) {
                 LocalTensor<float> vReal = aLocalReal[k * stride];
                 LocalTensor<float> vImag = vReal[offset];
-                CurrentNorm(vReal,vImag,aligned_rows,0);
+                float localNorm2 = 0.0f;
+                CurrentNorm(vReal, vImag, aligned_rows, 0, &localNorm2);
                 
-                if (vReal.GetValue(0) == 0 && !CheckNorm(aLocalReal[k * stride], stride)) {
+                if (vReal.GetValue(0) == 0 && localNorm2 == 0.0f) {
                     // skip to next col
                     CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
 
@@ -549,8 +514,6 @@ namespace AscendC
             DataCopyPad(tauLocal, tau[2 * offsetM], tauDataCopyParams, tauPadParams);
             normQueueIn.EnQue(tauLocal);
             tauLocal = normQueueIn.DeQue<float>();
-            // debug(blockIdx);
-            // debug(columns);
             if (blockIdx < columns) { // Process T
                 LocalTensor<float> tLocalReal = tmpQueueOut.AllocTensor<float>();
                 LocalTensor<float> tLocalImag = tLocalReal[PANEL_SIZE];
@@ -574,8 +537,6 @@ namespace AscendC
                     float sImag = workLocal.GetValue(0);
                     tLocalReal.SetValue(i, sImag * tauImag - sReal * tauReal);
                     tLocalImag.SetValue(i, -sImag * tauReal - sReal * tauImag);
-                    // debugf(tLocalReal.GetValue(i));
-                    // debugf(tLocalImag.GetValue(i));
                 }
                 Muls(tLocalReal, tLocalReal, -1.0f, PANEL_SIZE);
                 Muls(tLocalImagNeg, tLocalImag, -1.0f, PANEL_SIZE);
@@ -590,40 +551,9 @@ namespace AscendC
             }
             normQueueIn.FreeTensor(tauLocal);
             wQueueOut.FreeTensor(wLocalReal);
-
-            CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
-            CrossCoreWaitFlag(0x0);
-            //CrossCoreSetFlag<0x2, PIPE_MTE3>(0x1);
-
-            for (int k = 0; k < columns; ++k) {
-                LocalTensor<float> vReal = aLocalReal[k * stride];
-                // DumpTensor(vReal, 0, 16);
-                LocalTensor<float> vImag = aLocalImag[k * stride];
-                if (!(k & 7)) DataCacheCleanAndInvalid<float, AscendC::CacheLine::SINGLE_CACHE_LINE, AscendC::DcciDst::CACHELINE_OUT>(v0Global[2 * k]);
-                float v0Real = v0Global.GetValue(2 * k);
-                float v0Imag = v0Global.GetValue(2 * k + 1);
-                float v02 = v0Real * v0Real + v0Imag * v0Imag;
-                if (v02 == 0.0f) {
-                    DataCopy(aGlobalReal[offsetA + k * padM], vReal, aligned_rows);
-                    DataCopy(aGlobalImag[offsetA + k * padM], vImag, aligned_rows);
-                    continue;
-                }
-                float invReal = v0Real / v02, invImag = -v0Imag / v02;
-                LocalTensor<float> tmpLocal = tmpQueueOut.AllocTensor<float>();
-                Muls(tmpLocal, vReal, invImag, aligned_rows); // [r, i, r * i]
-                Muls(vReal, vReal, invReal, aligned_rows); // [r * r, i, r * i]
-                Axpy(vReal, vImag, -invImag, aligned_rows); // [r * r - i * i, i, r * i]
-                Muls(vImag, vImag, invReal, aligned_rows); // [r * r - i * i, i * r, r * i]
-                Add(vImag, vImag, tmpLocal, aligned_rows); // [r * r - i * i, r * i + i * r, r * i]
-                tmpQueueOut.EnQue(tmpLocal);
-                tmpLocal = tmpQueueOut.DeQue<float>();
-                // DumpTensor(vReal, 0, 16);
-                DataCopy(aGlobalReal[offsetA + k * padM], vReal, aligned_rows);
-                DataCopy(aGlobalImag[offsetA + k * padM], vImag, aligned_rows);
-                tmpQueueOut.FreeTensor(tmpLocal);
-            }
             aQueueIn.FreeTensor(aLocalReal);
-            
+
+            // All rows owned by RowSplitProcess are strictly below the diagonal.
             CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
             CrossCoreWaitFlag(0x0);
             CrossCoreSetFlag<0x2, PIPE_MTE3>(0x1);
@@ -706,9 +636,6 @@ namespace AscendC
             CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
             CrossCoreWaitFlag(0x0);
             CrossCoreSetFlag<0x2, PIPE_MTE3>(0x1);
-            
-            CrossCoreSetFlag<0x0, PIPE_MTE3>(0x0);
-            CrossCoreWaitFlag(0x0);
         }
     };
 }
@@ -766,140 +693,54 @@ namespace AscendC
         }
         // _T 后缀表明这是一个列主序的矩阵
         __aicore__ inline void ConstructT(int offsetT1, int offset, int coreIdx, int i, int len) {
-            int offsetInBlock = offset & 127, preOffset = offset - offsetInBlock;
+            int offsetInBlock = offset & 127;
             int offsetT2 = offsetT1 + offsetInBlock * 128 + offsetInBlock;
             int offsetT12 = offsetT1 + offsetInBlock;
             int offsetY1 = ((i & 4) ? MAX_PANEL_SIZE * padM : 0) + offsetInBlock;
             int offsetY2 = ((i & 4) ? MAX_PANEL_SIZE * padM : 0) + offsetInBlock * (padM + 1);
-            if (coreIdx == coreNum - 1) {
-                // debug(offsetT2 % 128);
-                // debug(offsetInBlock);
-                // debug(len);
-                // debug(M - offset);
-                // debug(offsetY1);
-                // debug(offsetY2);
-
-                // puts("aGlobalReal");
-                // for (int i = 0; i < 2; ++i) {
-                //     DumpTensor(yGlobalReal[offsetY1 + i * 256], i, 16);
-                // }
-                // puts("aGlobalImag");
-                // for (int i = 0; i < 2; ++i) {
-                //     DumpTensor(yGlobalImag[offsetY1 + i * 256], i, 16);
-                // }
-                // puts("bGlobalReal");
-                // for (int i = 0; i < 2; ++i) {
-                //     DumpTensor(yGlobalReal[offsetY2 + i * 256], i, 16);
-                // }
-                // puts("yGlobalImag");
-                // for (int i = 0; i < 2; ++i) {
-                //     DumpTensor(yGlobalImagNeg[offsetY2 + i * 256], i, 16);
-                // }
-                // for (int i = 0; i < 2; ++i) {
-                //     DumpTensor(yGlobalImagNeg[offsetY2 + i * 256], i, 16);
-                // }
-                // DumpTensor(yGlobalImag[offsetY2], 0, 16);
-                // DumpTensor(yGlobalImagNeg[offsetY2], 2, 16);
-
-                opmm->SetMatrix(yGlobalReal, yGlobalImag,
-                    yGlobalReal, yGlobalImagNeg, yGlobalImag,
-                    tGlobalReal, tGlobalImag, padM, padM, 128);
-                opmm->Process<false, true>(offsetY1, offsetY2, offsetT12, offsetInBlock, len, M - offset);
-                // debug(M - offset);
-                // opmm->Process<true, false>(offsetY1, offsetY2, offsetT12, offsetInBlock, len, 16);
-
-                // puts("cGlobalReal");
-                // for (int i = 0; i < 2; ++i) {
-                //     DumpTensor(tGlobalReal[offsetT12 + i * 128], i, 32);
-                // }
-                // puts("cGlobalImag");
-                // for (int i = 0; i < 2; ++i) {
-                //     DumpTensor(tGlobalImag[offsetT12 + i * 128], i, 32);
-                // }
-                // DumpTensor(tGlobalImag[offsetT12], 1, 16);
-                // DumpTensor(tGlobalImagNeg[offsetT12], 1, 16);
-                // DumpTensor(eyeGlobal, 2, 16);
-
+            const int depth = M - offset;
+            // Parallelize Y1^H * Y2 across all AIC cores along the tall dimension.
+            opmm->SetMatrix(yGlobalReal, yGlobalImag,
+                yGlobalReal, yGlobalImagNeg, yGlobalImag,
+                tGlobalReal, tGlobalImag, padM, padM, 128);
+            const int totalNum = (depth + 127) / 128;
+            if (totalNum <= 1) {
+                if (!coreIdx && depth > 0)
+                    opmm->Process<false, true>(offsetY1, offsetY2, offsetT12, offsetInBlock, len, depth);
+                CrossCoreSetFlag<0x0, PIPE_FIX>(0x3);
+                CrossCoreWaitFlag(0x3);
+            } else {
+                const int p = totalNum / coreNum;
+                const int r = totalNum % coreNum;
+                const int startIdx = p * coreIdx + min(coreIdx, r);
+                const int calcNum = p + (coreIdx < r);
+                const int calcN = min(depth - 128 * startIdx, calcNum * 128);
+                if (!coreIdx) {
+                    opmm->Process<false, true>(offsetY1, offsetY2, offsetT12, offsetInBlock, len, calcN, L0CWriteType::FIRST);
+                } else if (calcN > 0) {
+                    opmm->Process<false, true>(offsetY1 + startIdx * 128, offsetY2 + startIdx * 128, offsetT12, offsetInBlock, len, calcN, L0CWriteType::TAIL);
+                } else {
+                    CrossCoreSetFlag<0x0, PIPE_FIX>(0x3);
+                    CrossCoreWaitFlag(0x3);
+                }
+                CrossCoreSetFlag<0x0, PIPE_FIX>(0x3);
+                CrossCoreWaitFlag(0x3);
+            }
+            if (!coreIdx) {
                 opmm->SetMatrix(tGlobalImag, tGlobalReal,
                     eyeGlobal, eyeGlobal, eyeGlobal,
                     tGlobalImagNeg, tGlobalReal, 128, 32, 128);
                 opmm->ProcessReal<false, false>(offsetT12, 0, offsetT12, offsetInBlock, len, len);
-                // DumpTensor(tGlobalImag[offsetT12], 1, 16);
-                // DumpTensor(tGlobalImag[offsetT12 + 128], 1, 16);
-                // DumpTensor(tGlobalImagNeg[offsetT12 + 128], 1, 16);
-
-                // DumpTensor(tGlobalReal[offsetT12], 0, 16);
-
-                // opmm->SetMatrix(yGlobalReal, yGlobalImagNeg,
-                //     yGlobalReal, yGlobalImag, yGlobalImagNeg,
-                //     tGlobalReal, tGlobalImagNeg, 128, 128, 128);
-                // opmm->Process<true, false>(offsetY1, offsetY2, offsetT12, offsetInBlock, len, M - offset);
-
-                // puts("aGlobalReal");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalReal[offsetT1 + i * 128], i, 32);
-                // }
-                // puts("aGlobalImag");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalImag[offsetT1 + i * 128], i, 32);
-                // }
-                // puts("bGlobalReal");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalReal[offsetT12 + i * 128], i, 32);
-                // }
-                // puts("bGlobalImag");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalImag[offsetT12 + i * 128], i, 32);
-                // }
-                
 
                 opmm->SetMatrix(tGlobalReal, tGlobalImag,
                     tGlobalReal, tGlobalImag, tGlobalImagNeg,
                     tGlobalReal, tGlobalImag, 128, 128, 128);
                 opmm->Process<false, false>(offsetT1, offsetT12, offsetT12, offsetInBlock, len, offsetInBlock);
-                
-
-                // puts("cGlobalReal");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalReal[offsetT12 + i * 128], i, 32);
-                // }
-                // puts("cGlobalImag");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalImag[offsetT12 + i * 128], i, 32);
-                // }
-
-                // puts("aGlobalReal");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalReal[offsetT12 + i * 128], i, 32);
-                // }
-                // puts("aGlobalImag");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalImag[offsetT12 + i * 128], i, 32);
-                // }
-                // puts("bGlobalReal");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalReal[offsetT2 + i * 128], i, 32);
-                // }
-                // puts("bGlobalImag");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalImag[offsetT2 + i * 128], i, 32);
-                // }
 
                 opmm->SetMatrix(tGlobalReal, tGlobalImag,
                     tGlobalReal, tGlobalImag, tGlobalImagNeg,
                     tGlobalReal, tGlobalImag, 128, 128, 128);
                 opmm->Process<false, false>(offsetT12, offsetT2, offsetT12, offsetInBlock, len, len);
-
-                // puts("cGlobalReal");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalReal[offsetT12 + i * 128], i, 32);
-                // }
-                // puts("cGlobalImag");
-                // for (int i = 0; i < 32; ++i) {
-                //     DumpTensor(tGlobalImag[offsetT12 + i * 128], i, 32);
-                // }
-
-                // DumpTensor(tGlobalReal[offsetT12], 0, 16);
 
                 opmm->SetMatrix(tGlobalImag, tGlobalReal,
                     eyeGlobal, eyeGlobal, eyeGlobal,
@@ -911,54 +752,48 @@ namespace AscendC
                                         GlobalTensor<float> YReal_T, GlobalTensor<float> YImag_T, GlobalTensor<float> YImagNeg_T, int B, // Y^T[B x n]
                                         GlobalTensor<float> TReal, GlobalTensor<float> TImag, GlobalTensor<float> TImagNeg,
                                         int coreIdx) { // T[B x B]
+            if (m <= 0 || n <= 0 || B <= 0) return;
+            // Parallelize A^H * Y across all AIC cores along n using FIRST/TAIL split-K.
             int totalNum = (n + 127) / 128;
-            int p = totalNum / (coreNum - 1);
-            int r = totalNum % (coreNum - 1);
-            int startIdx = p * (coreIdx - 1) + min((coreIdx - 1), r);
-            int calcNum = p + ((coreIdx - 1) < r);
-
-            int calcN = min(n - 128 * startIdx, calcNum * 128);
             opmm->SetMatrix(AReal_T, AImag_T,
                 YReal_T, YImagNeg_T, YImag_T,
                 wGlobalReal, wGlobalImag, padM, padM, 128);
-            if (coreIdx)  {
-                // if (calcN > 0)
-                //     opmm->Process<false, true, ATOMIC_SYNC::TAIL>(startIdx * 128, startIdx * 128, 0, m, B, calcN);
+            if (totalNum <= 1) {
+                if (!coreIdx) opmm->Process<false, true>(0, 0, 0, m, B, n);
                 CrossCoreSetFlag<0x0, PIPE_FIX>(0x3);
                 CrossCoreWaitFlag(0x3);
-
+            } else {
+                int p = totalNum / coreNum;
+                int r = totalNum % coreNum;
+                int startIdx = p * coreIdx + min(coreIdx, r);
+                int calcNum = p + (coreIdx < r);
+                int calcN = min(n - 128 * startIdx, calcNum * 128);
+                if (!coreIdx) {
+                    opmm->Process<false, true>(0, 0, 0, m, B, calcN, L0CWriteType::FIRST);
+                } else if (calcN > 0) {
+                    opmm->Process<false, true>(startIdx * 128, startIdx * 128, 0, m, B, calcN, L0CWriteType::TAIL);
+                } else {
+                    CrossCoreSetFlag<0x0, PIPE_FIX>(0x3);
+                    CrossCoreWaitFlag(0x3);
+                }
                 CrossCoreSetFlag<0x0, PIPE_FIX>(0x3);
                 CrossCoreWaitFlag(0x3);
             }
-            else {
-                // opmm->Process<false, true, ATOMIC_SYNC::FIRST>(0, 0, 0, m, B, calcN);
-                // if (!GetBlockIdx()) {
-                //     debug(m);
-                //     debug(n);
-                //     debug(B);
-                // }
-                opmm->Process<false, true>(0, 0, 0, m, B, n);
-                CrossCoreSetFlag<0x0, PIPE_FIX>(0x3);
-                CrossCoreWaitFlag(0x3);
-
-                // if (!GetBlockIdx()) {
-                //     DumpTensor(wGlobalReal, 2, 16);
-                // }
-
+            if (!coreIdx) {
                 opmm->SetMatrix(wGlobalReal, wGlobalImag,
                     TReal, TImag, TImagNeg,
                     wGlobalReal, wGlobalImag, 128, 128, 128);
                 opmm->Process<false, false>(0, 0, 0, m, B, B);
-
-                CrossCoreSetFlag<0x0, PIPE_FIX>(0x3);
-                CrossCoreWaitFlag(0x3);
             }
+            CrossCoreSetFlag<0x0, PIPE_FIX>(0x3);
+            CrossCoreWaitFlag(0x3);
+
             int cntm = (m + 127) / 128, cntn = (n + 127) / 128;
             totalNum = cntm * cntn;
-            p = totalNum / coreNum;
-            r = totalNum % coreNum;
-            startIdx = p * coreIdx + min(coreIdx, r);
-            calcNum = p + (coreIdx < r);
+            int p = totalNum / coreNum;
+            int r = totalNum % coreNum;
+            int startIdx = p * coreIdx + min(coreIdx, r);
+            int calcNum = p + (coreIdx < r);
 
             SetAtomicAdd<float>();
             opmm->SetMatrix(wGlobalReal, wGlobalImag,
@@ -968,15 +803,6 @@ namespace AscendC
                 int im = i / cntn, in = i - im * cntn;
                 int calcm = min(128, m - im * 128);
                 int calcn = min(128, n - in * 128);
-
-                // if (B == 128) {
-                //     debug(im * 128 * 128);
-                //     debug(in * 128);
-                //     debug(im * 128 * padM + in * 128);
-                //     debug(calcm);
-                //     debug(calcn);
-                //     debug(B);
-                // }
                 opmm->Process<false, false>(im * 128 * 128, in * 128, im * 128 * padM + in * 128, calcm, calcn, B);
             }
             SetAtomicNone();
@@ -1044,7 +870,7 @@ namespace AscendC
             offsetYF = (panelId & 4) ? 0 : MAX_PANEL_SIZE * padM;
             offsetTF = (panelId & 4) ? 0 : MAX_PANEL_SIZE * MAX_PANEL_SIZE;
         }
-        __aicore__ inline void Process(int blockIdx, int limit = 0) {
+        __aicore__ __attribute__((noinline)) void Process(int blockIdx, int limit = 0) {
             offsetF = lenL = lenR = stepNum = 0;
             int minMN = limit > 0 ? min(limit, min(M, N)) : min(M, N);
             int panelNum = (minMN + 31) / 32;

@@ -67,8 +67,8 @@ public:
         this->cRealGlobal = cRealGlobal;
         this->cImagGlobal = cImagGlobal;
     }
-    template<bool trans_A = false, bool trans_B = false, L0CWriteType writeType = L0CWriteType::REPLACE>
-    __aicore__ inline void Process(int offsetA, int offsetB, int offsetC, int blockM, int blockN, int blockK, bool firstWrite = false) {
+    template<bool trans_A = false, bool trans_B = false>
+    __aicore__ __attribute__((noinline)) void Process(int offsetA, int offsetB, int offsetC, int blockM, int blockN, int blockK, L0CWriteType writeType = L0CWriteType::REPLACE) {
         // extGlobal == bImagNegGlobal
         this->offsetA = offsetA;
         this->offsetB = offsetB;
@@ -186,23 +186,23 @@ public:
                     inQueueA1Imag.FreeTensor(a1ImagLocal);
                     inQueueB1Real.FreeTensor(b1RealLocal);
                 }
-                if constexpr (writeType != L0CWriteType::REPLACE) {
-                    SetAtomicAdd<float>();
-                }
                 if (writeType == L0CWriteType::TAIL && syncFlag) {
                     CrossCoreSetFlag<0x0, PIPE_FIX>(0x3);
                     CrossCoreWaitFlag(0x3);
                     syncFlag = false;
                 }
+                if (writeType == L0CWriteType::ADD || writeType == L0CWriteType::TAIL) {
+                    SetAtomicAdd<float>();
+                }
                 CopyOut<false>(c1RealLocal, offsetC_1);
                 CopyOut<true>(c1ImagLocal, offsetC_1);
+                if (writeType == L0CWriteType::ADD || writeType == L0CWriteType::TAIL) {
+                    SetAtomicNone();
+                }
                 if (writeType == L0CWriteType::FIRST && syncFlag) {
                     CrossCoreSetFlag<0x0, PIPE_FIX>(0x3);
                     CrossCoreWaitFlag(0x3);
                     syncFlag = false;
-                }
-                if constexpr (writeType != L0CWriteType::REPLACE) {
-                    SetAtomicNone();
                 }
             }
         }

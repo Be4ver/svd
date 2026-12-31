@@ -105,18 +105,24 @@ class VectorSolver {
         mte+=GetSystemCycle()-start;
     }
     // Final norms need just one column. Keep the same reduction tree and
-    // compensated tile sum as Gram(), without loading a duplicate column
-    // or reducing a second norm and two complex cross terms.
+    // compensated tile sum as Gram(), using 4096-element chunks in candidate UB.
     __aicore__ inline float ColumnNorm(int col) {
+        constexpr int chunk=4096;
         float sum=0, error=0;
         const int base=col*p->hp, plane=p->kp*p->hp;
-        for(int off=0;off<p->hp;off+=C) {
-            const int n=min(C,p->hp-off);
-            DataCopy(z,b[base+off],n);
-            DataCopy(z[C],b[plane+base+off],n);
-            PipeBarrier<PIPE_ALL>(); // Private real/imag MTE2 loads precede V.
-            Mul(z[4*C],z,z,n); MulAddDst(z[4*C],z[C],z[C],n);
-            AddKahan(Sum(z[4*C],n),sum,error);
+        for(int off=0;off<p->hp;off+=chunk) {
+            const int n=min(chunk,p->hp-off);
+            DataCopy(cr,b[base+off],n);
+            DataCopy(ci,b[plane+base+off],n);
+            PipeBarrier<PIPE_ALL>();
+            Mul(cr[chunk],cr,cr,n);
+            Mul(ci[chunk],ci,ci,n);
+            PipeBarrier<PIPE_V>();
+            Add(cr[chunk],cr[chunk],ci[chunk],n);
+            PipeBarrier<PIPE_V>();
+            ReduceSum(z[11*C],cr[chunk],z[8*C],n);
+            PipeBarrier<PIPE_ALL>();
+            AddKahan(z.GetValue(11*C),sum,error);
         }
         return sqrt(max(0.f,sum));
     }
@@ -243,48 +249,65 @@ public:
     }
     __aicore__ inline void InitializeMatrix(int qrStride=0) {
         SetPhase(Initialize);
+        constexpr int chunk=8192;
         float localPeak=0.f;
-        for(int j=lane;j<p->kp;j+=workers) {
-            float energy=0.f,err=0.f;
-            for(int off=0;off<p->hp;off+=C) {
-                const int n=min(C,p->hp-off);
-                if(qrStride) {
-                    // Only the leading j+1 entries of column j belong to R.
-                    // The reflectors below them must not enter the compact solve.
+        const int hp=p->hp, kp=p->kp, hk=hp*kp, kk=kp*kp;
+        if(!qrStride) {
+            const int total=2*hk;
+            for(int off=lane*chunk;off<total;off+=workers*chunk) {
+                const int n=min(chunk,total-off);
+                DataCopy(cr,a[off],n);
+                PipeBarrier<PIPE_ALL>();
+                DataCopy(b[off],cr,n);
+                PipeBarrier<PIPE_ALL>();
+            }
+        } else {
+            for(int j=lane;j<kp;j+=workers) {
+                float energy=0.f,err=0.f;
+                for(int off=0;off<hp;off+=C) {
+                    const int n=min(C,hp-off);
                     Duplicate(z,0.f,n); Duplicate(z[C],0.f,n);
-                    PipeBarrier<PIPE_ALL>(); // Clear the UB tail before MTE2 copies the prefix.
+                    PipeBarrier<PIPE_ALL>();
                     if(j<p->k && off<=j) {
                         const int count=min(n,j+1-off);
                         DataCopyExtParams cp{1,uint32_t(count*4),0,0,0};
                         DataCopyPadExtParams<float> pad{true,0,uint8_t((8-count%8)%8),0.f};
                         DataCopyPad(z,a[j*qrStride+off],cp,pad);
-                        DataCopyPad(z[C],a[(p->kp+j)*qrStride+off],cp,pad);
+                        DataCopyPad(z[C],a[(kp+j)*qrStride+off],cp,pad);
                     }
-                } else {
-                    DataCopy(z,a[j*p->hp+off],n);
-                    DataCopy(z[C],a[p->hp*p->kp+j*p->hp+off],n);
+                    PipeBarrier<PIPE_ALL>();
+                    DataCopy(b[j*hp+off],z,n);
+                    DataCopy(b[hk+j*hp+off],z[C],n);
+                    if(j<p->k && off<=j) {
+                        Mul(z[4*C],z,z,n); MulAddDst(z[4*C],z[C],z[C],n);
+                        AddKahan(Sum(z[4*C],n),energy,err);
+                    }
+                    PipeBarrier<PIPE_ALL>();
                 }
-                PipeBarrier<PIPE_ALL>();
-                DataCopy(b[j*p->hp+off],z,n);
-                DataCopy(b[p->hp*p->kp+j*p->hp+off],z[C],n);
-                if(qrStride && j<p->k && off<=j) {
-                    Mul(z[4*C],z,z,n); MulAddDst(z[4*C],z[C],z[C],n);
-                    AddKahan(Sum(z[4*C],n),energy,err);
-                }
-                PipeBarrier<PIPE_ALL>();
-            }
-            if(qrStride && j<p->k) localPeak=max(localPeak,energy);
-            for(int off=0;off<p->kp;off+=C) {
-                const int n=min(C,p->kp-off);
-                Duplicate(z,0.f,n); Duplicate(z[C],0.f,n);
-                PipeBarrier<PIPE_V>();
-                if(j<p->k && j>=off && j<off+n) z.SetValue(j-off,1.f);
-                PipeBarrier<PIPE_ALL>();
-                DataCopy(v[j*p->kp+off],z,n);
-                DataCopy(v[p->kp*p->kp+j*p->kp+off],z[C],n);
-                PipeBarrier<PIPE_ALL>();
+                if(j<p->k) localPeak=max(localPeak,energy);
             }
         }
+        // Initialize V = diag(I_k, 0) cleanly with a resident zero tile in ci.
+        Duplicate(ci,0.f,chunk);
+        Duplicate(cr,0.f,chunk);
+        PipeBarrier<PIPE_ALL>();
+        for(int j=lane;j<kp;j+=workers) {
+            for(int off=0;off<kp;off+=chunk) {
+                const int n=min(chunk,kp-off);
+                DataCopy(v[kk+j*kp+off],ci,n);
+                if(j<p->k && j>=off && j<off+n) {
+                    cr.SetValue(j-off,1.f);
+                    PipeBarrier<PIPE_ALL>();
+                    DataCopy(v[j*kp+off],cr,n);
+                    PipeBarrier<PIPE_ALL>();
+                    cr.SetValue(j-off,0.f);
+                    PipeBarrier<PIPE_ALL>();
+                } else {
+                    DataCopy(v[j*kp+off],ci,n);
+                }
+            }
+        }
+        PipeBarrier<PIPE_MTE3>();
         WaitRound();
         if(qrStride) PublishFloor(localPeak);
     }
@@ -347,32 +370,31 @@ public:
         Write(trace,lane*8+MteTicks,mte);
         Write(trace,lane*8+ArithmeticTicks,max(int64_t(0),compute-mte));
     }
-    __aicore__ inline void MergeRefresh() {
-        const int hp=p->hp,size=hp*p->kp;
+    // Floor scan of B after fused ComplexProjectCube wrote B directly.
+    __aicore__ inline void ScanRefreshFloor() {
+        constexpr int chunk=4096;
+        const int hp=p->hp, size=hp*p->kp;
         float localPeak=0.f;
-        for(int col=lane;col<p->kp;col+=workers) {
-            float energy=0.f,err=0.f;
+        for(int col=lane;col<p->k;col+=workers) {
+            float energy=0.f, err=0.f;
             const int base=col*hp;
-            for(int off=0;off<hp;off+=C) {
-                const int n=min(C,hp-off);
-                for(int q=0;q<4;++q) DataCopy(z[q*C],product[q*size+base+off],n);
+            for(int off=0;off<hp;off+=chunk) {
+                const int n=min(chunk,hp-off);
+                DataCopy(cr,b[base+off],n);
+                DataCopy(ci,b[size+base+off],n);
                 PipeBarrier<PIPE_ALL>();
-                Sub(z[4*C],z,z[C],n);
-                Add(z[5*C],z[2*C],z[3*C],n);
+                Mul(cr[chunk],cr,cr,n);
+                Mul(ci[chunk],ci,ci,n);
+                PipeBarrier<PIPE_V>();
+                Add(cr[chunk],cr[chunk],ci[chunk],n);
+                PipeBarrier<PIPE_V>();
+                ReduceSum(z[11*C],cr[chunk],z[8*C],n);
                 PipeBarrier<PIPE_ALL>();
-                DataCopy(b[base+off],z[4*C],n); DataCopy(b[size+base+off],z[5*C],n);
-                if(col<p->k) {
-                    Mul(z[6*C],z[4*C],z[4*C],n); MulAddDst(z[6*C],z[5*C],z[5*C],n);
-                    AddKahan(Sum(z[6*C],n),energy,err);
-                }
-                PipeBarrier<PIPE_ALL>();
+                AddKahan(z.GetValue(11*C),energy,err);
             }
-            if(col<p->k) localPeak=max(localPeak,energy);
+            localPeak=max(localPeak,energy);
         }
         WaitRound();
-        // Basis preconditioning concentrates dominant singular energy into
-        // leading columns. Update the Gram floor to track the actual peak
-        // column energy rather than the unrotated input's spread average.
         PublishFloor(localPeak);
     }
     template<bool seed=false> __aicore__ inline void NormsAndSort() {
@@ -409,30 +431,40 @@ public:
             for(int j=0;j<p->kp;j+=16) { Clean(sigma,j); Clean(order,j); }
         }
         WaitRound();
-        for(int j=lane;j<(seed?p->kp:p->k);j+=workers) {
-            Clean(order,j); Clean(sigma,j);
-            const int from=j<p->k?order.GetValue(j):j;
-            const float s=j<p->k?sigma.GetValue(j):0.f;
-            if(seed || !(p->reserved2&kNoLong)) for(int off=0;off<p->hp;off+=C) {
-                const int n=min(C,p->hp-off);
-                DataCopy(z,b[from*p->hp+off],n);
-                DataCopy(z[C],b[p->hp*p->kp+from*p->hp+off],n);
-                PipeBarrier<PIPE_ALL>();
-                Muls(z,z,s>0?1.f/s:0.f,n); Muls(z[C],z[C],s>0?1.f/s:0.f,n);
-                PipeBarrier<PIPE_ALL>();
-                DataCopy(uout[j*p->hp+off],z,n);
-                DataCopy(uout[p->hp*p->kp+j*p->hp+off],z[C],n);
-                PipeBarrier<PIPE_ALL>();
+        // Load order and sigma once into previous (vr, vi) via MTE2 instead of per-column Clean().
+        auto ordUb=vr.ReinterpretCast<int32_t>();
+        auto sigUb=vi;
+        DataCopy(ordUb,order,p->kp);
+        DataCopy(sigUb,sigma,p->kp);
+        PipeBarrier<PIPE_ALL>();
+        constexpr int chunk=8192;
+        const int hp=p->hp, kp=p->kp, hk=hp*kp, kk=kp*kp;
+        for(int j=lane;j<(seed?kp:p->k);j+=workers) {
+            const int from=j<p->k?ordUb.GetValue(j):j;
+            const float s=j<p->k?sigUb.GetValue(j):0.f;
+            const float inv=s>0?1.f/s:0.f;
+            if(seed || !(p->reserved2&kNoLong)) {
+                for(int off=0;off<hp;off+=chunk) {
+                    const int n=min(chunk,hp-off);
+                    DataCopy(cr,b[from*hp+off],n);
+                    DataCopy(ci,b[hk+from*hp+off],n);
+                    PipeBarrier<PIPE_ALL>();
+                    Muls(cr,cr,inv,n); Muls(ci,ci,inv,n);
+                    PipeBarrier<PIPE_ALL>();
+                    DataCopy(uout[j*hp+off],cr,n);
+                    DataCopy(uout[hk+j*hp+off],ci,n);
+                    PipeBarrier<PIPE_ALL>();
+                }
             }
             if constexpr(seed) continue;
             if(p->reserved2&kNoShort) continue;
-            for(int off=0;off<p->kp;off+=C) {
-                const int n=min(C,p->kp-off);
-                DataCopy(z,v[from*p->kp+off],n);
-                DataCopy(z[C],v[p->kp*p->kp+from*p->kp+off],n);
+            for(int off=0;off<kp;off+=chunk) {
+                const int n=min(chunk,kp-off);
+                DataCopy(cr,v[from*kp+off],n);
+                DataCopy(ci,v[kk+from*kp+off],n);
                 PipeBarrier<PIPE_ALL>();
-                DataCopy(vout[j*p->kp+off],z,n);
-                DataCopy(vout[p->kp*p->kp+j*p->kp+off],z[C],n);
+                DataCopy(vout[j*kp+off],cr,n);
+                DataCopy(vout[kk+j*kp+off],ci,n);
                 PipeBarrier<PIPE_ALL>();
             }
         }
@@ -620,19 +652,56 @@ public:
 };
 #endif
 
-// No row/column permutations occur while Cube consumes V and the immutable A.
-// Each real product has a fresh TPipe and completes its Fixpipe events.
-__aicore__ inline void RefreshProduct(Plan p,int part,bool wideTiles=false) {
+// TQue double-buffered AIV negation of V_i -> vout[0..kk-1] before RefreshComplex.
+#ifdef __DAV_C220_VEC__
+__aicore__ inline void NegateImagV(Plan p) {
+    constexpr int chunk=8192;
+    TPipe pipe;
+    TQue<QuePosition::VECIN,2> qIn;
+    TQue<QuePosition::VECOUT,2> qOut;
+    pipe.InitBuffer(qIn,2,chunk*sizeof(float));
+    pipe.InitBuffer(qOut,2,chunk*sizeof(float));
+    const int64_t kk=int64_t(p->kp)*p->kp;
+    auto src=Global<float>(p->v)[kk];
+    auto dst=Global<float>(p->vout);
+    for(int64_t off=int64_t(GetBlockIdx())*chunk;off<kk;off+=int64_t(2*p->cores)*chunk) {
+        const int n=int((kk-off)<chunk?(kk-off):chunk);
+        auto x=qIn.AllocTensor<float>();
+        DataCopy(x,src[off],n);
+        qIn.EnQue(x);
+        x=qIn.DeQue<float>();
+        auto y=qOut.AllocTensor<float>();
+        Muls(y,x,-1.f,n);
+        qIn.FreeTensor(x);
+        qOut.EnQue(y);
+        y=qOut.DeQue<float>();
+        DataCopy(dst[off],y,n);
+        qOut.FreeTensor(y);
+    }
+    PipeBarrier<PIPE_ALL>();
+}
+#endif
+
+// Fused complex refresh B = V * acube directly into p->b (no 4-plane staging).
+__aicore__ inline void RefreshComplex(Plan p) {
+#ifdef __DAV_C220_VEC__
+    NegateImagV(p);
+#endif
+    MixedBarrier(); // NEG_VI_READY publishes -V_i in vout[0..kk-1].
 #ifdef __DAV_C220_CUBE__
     const int64_t start=GetSystemCycle();
     TPipe pipe;
-    const int h=p->hp,k=p->kp;
-    const int vp=(part==1 || part==3)?1:0;
-    const int ap=(part==1 || part==2)?1:0;
-    ProjectRows(pipe,reinterpret_cast<GM_ADDR>(p->v+int64_t(vp)*k*k*4),
-                reinterpret_cast<GM_ADDR>(p->acube+int64_t(ap)*h*k*4),
-                reinterpret_cast<GM_ADDR>(p->product+int64_t(part)*h*k*4),
-                k,h,k,wideTiles);
+    const int h=p->hp, k=p->kp;
+    const int64_t hk=int64_t(h)*k, kk=int64_t(k)*k;
+    ProjectRowsComplex(pipe,
+        reinterpret_cast<GM_ADDR>(p->v),
+        reinterpret_cast<GM_ADDR>(p->v+kk*4),
+        reinterpret_cast<GM_ADDR>(p->vout),
+        reinterpret_cast<GM_ADDR>(p->acube),
+        reinterpret_cast<GM_ADDR>(p->acube+hk*4),
+        reinterpret_cast<GM_ADDR>(p->b),
+        reinterpret_cast<GM_ADDR>(p->b+hk*4),
+        k,h,k);
     auto trace=Global<int64_t>(p->trace);
     const int off=(2*p->cores+GetBlockIdx())*8;
     const int64_t prior=Read(trace,off+RefreshTicks);
@@ -653,10 +722,10 @@ __aicore__ inline void SolveOriginal(cgesvdj::Plan p) {
 #ifdef __DAV_C220_VEC__
         if(GetBlockIdx()==0) Write(Global<int64_t>(p->status),PhaseId,CubeRefresh);
 #endif
-        for(int part=0;part<4;++part) RefreshProduct(p,part);
-        MixedBarrier(); // REFRESH_DONE publishes four Fixpipe planes to AIV.
+        RefreshComplex(p);
+        MixedBarrier(); // REFRESH_DONE publishes B directly to AIV.
 #ifdef __DAV_C220_VEC__
-        solver.MergeRefresh();
+        solver.ScanRefreshFloor();
         const int prior=Read(Global<int64_t>(p->status),Sweeps);
         solver.Diagonalize(p->maxSweeps-prior,prior,true);
 #endif
@@ -667,6 +736,12 @@ __aicore__ inline void SolveOriginal(cgesvdj::Plan p) {
 #endif
     MixedBarrier(); // OUTPUT_DONE releases all buffers to the host.
 }
+
+#ifdef __DAV_C220_CUBE__
+#define CGESVDJ_AIC_NOINLINE static __aicore__ __attribute__((noinline))
+#else
+#define CGESVDJ_AIC_NOINLINE __aicore__ inline
+#endif
 
 #include "adaptive_plan.hpp"
 #include "rank_one.hpp"
@@ -706,7 +781,8 @@ __aicore__ inline void FinalizeBlocked(Plan p) {
     }
 }
 template<class T=float>
-__aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=false,bool exact=false) {
+CGESVDJ_AIC_NOINLINE void BlockedSweeps(Plan p,int limit,int prior,bool refinement=false,bool exact=false) {
+    constexpr int Block=32;
     constexpr bool seed=sizeof(T)==2;
     auto status=Global<int64_t>(p->status);
     auto lanes=Global<int64_t>(p->lanes);
@@ -715,7 +791,7 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
     int64_t gramTicks=0,applyTicks=0;
     if(p->pairCache) {
 #ifdef __DAV_C220_VEC__
-        const int nb=p->kp/32;
+        const int nb=p->kp/Block;
         auto versions=Global<int64_t>(p->rowVersions), cache=Global<int64_t>(p->pairCache);
         for(int row=GetBlockIdx();row<nb;row+=2*p->cores) {
             versions.SetValue(row*8+2,0);
@@ -729,7 +805,7 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
     }
     if(p->pipeline) {
 #ifdef __DAV_C220_VEC__
-        const int count=p->kp/64,base=2*p->cores+count;
+        const int count=p->kp/(2*Block),base=2*p->cores+count;
         auto versions=Global<int64_t>(p->rowVersions);
         for(int row=GetBlockIdx();row<2*count;row+=2*p->cores) Write(versions,row*8+1,0);
         for(int i=GetBlockIdx();i<2*count;i+=2*p->cores) Write(lanes,(base+i)*8,0);
@@ -755,7 +831,7 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
     unsigned prefetched=0;
     for(int sweep=0;sweep<stop;++sweep) {
         int active=0;
-        const int nb=p->kp/32;
+        const int nb=p->kp/Block;
         const int coarseSweeps=int((p->reserved2>>16)&15u);
         const bool coarse=!fineOnly && refinement && coarseSweeps && sweep<limit && sweep<p->bandPasses+coarseSweeps;
         solver.SetCoarse(coarse);
@@ -781,8 +857,12 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                         // reuse the first two slots, already consumed by this
                         // same AIC. Both slots stay private through epoch+1.
                         int job=pair,match=matching;
-                        bool future=false;
-                        if(large && count>=64 && pair>=count && round+1<rounds) {
+                        bool future=false, futureReady=false;
+                        // Only reuse slot `job = pair - span` for epoch+1 when
+                        // span > ahead (so job < previous was already drained
+                        // in an earlier iteration; otherwise job == previous
+                        // races on lanes[base+count+job] and deadlocks).
+                        if(large && span>ahead && pair>=count && round+1<rounds) {
                             job=pair-span;
                             match=matching+1;
                             // For consecutive XOR masks within a group of 8,
@@ -794,13 +874,14 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
                             // For compact and anti-diagonal matchings there
                             // is no XOR locality assumption. Issue a future
                             // request only if both versions are already live.
-                            future=(!compact && ((match+1)&7)!=0) || solver.RowsReady(job,match,epoch);
+                            if(!compact && count>=64 && ((match+1)&7)!=0) future=true;
+                            else if(solver.RowsReady(job,match,epoch)) { future=true; futureReady=true; }
                         }
                         const unsigned bit=job==first?1u:job==first+stride?2u:0u;
                         if(pair<count && (prefetched&bit)) prefetched^=bit;
                         else if(pair<count || future) {
                             int64_t start=GetSystemCycle();
-                            solver.WaitRows(job,match,epoch-1+int64_t(future));
+                            if(!futureReady) solver.WaitRows(job,match,epoch-1+int64_t(future));
                             if(future) prefetched|=bit;
                             waiting+=GetSystemCycle()-start; start=GetSystemCycle();
                             const int state=solver.GramJob(job,match,sweep==limit || (!future && round==0));
@@ -930,31 +1011,38 @@ __aicore__ inline void BlockedSweeps(Plan p,int limit,int prior,bool refinement=
     Write(trace,offset+Tasks,Read(trace,offset+Tasks)+tasks);
 }
 #ifdef __DAV_C220_VEC__
-// uout aliases the consumed input. The FP32 B and V remain unchanged
-// throughout the seed. Each lane owns disjoint chunks in both planes.
+// TQue double-buffered FP32 <-> FP16 seed conversion across both planes.
 template<bool pack> __aicore__ inline void ConvertSeed(Plan p,bool original=false) {
     constexpr int chunk=8192;
     TPipe pipe;
-    TBuf<TPosition::VECCALC> work;
-    pipe.InitBuffer(work,chunk*(sizeof(float)+sizeof(half)));
-    auto x=work.Get<float>();
-    auto y=x[chunk].ReinterpretCast<half>();
+    TQue<QuePosition::VECIN,2> qIn;
+    TQue<QuePosition::VECOUT,2> qOut;
+    pipe.InitBuffer(qIn,2,chunk*(pack?sizeof(float):sizeof(half)));
+    pipe.InitBuffer(qOut,2,chunk*(pack?sizeof(half):sizeof(float)));
     auto fp=Global<float>(pack?(original?p->acube:p->b):p->product);
     auto low=Global<half>(p->uout);
     const int size=2*p->hp*p->kp;
     for(int off=GetBlockIdx()*chunk;off<size;off+=2*p->cores*chunk) {
         const int n=min(chunk,size-off);
         if constexpr(pack) {
-            DataCopy(x,fp[off],n); PipeBarrier<PIPE_ALL>();
-            Cast(y,x,RoundMode::CAST_RINT,n); PipeBarrier<PIPE_ALL>();
-            DataCopy(low[off],y,n);
+            auto x=qIn.AllocTensor<float>();
+            DataCopy(x,fp[off],n); qIn.EnQue(x);
+            x=qIn.DeQue<float>();
+            auto y=qOut.AllocTensor<half>();
+            Cast(y,x,RoundMode::CAST_RINT,n); qIn.FreeTensor(x); qOut.EnQue(y);
+            y=qOut.DeQue<half>();
+            DataCopy(low[off],y,n); qOut.FreeTensor(y);
         } else {
-            DataCopy(y,low[off],n); PipeBarrier<PIPE_ALL>();
-            Cast(x,y,RoundMode::CAST_NONE,n); PipeBarrier<PIPE_ALL>();
-            DataCopy(fp[off],x,n);
+            auto y=qIn.AllocTensor<half>();
+            DataCopy(y,low[off],n); qIn.EnQue(y);
+            y=qIn.DeQue<half>();
+            auto x=qOut.AllocTensor<float>();
+            Cast(x,y,RoundMode::CAST_NONE,n); qIn.FreeTensor(y); qOut.EnQue(x);
+            x=qOut.DeQue<float>();
+            DataCopy(fp[off],x,n); qOut.FreeTensor(x);
         }
-        PipeBarrier<PIPE_ALL>(); // Drain the lane's store before reusing its UB.
     }
+    PipeBarrier<PIPE_ALL>();
 }
 #endif
 __aicore__ inline void SeedBasis(Plan p,int limit,bool original) {
@@ -1047,14 +1135,14 @@ __aicore__ inline void SolveBlocked(Plan p) {
             for(int step=0;step<rectSteps;++step)
                 QrBasis(small,false,false,false,small->kp%128==0);
         }
-        BlockedSweeps(small,p->maxSweeps,0,true);
+        BlockedSweeps<float>(small,p->maxSweeps,0,true);
         if((p->reserved2&kNoLong) && !(p->reserved2&kRefineShort)) {
             FinalizeBlocked(small);
             return;
         }
     } else if(!original) {
         InitializeBlocked(p);
-        if(initial || !p->refresh) BlockedSweeps(p,initial,0);
+        if(initial || !p->refresh) BlockedSweeps<float>(p,initial,0);
     }
     if(seedCap) SeedBasis(p,seedCap,original);
 #ifdef __DAV_C220_CUBE__
@@ -1068,19 +1156,17 @@ __aicore__ inline void SolveBlocked(Plan p) {
         (2*p->cores+GetBlockIdx())*8+FinalizeTicks,GetSystemCycle()-basisStart);
 #endif
     if(p->refresh && !direct) {
-        for(int part=0;part<4;++part) RefreshProduct(p,part,structured);
-        MixedBarrier(); // REFRESH_READY publishes the four complete products.
+        RefreshComplex(p);
+        MixedBarrier(); // REFRESH_READY publishes refreshed B directly.
 #ifdef __DAV_C220_VEC__
-        { VectorSolver solver(p); solver.MergeRefresh(); }
+        { VectorSolver solver(p); solver.ScanRefreshFloor(); }
 #endif
-        MixedBarrier(); // REFRESH_MERGED publishes B before block Gram reads.
+        MixedBarrier(); // REFRESH_FLOOR publishes updated floorSquared before block Gram reads.
         Clean(Global<int32_t>(reinterpret_cast<uint64_t>(p)),48);
-        const int prior=Read(Global<int64_t>(p->status),Sweeps);
-        BlockedSweeps(p,p->maxSweeps-prior,prior,true);
-    } else if(direct) {
-        // Every block pair, including pairs invisible to the probe, must
-        // pass the regular FP32 test. Rotate any that fail it as usual.
-        BlockedSweeps(p,p->maxSweeps,0,true,true);
+    }
+    if(p->refresh || direct) {
+        const int prior=direct?0:Read(Global<int64_t>(p->status),Sweeps);
+        BlockedSweeps<float>(p,p->maxSweeps-prior,prior,true,direct);
     }
     FinalizeBlocked(p);
 }
@@ -1091,7 +1177,7 @@ __aicore__ inline void RestoreRectangle(Plan p) {
 #ifdef __DAV_C220_VEC__
     TPipe pipe;
     TBuf<TPosition::VECCALC> buf;
-    constexpr int tile=16384;
+    constexpr int tile=32768;
     pipe.InitBuffer(buf,tile*sizeof(float));
     auto x=buf.Get<float>();
     auto dst=Global<float>(p->a),src=Global<float>(p->acube);

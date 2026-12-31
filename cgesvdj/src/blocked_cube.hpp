@@ -52,7 +52,10 @@ template<class T> class ComplexBlockCube {
         const int64_t mode=certificate&3;
         bool skip=false;
         if((certificate>>2)==int(coarse) && (mode==1 || (mode==2 && round>0 && !checkOnly))) {
-            const int64_t a=Read(rowVersions,lo), b=Read(rowVersions,hi);
+            // Under pipeline==2, WaitRows/RowsReady just invalidated both row
+            // cache lines (version, epoch, diagonal-valid share one 64B line).
+            const int64_t a=p->pipeline==2?rowVersions.GetValue(lo):Read(rowVersions,lo);
+            const int64_t b=p->pipeline==2?rowVersions.GetValue(hi):Read(rowVersions,hi);
             const int64_t stamp=(a&0xffffffffLL)|((b&0xffffffffLL)<<32);
             skip=pairCache.GetValue(index)==stamp;
         }
@@ -218,8 +221,10 @@ template<class T> class ComplexBlockCube {
         c0.FreeTensor(z);
     }
     __aicore__ inline void ApplyMatrixResident(GlobalTensor<T> x,int width,
-                                               LocalTensor<T> ri,LocalTensor<T> rn) {
-        bool prefetched=false;
+                                               LocalTensor<T> ri,LocalTensor<T> rn,
+                                               bool hasNext=false,GlobalTensor<T> nextX=GlobalTensor<T>(),
+                                               int nextWidth=0,bool preloaded=false) {
+        bool prefetched=preloaded;
         int pendingCol=0, pendingNc=0;
         constexpr int tileCols=131072/(2*d*sizeof(T));
         for(int col=0;col<width;col+=tileCols) {
@@ -233,23 +238,32 @@ template<class T> class ComplexBlockCube {
             if(col+tileCols<width) {
                 auto next=b1.AllocTensor<T>();
                 CopyComplex(next,x,width,col+tileCols,min(tileCols,width-col-tileCols)); b1.EnQue(next); prefetched=true;
+            } else if(hasNext) {
+                auto next=b1.AllocTensor<T>();
+                CopyComplex(next,nextX,nextWidth,0,min(tileCols,nextWidth)); b1.EnQue(next);
             }
             for(int off=0;off<count;off+=applyCols) {
                 const int nc=min(applyCols,count-off);
-                auto xr=b2.AllocTensor<T>(), xi=b2.AllocTensor<T>();
                 LoadData3DParamsV2Pro xp; xp.channelSize=count; xp.fMatrixCtrl=true;
                 short (&ext)[4]=*reinterpret_cast<short (*)[4]>(&xp.extConfig);
                 ext[0]=nc; ext[1]=d; ext[2]=off; ext[3]=0;
+                auto xr=b2.AllocTensor<T>();
                 LoadData(xr,tile,xp); b2.EnQue(xr);
+                auto xi=b2.AllocTensor<T>();
                 LoadData(xi,tile[d*count],xp); b2.EnQue(xi);
                 auto zr=c0.AllocTensor<float>(), zi=zr[plane];
                 MmadParams mm; mm.m=d; mm.n=nc; mm.k=d; mm.cmatrixInitVal=true;
-                xr=b2.DeQue<T>(); Mmad(zr,ri,xr,mm);
-                xi=b2.DeQue<T>(); Mmad(zi,ri,xi,mm);
+                // Execute both Xr products while MTE1 loads Xi into L0B.
+                xr=b2.DeQue<T>();
+                Mmad(zr,ri,xr,mm);
+                Mmad(zi,ri[area],xr,mm);
+                b2.FreeTensor(xr);
                 mm.cmatrixInitVal=false;
-                Mmad(zr,rn,xi,mm); Mmad(zi,ri[area],xr,mm);
+                xi=b2.DeQue<T>();
+                Mmad(zr,rn,xi,mm);
+                Mmad(zi,ri,xi,mm);
+                b2.FreeTensor(xi);
                 c0.EnQue(zr);
-                b2.FreeTensor(xr); b2.FreeTensor(xi);
                 // The FIFO's older slot can drain while Cube works on this one.
                 // Keep it live across L1 tile boundaries, never across B and V.
                 if(pendingNc) StoreApply(x,width,pendingCol,pendingNc);
@@ -313,7 +327,9 @@ public:
         int request=0;
         if constexpr(sizeof(T)==4) {
             if((p->reserved2&kDiagonal) && !coarse) {
-                if(Read(rowVersions,row0/block*8+2) && Read(rowVersions,row1/block*8+2)) {
+                const int64_t d0=p->pipeline==2?rowVersions.GetValue(row0/block*8+2):Read(rowVersions,row0/block*8+2);
+                const int64_t d1=p->pipeline==2?rowVersions.GetValue(row1/block*8+2):Read(rowVersions,row1/block*8+2);
+                if(d0 && d1) {
                     GramCross(g);
                     PipeBarrier<PIPE_ALL>();
                     return kCrossGram;
@@ -353,18 +369,30 @@ public:
             LoadData(ri,r1,rp); LoadData(ri[area],r1[area],rp); a2.EnQue(ri);
             LoadData(rn,r1[2*area],rp); a2.EnQue(rn);
             ri=a2.DeQue<T>(); rn=a2.DeQue<T>();
-            ApplyMatrixResident(b,p->hp,ri,rn);
+            const bool applyV=(sizeof(T)==4) && needV;
+            ApplyMatrixResident(b,p->hp,ri,rn,applyV,v,p->kp,false);
             if constexpr(sizeof(T)==4) {
-                if(needV) ApplyMatrixResident(v,p->kp,ri,rn);
+                if(needV) ApplyMatrixResident(v,p->kp,ri,rn,false,v,0,true);
             }
             a2.FreeTensor(ri); a2.FreeTensor(rn); a1.FreeTensor(r1);
+            PipeBarrier<PIPE_ALL>();
         }
-        PipeBarrier<PIPE_ALL>();
         if(!p->pairCache) return;
         const int lo=min(row0,row1)/block*8, hi=max(row0,row1)/block*8;
-        const int64_t va=Read(rowVersions,lo), vb=Read(rowVersions,hi);
+        const bool owned=p->pipeline==2;
+        const int64_t va=owned?rowVersions.GetValue(lo):Read(rowVersions,lo);
+        const int64_t vb=owned?rowVersions.GetValue(hi):Read(rowVersions,hi);
         const int64_t na=flag>0?va+1:va, nbv=flag>0?vb+1:vb;
-        if(flag>0) { Write(rowVersions,lo,na); Write(rowVersions,hi,nbv); }
+        if(flag>0) {
+            if(owned) {
+                // PublishRows immediately flushes both 64-byte row cache lines.
+                rowVersions.SetValue(lo,na);
+                rowVersions.SetValue(hi,nbv);
+            } else {
+                Write(rowVersions,lo,na);
+                Write(rowVersions,hi,nbv);
+            }
+        }
         // A changed pair needs another local check. Only an unchanged
         // check certifies the current versions for this rotation mode.
         if(flag==0) {

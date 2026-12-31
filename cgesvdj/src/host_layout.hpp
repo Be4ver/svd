@@ -168,11 +168,24 @@ inline void Unpack(const float* src, size_t plane, int stride, int rows, int col
                    bool adjoint, Complex* out) {
     ForRanges(rows, size_t(rows)*cols, [&](int begin, int end) {
         if (adjoint) {
-            for (int row = begin; row < end; ++row)
-                for (int col = 0; col < cols; ++col) {
+            for (int row = begin; row < end; ++row) {
+                int col = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+                auto* dst = reinterpret_cast<float*>(out + size_t(row) * cols);
+                const float* sr = src + size_t(row) * stride;
+                const float* si = sr + plane;
+                for (; col + 4 <= cols; col += 4) {
+                    float32x4x2_t x;
+                    x.val[0] = vld1q_f32(sr + col);
+                    x.val[1] = vnegq_f32(vld1q_f32(si + col));
+                    vst2q_f32(dst + 2 * col, x);
+                }
+#endif
+                for (; col < cols; ++col) {
                     const size_t at = size_t(row)*stride + col;
                     out[size_t(row)*cols + col] = {src[at], -src[plane + at]};
                 }
+            }
         } else {
 #if defined(__aarch64__) && defined(__ARM_NEON)
             UnpackNeon(src,plane,stride,begin,end,cols,out);

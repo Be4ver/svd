@@ -193,19 +193,20 @@ static Config Parse(int argc,char** argv) {
     c.tune=!c.rectQr && !c.directBlock && c.adaptive && eligible && c.cores==20 && c.refresh &&
            (!c.manualBlock || c.block==32) && (!c.manualBasis || c.basis!=0);
     if(c.tune) {
-        c.block=32;
+        if(!c.manualBlock) c.block=32;
         if(!c.manualInitial) c.initial=0;
         if(!c.manualPipeline) c.pipeline=2;
         if(!c.manualSeed) c.fp16=-1;
         if(!c.manualProduct && k>=1024) c.product="structured-fp32";
-        // The matching is over padded 32-column blocks. The final
+        // The matching is over padded block columns. The final
         // partial tile has zero-padded columns, excluded by the norm floor.
         const int padded=shape.kp;
         if(c.automatic && padded>=1024 && c.sweeps>=12) {
             c.compactBand=shape.Compact();
             c.band=c.compactBand?4:((padded==4096 && h<=4096)?3:5);
             c.bandCycle=!c.compactBand;
-            c.coarse=shape.kp==4096?3:2; c.coarseHF32=true;
+            c.coarse=c.compactBand?0:(shape.kp==4096?3:2);
+            c.coarseHF32=c.coarse>0;
         }
     }
     // Large automatic products read only the pre-zeroed physical planes.
@@ -237,18 +238,19 @@ struct SeedPlan {
 #include "micro.hpp"
 
 // Same byte indices as ComplexBlockVector::Maps. Upload once per solve
-// instead of executing two 4096-entry scalar loops per sweep on every AIV.
+// instead of executing 4096-entry scalar loops per sweep on every AIV.
 static std::vector<uint32_t> GatherMaps() {
     constexpr int d=64,n=32,area=d*d;
-    std::vector<uint32_t> maps(2*area+area/2);
+    std::vector<uint32_t> maps(3*area);
     const auto next=[=](int i) {return i==0?0:(i==1?n:(i==d-1?n-1:(i<n?i-1:i+1)));};
-    for(int i=0;i<d;++i) for(int j=0;j<d;++j) {
-        const int ix=i*d+j;
-        maps[ix]=(j*d+i)*4;
-        maps[area+ix]=(next(i)*d+next(j))*4;
-        if(j<n) {
-            const int row=i<n?i:(i==d-1?n:i+1);
-            maps[2*area+i*n+j]=(row*d+n+(j+1)%n)*4;
+    for(int i=0;i<d;++i) {
+        const int crow=i<n?i:(i==d-1?n:i+1);
+        for(int j=0;j<d;++j) {
+            const int ix=i*d+j;
+            maps[ix]=(j*d+i)*4;
+            maps[area+ix]=(next(i)*d+next(j))*4;
+            const int ccol=j<n?j:(n+(j-n+1)%n);
+            maps[2*area+ix]=(crow*d+ccol)*4;
         }
     }
     return maps;
@@ -269,7 +271,7 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
     const bool wantLong=wide?c.wantVh:c.wantU;
     const int h=std::max(c.m,c.n),k=std::min(c.m,c.n);
     const auto shape=cgesvdj::Physical(h,k,c.automatic);
-    const int hp=shape.hp,kp=shape.kp;
+    const int hp=shape.hp, kp=shape.kp;
     if(c.automatic && (h<=32 || k==1 || bcj::Narrow(h,k,true))) return RunMicro(c,raw,session.Get(c.device));
     const size_t hk=size_t(hp)*kp,kk=size_t(kp)*kp;
     const bool debug=std::getenv("CGESVDJ_DUMP_INTERNALS")!=nullptr;
@@ -301,10 +303,11 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
     Buffer a(2*hk*4,Buffer::Overwrite),acube(keepInput?2*hk*4:64,Buffer::Overwrite),
            b(2*hk*4),v(2*kk*4),product(needCube || debug?4*hk*4:64);
     Buffer vout(2*kk*4),norms(kp*64),sigma(kp*4),order(kp*4);
+    const int blk=c.block, d=2*blk;
     const bool large=c.automatic && c.band && c.pipeline==2 && shape.Overlap();
     const bool reuseDiagonal=large && c.skipUnchanged && hp>=2048;
-    const size_t diagonal=reuseDiagonal?size_t(kp)*2*32:0;
-    Buffer scratch(c.block?(size_t(kp/64)*6*64*64+diagonal)*4:64);
+    const size_t diagonal=reuseDiagonal?size_t(kp)*2*blk:0;
+    Buffer scratch(blk?(size_t(kp/d)*6*d*d+diagonal)*4:64);
     const size_t qrRows=c.rectQr?hp:kp;
     const size_t qrFloats=cgesvdj::QrWords(qrRows);
     const bool qr=c.basis || c.rectQr || c.directBlock;
@@ -314,16 +317,16 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
         for(int j=0;j<32;++j) eye[j*33]=-1.f;
         qrEye.Upload(eye.data());
     }
-    const int blockCount=c.block?kp/32:0;
+    const int blockCount=blk?kp/blk:0;
     const int traceLines=3*c.cores+(large?c.sweeps+1:0);
     const int stride=c.rectQr?2:1;
     const size_t traceBytes=(traceLines+1)*64;
-    Buffer preparation((2*c.cores+1)*64),report(64*c.repeat),lanes((2*c.cores+(c.block?3*kp/64:0))*64),status(64*c.repeat),trace(traceBytes*c.repeat),
-                 rowVersions(c.block?size_t(blockCount)*64:64),
-                 pairCache(c.block?size_t(blockCount)*blockCount*64:64),
+    Buffer preparation((2*c.cores+1)*64),report(64*c.repeat),lanes((2*c.cores+(blk?3*kp/d:0))*64),status(64*c.repeat),trace(traceBytes*c.repeat),
+                 rowVersions(blk?size_t(blockCount)*64:64),
+                 pairCache(blk?size_t(blockCount)*blockCount*64:64),
                  descriptor(stride*c.repeat*sizeof(cgesvdj::Args),Buffer::Overwrite);
-    const bool precompute=c.v2 && c.block;
-    Buffer maps(precompute?5*64*32*4:64);
+    const bool precompute=c.v2 && blk==32;
+    Buffer maps(precompute?3*64*64*4:64);
     if(precompute) maps.Upload(GatherMaps().data());
     // The k-by-h row view is shared by the probe, initialization and AV.
     // Only rectangular QR needs a mutable copy of the original input.
@@ -346,7 +349,7 @@ static int RunOne(int argc, char** argv, svd_cli::Session<Runtime>& session) try
         p.reserved2|=cgesvdj::kLargePipeline;
         if(reuseDiagonal) p.reserved2|=cgesvdj::kDiagonal;
         if(c.compactBand) p.reserved2|=cgesvdj::kCompactBand;
-        p.coarseRadius=c.compactBand?kp/256:(kp==4096?12:32);
+        p.coarseRadius=c.compactBand?kp/(8*blk):(kp==4096?12*32/blk:32*32/blk);
     }
     if(c.rectQr) p.reserved2|=cgesvdj::kRectQr;
     if(c.directBlock) p.reserved2|=cgesvdj::kDirectBlock;
