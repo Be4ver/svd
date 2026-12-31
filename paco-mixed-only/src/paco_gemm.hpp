@@ -115,35 +115,32 @@ public:
         AscendC::DataCopy(dst[pairBlock * C0], src[pairRow1 * srcWidth + col], copy);
     }
 
-    __aicore__ inline void ProcessResidentPairedRotationFp32(int d, int width) {
+    __aicore__ inline void EnqueueB2Fp32(AscendC::LocalTensor<B_T> x1, int tileWidth,
+        int subCol, int nc, int o, int d) {
+        const int kc = min(d - o * L0_K, L0_K);
+        auto bx = b2_t_que.AllocTensor<B_T>();
+        AscendC::LoadData3DParamsV2Pro load;
+        load.channelSize = ceil_round(tileWidth, 16);
+        load.fMatrixCtrl = true;
+        short (&ext)[4] = *reinterpret_cast<short (*)[4]>(&load.extConfig);
+        ext[0] = ceil_round(nc, 16); ext[1] = ceil_round(kc, C0);
+        ext[2] = subCol; ext[3] = o * L0_K;
+        AscendC::LoadData(bx, x1, load);
+        b2_t_que.EnQue(bx);
+    }
+
+    __aicore__ inline void ProcessResidentPairedRotationFp32WithR(
+        int d, int width, AscendC::LocalTensor<A_T> r0,
+        AscendC::LocalTensor<A_T> r64, int kt, bool& firstTileReady,
+        bool prefetchNextMatrix, AscendC::GlobalTensor<B_T> nextMatrix,
+        int nextMatrixWidth) {
         const int da = ceil_round(d, 16);
-        static constexpr uint8_t pad[4]{};
-        AscendC::SetFmatrix(1, ceil_round(d, C0), pad, AscendC::FmatrixMode::FMATRIX_RIGHT);
-        AscendC::SetFmatrix(1, da, pad, AscendC::FmatrixMode::FMATRIX_LEFT);
-        auto r1 = a1_t_que.AllocTensor<A_T>();
-        AscendC::Nd2NzParams rcopy;
-        rcopy.ndNum = 1; rcopy.nValue = d; rcopy.dValue = d;
-        rcopy.srcDValue = strideA; rcopy.dstNzC0Stride = da;
-        rcopy.dstNzNStride = 1;
-        AscendC::DataCopy(r1, a_global_tensor, rcopy);
-        a1_t_que.EnQue(r1); r1 = a1_t_que.DeQue<A_T>();
-        AscendC::LocalTensor<A_T> r0, r64;
-        const int kt = ceil_div(d, L0_K);
-        for (int o = 0; o < kt; ++o) {
-            auto ar = a2_t_que.AllocTensor<A_T>();
-            AscendC::LoadData3DParamsV2Pro load;
-            load.channelSize = ceil_round(d, C0);
-            short (&ext)[4] = *reinterpret_cast<short (*)[4]>(&load.extConfig);
-            ext[0] = ceil_round(min(d - o * L0_K, L0_K), C0);
-            ext[1] = da; ext[2] = o * L0_K; ext[3] = 0;
-            AscendC::LoadData(ar, r1, load);
-            a2_t_que.EnQue(ar); ar = a2_t_que.DeQue<A_T>();
-            if (o == 0) r0 = ar; else r64 = ar;
-        }
-        // B1 has two 128 KiB slots. A short pair can prefetch twice as many columns.
-        const int tileN = d <= 64 ? 512 : 256;
+        const int tileN = 256;
         const int tileCount = ceil_div(width, tileN);
-        bool prefetched = false;
+        bool prefetched = firstTileReady;
+        firstTileReady = false;
+        AscendC::LocalTensor<C_T> pendingOut;
+        int pendingCol = 0, pendingNc = 0;
         for (int tile = 0; tile < tileCount; ++tile) {
             const int col = tile * tileN;
             const int tileWidth = min(width - col, tileN);
@@ -164,20 +161,31 @@ public:
                 CopyPairedRotationL1Tile(next, nextCol, nextWidth, d);
                 b1_t_que.EnQue(next);
                 prefetched = true;
+            } else if (prefetchNextMatrix && tile + 1 == tileCount && nextMatrixWidth > 0) {
+                const int firstWidth = min(nextMatrixWidth, tileN);
+                auto next = b1_t_que.AllocTensor<B_T>();
+                CopyPairedRotationL1TileFrom(next, nextMatrix, nextMatrixWidth, 0, firstWidth, d);
+                b1_t_que.EnQue(next);
+                prefetched = true;
             }
+            EnqueueB2Fp32(x1, tileWidth, 0, min(tileWidth, L0_N), 0, d);
             for (int subCol = 0; subCol < tileWidth; subCol += L0_N) {
-                const int nc = min(tileWidth - subCol, L0_N), na = ceil_round(nc, 16);
+                const int nc = min(tileWidth - subCol, L0_N);
                 auto out = co1_t_que.AllocTensor<C_T>();
+                if (pendingNc) {
+                    StoreResidentRotationTile(pendingOut, pendingCol, pendingNc, da);
+                    co1_t_que.FreeTensor(pendingOut);
+                    pendingNc = 0;
+                }
                 for (int o = 0; o < kt; ++o) {
                     const int kc = min(d - o * L0_K, L0_K);
-                    auto bx = b2_t_que.AllocTensor<B_T>();
-                    AscendC::LoadData3DParamsV2Pro load;
-                    load.channelSize = ceil_round(tileWidth, C0); load.fMatrixCtrl = true;
-                    short (&ext)[4] = *reinterpret_cast<short (*)[4]>(&load.extConfig);
-                    ext[0] = na; ext[1] = ceil_round(kc, C0);
-                    ext[2] = subCol; ext[3] = o * L0_K;
-                    AscendC::LoadData(bx, x1, load);
-                    b2_t_que.EnQue(bx); bx = b2_t_que.DeQue<B_T>();
+                    auto bx = b2_t_que.DeQue<B_T>();
+                    if (o + 1 < kt) {
+                        EnqueueB2Fp32(x1, tileWidth, subCol, nc, o + 1, d);
+                    } else if (subCol + L0_N < tileWidth) {
+                        const int nextSc = subCol + L0_N;
+                        EnqueueB2Fp32(x1, tileWidth, nextSc, min(tileWidth - nextSc, L0_N), 0, d);
+                    }
                     AscendC::MmadParams mm;
                     mm.m = max(d, 2); mm.n = nc; mm.k = kc;
                     mm.cmatrixInitVal = o == 0;
@@ -185,19 +193,33 @@ public:
                     if (d * nc < 2560) AscendC::PipeBarrier<PIPE_M>();
                     b2_t_que.FreeTensor(bx);
                 }
-                co1_t_que.EnQue(out); out = co1_t_que.DeQue<C_T>();
-                AscendC::FixpipeParamsV220 fix;
-                fix.nSize = nc; fix.mSize = pairBlock;
-                fix.srcStride = da; fix.dstStride = N;
-                StoreOutput(pairRow0 * N + col + subCol, out, fix);
-                StoreOutput(pairRow1 * N + col + subCol, out[pairBlock * 16], fix);
-                co1_t_que.FreeTensor(out);
+                co1_t_que.EnQue(out);
+                pendingOut = co1_t_que.DeQue<C_T>();
+                pendingCol = col + subCol;
+                pendingNc = nc;
             }
             b1_t_que.FreeTensor(x1);
         }
+        if (pendingNc) {
+            StoreResidentRotationTile(pendingOut, pendingCol, pendingNc, da);
+            co1_t_que.FreeTensor(pendingOut);
+        }
+        firstTileReady = prefetched;
+    }
+
+    __aicore__ inline void ProcessResidentPairedRotationFp32(int d, int width) {
+        const int da = ceil_round(d, 16);
+        static constexpr uint8_t pad[4]{};
+        AscendC::SetFmatrix(1, ceil_round(d, C0), pad, AscendC::FmatrixMode::FMATRIX_RIGHT);
+        AscendC::SetFmatrix(1, da, pad, AscendC::FmatrixMode::FMATRIX_LEFT);
+        AscendC::LocalTensor<A_T> r0, r64;
+        int kt = 0;
+        LoadResidentRToL0A(d, r0, r64, kt);
+        bool firstTileReady = false;
+        ProcessResidentPairedRotationFp32WithR(d, width, r0, r64, kt,
+            firstTileReady, false, b_global_tensor, 0);
         a2_t_que.FreeTensor(r0);
         if (kt > 1) a2_t_que.FreeTensor(r64);
-        a1_t_que.FreeTensor(r1);
     }
 
     // Move R through MTE1 once, leave it in L0A for the whole B/Q rotation,
@@ -405,10 +427,22 @@ public:
             a2_t_que.FreeTensor(r0);
             if (kt > 1) a2_t_que.FreeTensor(r64);
         } else {
-            ProcessResidentPairedRotation(d, widthB);
+            const int da = ceil_round(d, 16);
+            static constexpr uint8_t pad[4]{};
+            AscendC::SetFmatrix(1, ceil_round(d, C0), pad, AscendC::FmatrixMode::FMATRIX_RIGHT);
+            AscendC::SetFmatrix(1, da, pad, AscendC::FmatrixMode::FMATRIX_LEFT);
+            AscendC::LocalTensor<A_T> r0, r64;
+            int kt = 0;
+            LoadResidentRToL0A(d, r0, r64, kt);
+            bool qTileReady = false;
+            ProcessResidentPairedRotationFp32WithR(d, widthB, r0, r64, kt,
+                qTileReady, true, q, widthQ);
             SetMatrix(rotation, q, q, widthQ, d);
             SetPairedRows(block, row0, row1);
-            ProcessResidentPairedRotation(d, widthQ);
+            ProcessResidentPairedRotationFp32WithR(d, widthQ, r0, r64, kt,
+                qTileReady, false, q, 0);
+            a2_t_que.FreeTensor(r0);
+            if (kt > 1) a2_t_que.FreeTensor(r64);
         }
     }
 
@@ -516,6 +550,25 @@ public:
         b2_t_que.EnQue(bLoad);
     }
 
+    __aicore__ inline void EnqueuePairedGramFp32L0Pair(
+        AscendC::LocalTensor<B_T> x1, int nk, int da, int chunkK, int o, bool cross) {
+        const int kc = min(nk - o * chunkK, chunkK), ka = ceil_round(kc, C0);
+        auto ax = a2_t_que.AllocTensor<A_T>();
+        AscendC::LoadData3DParamsV2Pro load;
+        load.channelSize = ceil_round(nk, C0);
+        short (&ext)[4] = *reinterpret_cast<short (*)[4]>(&load.extConfig);
+        ext[0] = ka; ext[1] = da; ext[2] = o * chunkK; ext[3] = 0;
+        AscendC::LoadData(ax, x1.template ReinterpretCast<A_T>(), load);
+        a2_t_que.EnQue(ax);
+        auto bx = b2_t_que.AllocTensor<B_T>();
+        AscendC::LoadData2dParams bt;
+        bt.startIndex = da * o * chunkK / (16 * C0);
+        bt.repeatTimes = da / 16 * (ka / C0); bt.srcStride = 1;
+        const int yBase = cross ? nk * pairBlock : 0;
+        AscendC::LoadData(bx, x1[yBase], bt);
+        b2_t_que.EnQue(bx);
+    }
+
     // Requires SetPairedGramRows, d <= 128, width > 0 and N == d.
     // Both paired row blocks use the same NZ tile. At most one tile is
     // consumed by MTE1 while the next slot is filled by MTE2; each slot is
@@ -527,62 +580,62 @@ public:
         const int da = ceil_round(side, 16);
         static constexpr uint8_t pad[4]{};
         auto out = co1_t_que.AllocTensor<C_T>();
-        // At d=64 each L0 operand fits 128 K values per row in its 32 KiB slot.
-        const int tileK = d <= 64 ? 512 : PAIRED_GRAM_L1_K;
-        const int chunkK = d <= 64 ? 128 : L0_K;
+        // When side <= 64 (d <= 64 or cross-only d = 128), each L0 operand
+        // fits 128 K values per row in its 32 KiB slot.
+        const int tileK = PAIRED_GRAM_L1_K;
+        const int chunkK = side <= 64 ? 128 : L0_K;
         const int tileCount = ceil_div(width, tileK);
+        int rightFmatrixK = -1;
         bool prefetched = false;
+        AscendC::SetFmatrix(1, da, pad, AscendC::FmatrixMode::FMATRIX_LEFT);
         for (int tile = 0; tile < tileCount; ++tile) {
             const int k = tile * tileK;
             const int nk = min(width - k, tileK);
+            const int alignedNk = ceil_round(nk, C0);
             AscendC::LocalTensor<B_T> x1;
             if (prefetched) {
                 x1 = b1_t_que.DeQue<B_T>();
                 prefetched = false;
             } else {
-                AscendC::SetFmatrix(1, ceil_round(nk, C0), pad, AscendC::FmatrixMode::FMATRIX_RIGHT);
-                AscendC::SetFmatrix(1, da, pad, AscendC::FmatrixMode::FMATRIX_LEFT);
+                if (alignedNk != rightFmatrixK) {
+                    if (rightFmatrixK >= 0) AscendC::PipeBarrier<PIPE_M>();
+                    AscendC::SetFmatrix(1, alignedNk, pad, AscendC::FmatrixMode::FMATRIX_RIGHT);
+                    rightFmatrixK = alignedNk;
+                }
                 auto current = b1_t_que.AllocTensor<B_T>();
                 CopyPairedGramL1Tile(current, k, nk, da, cross);
                 b1_t_que.EnQue(current);
                 x1 = b1_t_que.DeQue<B_T>();
             }
-            AscendC::SetFmatrix(1, ceil_round(nk, C0), pad, AscendC::FmatrixMode::FMATRIX_RIGHT);
-            AscendC::SetFmatrix(1, da, pad, AscendC::FmatrixMode::FMATRIX_LEFT);
             const int nextK = k + tileK;
             if (nextK < width) {
                 const int nextNk = min(width - nextK, tileK);
                 // Fmatrix shape stays fixed while current MMAD consumes x1.
-                if (nextNk == nk) {
+                if (ceil_round(nextNk, C0) == alignedNk) {
                     auto next = b1_t_que.AllocTensor<B_T>();
                     CopyPairedGramL1Tile(next, nextK, nextNk, da, cross);
                     b1_t_que.EnQue(next);
                     prefetched = true;
                 }
             }
-            for (int o = 0; o < ceil_div(nk, chunkK); ++o) {
-                const int kc = min(nk - o * chunkK, chunkK), ka = ceil_round(kc, C0);
-                auto ax = a2_t_que.AllocTensor<A_T>();
-                AscendC::LoadData3DParamsV2Pro load;
-                load.channelSize = ceil_round(nk, C0);
-                short (&ext)[4] = *reinterpret_cast<short (*)[4]>(&load.extConfig);
-                ext[0] = ka; ext[1] = da; ext[2] = o * chunkK; ext[3] = 0;
-                AscendC::LoadData(ax, x1.template ReinterpretCast<A_T>(), load);
-                a2_t_que.EnQue(ax);
-                auto bx = b2_t_que.AllocTensor<B_T>();
-                AscendC::LoadData2dParams bt;
-                bt.startIndex = da * o * chunkK / (16 * C0);
-                bt.repeatTimes = da / 16 * (ka / C0); bt.srcStride = 1;
-                const int yBase=cross ? nk*pairBlock : 0;
-                AscendC::LoadData(bx, x1[yBase], bt);
-                b2_t_que.EnQue(bx);
-                ax = a2_t_que.DeQue<A_T>(); bx = b2_t_que.DeQue<B_T>();
+            const int l0Count = ceil_div(nk, chunkK);
+            EnqueuePairedGramFp32L0Pair(x1, nk, da, chunkK, 0, cross);
+            auto ax = a2_t_que.DeQue<A_T>();
+            auto bx = b2_t_que.DeQue<B_T>();
+            for (int o = 0; o < l0Count; ++o) {
+                const bool hasNext = o + 1 < l0Count;
+                if (hasNext) EnqueuePairedGramFp32L0Pair(x1, nk, da, chunkK, o + 1, cross);
+                const int kc = min(nk - o * chunkK, chunkK);
                 AscendC::MmadParams mm;
                 mm.m = max(side, 2); mm.n = side; mm.k = kc;
                 mm.cmatrixInitVal = tile == 0 && o == 0;
                 AscendC::Mmad(out, ax, bx, mm);
                 if (side * side < 2560) AscendC::PipeBarrier<PIPE_M>();
                 a2_t_que.FreeTensor(ax); b2_t_que.FreeTensor(bx);
+                if (hasNext) {
+                    ax = a2_t_que.DeQue<A_T>();
+                    bx = b2_t_que.DeQue<B_T>();
+                }
             }
             b1_t_que.FreeTensor(x1);
         }

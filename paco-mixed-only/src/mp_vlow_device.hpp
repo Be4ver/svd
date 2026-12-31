@@ -7,7 +7,7 @@
 using namespace AscendC;
 
 namespace {
-__aicore__ inline void PublishMpVlowLane(GM_ADDR completion,int lane,int tag,int count,int weak=0)
+__aicore__ inline void PublishMpVlowLane(GM_ADDR completion,int lane,int tag,int count,int weak=0,int zeroStart=0)
 {
     GlobalTensor<int32_t> done;
     done.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(completion));
@@ -15,6 +15,7 @@ __aicore__ inline void PublishMpVlowLane(GM_ADDR completion,int lane,int tag,int
     done.SetValue(lane*16+1,lane);
     done.SetValue(lane*16+2,count);
     done.SetValue(lane*16+3,weak);
+    done.SetValue(lane*16+4,zeroStart);
     DataSyncBarrier<MemDsbT::DDR>();
     DataCacheCleanAndInvalid<int32_t,CacheLine::SINGLE_CACHE_LINE,
         DcciDst::CACHELINE_OUT>(done[lane*16]);
@@ -104,7 +105,7 @@ __aicore__ inline int RefineRightRow(GM_ADDR triangle,GM_ADDR wt,GM_ADDR jt,
 // Lane 0 (or lane 8 for the parallel tail) owns the complete spectrum.
 // The lower bound search covers only the original K coordinates. Publish
 // the size of the weak tail in the same completion line as the scaling.
-__aicore__ inline int RestoreSpectrum(GM_ADDR sigma,GM_ADDR output,int n,int k,float scale) {
+__aicore__ inline int RestoreSpectrum(GM_ADDR sigma,GM_ADDR output,int n,int k,float scale,int& zeroStart) {
     TPipe pipe;
     TBuf<TPosition::VECCALC> buf;
     pipe.InitBuffer(buf,8192*4);
@@ -129,6 +130,15 @@ __aicore__ inline int RestoreSpectrum(GM_ADDR sigma,GM_ADDR output,int n,int k,f
             else first=mid;
         }
     }
+    zeroStart=k;
+    if(values.GetValue(k-1)==0.f) {
+        int lo=first;
+        while(lo<zeroStart) {
+            int mid=(lo+zeroStart)/2;
+            if(values.GetValue(mid)>0.f) lo=mid+1;
+            else zeroStart=mid;
+        }
+    }
     const int v2m3=pipe.FetchEventID(HardEvent::V_MTE3);
     SetFlag<HardEvent::V_MTE3>(v2m3); WaitFlag<HardEvent::V_MTE3>(v2m3);
     DataCopyPad(dest,values,cp);
@@ -136,6 +146,250 @@ __aicore__ inline int RestoreSpectrum(GM_ADDR sigma,GM_ADDR output,int n,int k,f
     SetFlag<HardEvent::MTE3_S>(m3s); WaitFlag<HardEvent::MTE3_S>(m3s);
     return k-first;
 }
+
+#ifdef __DAV_C220_VEC__
+__aicore__ inline void ZeroRowsFrom(GM_ADDR matrix,int k,int startRow) {
+    if(startRow>=k) return;
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> storage;
+    pipe.InitBuffer(storage,8192*sizeof(float));
+    auto zeros=storage.Get<float>();
+    const int pitch=(k+7)/8*8;
+    Duplicate(zeros,0.f,pitch);
+    PipeBarrier<PIPE_ALL>();
+    GlobalTensor<float> dst;
+    dst.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(matrix));
+    for(int i=startRow+GetBlockIdx();i<k;i+=40) {
+        input_vector::Store(dst[static_cast<int64_t>(i)*k],zeros,1,k,k,pitch);
+        PipeBarrier<PIPE_ALL>();
+    }
+}
+
+// Contiguous row-wise sign alignment: dst[i] = sign(dot(dst[i], src[i])) * src[i]
+// for i in [first, k). Both dst and src are k x k row-major.
+__aicore__ inline void AlignNullRowsContiguous(GM_ADDR dstAddr,GM_ADDR srcAddr,int k,int first) {
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> storage;
+    pipe.InitBuffer(storage,33*1024*sizeof(float));
+    auto x=storage.Get<float>(), y=x[8192], tmp=y[8192], work=tmp[8192], res=work[8192];
+    GlobalTensor<float> dst,src;
+    dst.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(dstAddr));
+    src.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(srcAddr));
+    const int pitch=(k+7)/8*8;
+    for(int i=first+GetBlockIdx();i<k;i+=40) {
+        input_vector::Load(x,dst[static_cast<int64_t>(i)*k],1,k,k,1,pitch);
+        input_vector::Load(y,src[static_cast<int64_t>(i)*k],1,k,k,1,pitch);
+        PipeBarrier<PIPE_ALL>();
+        Mul(tmp,x,y,pitch);
+        PipeBarrier<PIPE_V>();
+        ReduceSum(res,tmp,work,pitch);
+        PipeBarrier<PIPE_ALL>();
+        if(res.GetValue(0)<0.f) {
+            Muls(y,y,-1.f,pitch);
+            PipeBarrier<PIPE_ALL>();
+        }
+        input_vector::Store(dst[static_cast<int64_t>(i)*k],y,1,k,k,pitch);
+        PipeBarrier<PIPE_ALL>();
+    }
+}
+
+// 40-AIV parallel CGS2 weak-tail completion for small weak tails (1 <= weak <= 8)
+// on non-wide row-major shortSide (k x k, k >= 256). Each pass reads each strong
+// row once across the entire NPU and fuses dot + Axpy in UB.
+class WeakShortCompleter {
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> storage;
+    LocalTensor<float> cand, partial, row, tmp, work, meta;
+    GlobalTensor<float> vec, scratch, parts, sig;
+    int lane, k, pitch, c0, c1, clen, cpad;
+
+    __aicore__ inline void Barrier() {
+        PipeBarrier<PIPE_ALL>();
+        CrossCoreSetFlag<0x0,PIPE_MTE3>(0);
+        CrossCoreWaitFlag(0);
+    }
+
+    __aicore__ inline int LeastCovered(int w) {
+        float localWeight=1e30f;
+        int localIdx=0;
+        if(clen>0) {
+            Duplicate(partial,0.f,cpad);
+            PipeBarrier<PIPE_ALL>();
+            for(int prev=0;prev<w;++prev) {
+                input_vector::Load(row,vec[static_cast<int64_t>(prev)*k+c0],1,clen,clen,1,cpad);
+                PipeBarrier<PIPE_ALL>();
+                MulAddDst(partial,row,row,cpad);
+                PipeBarrier<PIPE_V>();
+            }
+            PipeBarrier<PIPE_ALL>();
+            for(int i=0;i<clen && localWeight>0.f;++i) {
+                const float val=partial.GetValue(i);
+                if(val<localWeight) { localWeight=val; localIdx=c0+i; }
+            }
+        }
+        Duplicate(meta,0.f,16);
+        PipeBarrier<PIPE_ALL>();
+        meta.SetValue(0,localWeight);
+        meta.ReinterpretCast<int32_t>().SetValue(1,localIdx);
+        PipeBarrier<PIPE_ALL>();
+        DataCopy(parts[lane*16],meta,16);
+        Barrier();
+        if(lane==0) {
+            DataCopy(work,parts,40*16);
+            PipeBarrier<PIPE_ALL>();
+            int best=0;
+            float bestW=1e30f;
+            for(int i=0;i<40 && bestW>0.f;++i) {
+                const float val=work.GetValue(i*16);
+                const int idx=work.ReinterpretCast<int32_t>().GetValue(i*16+1);
+                if(val<bestW) { bestW=val; best=idx; }
+            }
+            meta.ReinterpretCast<int32_t>().SetValue(0,best);
+            PipeBarrier<PIPE_ALL>();
+            DataCopy(parts,meta,16);
+        }
+        Barrier();
+        DataCopy(meta,parts,16);
+        PipeBarrier<PIPE_ALL>();
+        return meta.ReinterpretCast<int32_t>().GetValue(0);
+    }
+
+    __aicore__ inline float Cgs2(int w) {
+        const int p0=w*lane/40;
+        const int p1=w*(lane+1)/40;
+        for(int pass=0;pass<2;++pass) {
+            Duplicate(partial,0.f,pitch);
+            PipeBarrier<PIPE_ALL>();
+            for(int prev=p0;prev<p1;++prev) {
+                input_vector::Load(row,vec[static_cast<int64_t>(prev)*k],1,k,k,1,pitch);
+                PipeBarrier<PIPE_ALL>();
+                Mul(tmp,row,cand,pitch);
+                PipeBarrier<PIPE_V>();
+                ReduceSum(meta,tmp,work,pitch);
+                PipeBarrier<PIPE_ALL>();
+                const float dot=meta.GetValue(0);
+                if(dot!=0.f) {
+                    Axpy(partial,row,-dot,pitch);
+                    PipeBarrier<PIPE_V>();
+                }
+            }
+            PipeBarrier<PIPE_ALL>();
+            DataCopy(scratch[static_cast<int64_t>(lane)*pitch],partial,pitch);
+            Barrier();
+            if(clen>0) {
+                Duplicate(row,0.f,cpad);
+                PipeBarrier<PIPE_ALL>();
+                for(int srcLane=0;srcLane<40;++srcLane) {
+                    DataCopy(tmp,scratch[static_cast<int64_t>(srcLane)*pitch+c0],cpad);
+                    PipeBarrier<PIPE_ALL>();
+                    Add(row,row,tmp,cpad);
+                    PipeBarrier<PIPE_V>();
+                }
+                Add(cand[c0],cand[c0],row,cpad);
+                if(clen<cpad) {
+                    PipeBarrier<PIPE_ALL>();
+                    for(int i=clen;i<cpad;++i) cand.SetValue(c0+i,0.f);
+                }
+                PipeBarrier<PIPE_ALL>();
+                DataCopy(scratch[static_cast<int64_t>(40)*pitch+c0],cand[c0],cpad);
+            }
+            Barrier();
+            DataCopy(cand,scratch[static_cast<int64_t>(40)*pitch],pitch);
+            PipeBarrier<PIPE_ALL>();
+        }
+        Mul(tmp,cand,cand,pitch);
+        PipeBarrier<PIPE_V>();
+        ReduceSum(meta,tmp,work,pitch);
+        PipeBarrier<PIPE_ALL>();
+        const float norm2=meta.GetValue(0);
+        return norm2>0.f?sqrt(norm2):0.f;
+    }
+
+public:
+    __aicore__ inline void Run(GM_ADDR vectorsAddr,GM_ADDR scratchAddr,
+                               GM_ADDR partsAddr,GM_ADDR sigmaAddr,int order,int first) {
+        lane=GetBlockIdx();
+        k=order;
+        pitch=(k+7)/8*8;
+        // 5 * 8192 + 1024 = 41984 floats = 164 KiB <= 184 KiB UB.
+        pipe.InitBuffer(storage,(5*8192+1024)*sizeof(float));
+        cand=storage.Get<float>();
+        partial=cand[8192];
+        row=partial[8192];
+        tmp=row[8192];
+        work=tmp[8192];
+        meta=work[8192];
+        vec.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(vectorsAddr));
+        scratch.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(scratchAddr));
+        parts.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(partsAddr));
+        sig.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(sigmaAddr));
+        const int blocks8=(k+7)/8;
+        c0=(blocks8*lane/40)*8;
+        c1=min(k,(blocks8*(lane+1)/40)*8);
+        clen=max(0,c1-c0);
+        cpad=(clen+7)/8*8;
+
+        input_vector::Load(meta,sig[first],1,k-first,k-first,1,(k-first+7)/8*8);
+        PipeBarrier<PIPE_ALL>();
+        float sigVals[16];
+        for(int t=0;t<k-first && t<16;++t) sigVals[t]=meta.GetValue(t);
+        PipeBarrier<PIPE_ALL>();
+
+        for(int w=first;w<k;++w) {
+            const bool hasDir=sigVals[w-first]>0.f;
+            float norm=0.f;
+            if(hasDir) {
+                input_vector::Load(cand,vec[static_cast<int64_t>(w)*k],1,k,k,1,pitch);
+                PipeBarrier<PIPE_ALL>();
+                norm=Cgs2(w);
+            }
+            if(!(norm>0.1f)) {
+                const int target=LeastCovered(w);
+                Duplicate(cand,0.f,pitch);
+                PipeBarrier<PIPE_ALL>();
+                cand.SetValue(target,1.f);
+                PipeBarrier<PIPE_ALL>();
+                norm=Cgs2(w);
+                if(!(norm>0.f)) {
+                    for(int alt=0;alt<k && !(norm>0.f);++alt) {
+                        if(alt==target) continue;
+                        Duplicate(cand,0.f,pitch);
+                        PipeBarrier<PIPE_ALL>();
+                        cand.SetValue(alt,1.f);
+                        PipeBarrier<PIPE_ALL>();
+                        norm=Cgs2(w);
+                    }
+                }
+                if(hasDir && norm>0.f) {
+                    input_vector::Load(row,vec[static_cast<int64_t>(w)*k],1,k,k,1,pitch);
+                    PipeBarrier<PIPE_ALL>();
+                    Mul(tmp,row,cand,pitch);
+                    PipeBarrier<PIPE_V>();
+                    ReduceSum(meta,tmp,work,pitch);
+                    PipeBarrier<PIPE_ALL>();
+                    if(meta.GetValue(0)<0.f) {
+                        Muls(cand,cand,-1.f,pitch);
+                        PipeBarrier<PIPE_V>();
+                    }
+                }
+            }
+            if(norm>0.f) {
+                Muls(cand,cand,1.f/norm,pitch);
+                PipeBarrier<PIPE_ALL>();
+            }
+            if(lane==0) {
+                input_vector::Store(vec[static_cast<int64_t>(w)*k],cand,1,k,k,pitch);
+            }
+            Barrier();
+        }
+    }
+};
+
+__aicore__ inline void CompleteWeakShort(GM_ADDR vectorsAddr,GM_ADDR scratchAddr,
+                                         GM_ADDR partsAddr,GM_ADDR sigmaAddr,int k,int first) {
+    WeakShortCompleter().Run(vectorsAddr,scratchAddr,partsAddr,sigmaAddr,k,first);
+}
+#endif
 
 // Only invoked for a weak tail. Assign each direction to a single AIV,
 // including all writes to its row (tall) or column (wide). Pack the

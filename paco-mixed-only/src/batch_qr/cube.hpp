@@ -7,16 +7,17 @@ namespace AscendC {
 class BatchQrCube {
 public:
     __aicore__ inline void Init(GM_ADDR a, GM_ADDR t, GM_ADDR w, GM_ADDR y, GM_ADDR q,
-                               int rows, int cols, int count, bool wantQ, bool thin=false) {
+                               int rows, int cols, int count, bool wantQ, bool thin=false, int limit=0) {
         A.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(a));
         Tmat.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(t));
         W.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(w) + kQdwhWVecTotal + kQdwhWGap);
         Y.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(y));
         Q.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(q));
-        computeQ = wantQ; thinQ = thin; batch = count; max_M = rows; max_N = cols; maxK = cols;
+        const int activeCols = (limit > 0 && limit < cols) ? limit : cols;
+        computeQ = wantQ; thinQ = thin; batch = count; max_M = rows; max_N = activeCols; maxK = activeCols;
         panelYSize = 64 * rows * count;
         for (int b=0; b<count; ++b) {
-            m[b]=rows; n[b]=cols; size[b]=b ? rows*cols : 0;
+            m[b]=rows; n[b]=activeCols; size[b]=b ? rows*cols : 0;
             yOff[b]=64*rows*b; qOff[b]=rows*rows*b;
         }
         opmm.Init(&pipe);
@@ -192,23 +193,15 @@ public:
                                     const int projectionM=implicitIdentity
                                         ? (kind==0 ? rows-n[b] : QdwhPanelActiveSpan(rows, n[b], qpoff, panel))
                                         : curM;
-                                    // Preserve the original K partition and ordered sum.
-                                    const int firstK=implicitIdentity
-                                        ? min(projectionM,(kind==0 && curM%128)?panel:min(128,curM))
-                                        : ((kind==0 && curM%128)?panel:min(128,curM));
-                                    opmm.Process(0,0,0,bn,panel,firstK,-1,true,false);
-                                    for(int kc=firstK;kc<projectionM;kc+=128) {
-                                        opmm.Process(kc,kc,0,bn,panel,min(128,projectionM-kc),-1,true,true);
-                                    }
+                                    // Accumulate the full K projection in L0C with a single Fixpipe write.
+                                    opmm.ProjectLongK<panel>(0,0,0,bn,projectionM);
                                 } else {
                                     opmm.SetMatrix(W[wbase+c0*panel],Y[TyOffset(b,pflag)],
                                                    C[c0*rows],rows,panel);
                                     const int activeM=implicitIdentity
                                         ? (kind==0 ? rows-n[b] : QdwhPanelActiveSpan(rows, n[b], qpoff, panel))
                                         : curM;
-                                    for(int rc=0;rc<activeM;rc+=256) {
-                                        opmm.Process(0,rc,rc,bn,min(256,activeM-rc),panel,-1,false,true);
-                                    }
+                                    opmm.UpdateTrailingPanel<panel>(bn, activeM, true);
                                     if(kind==0 && implicitIdentity) {
                                         // These panel bottom rows had logical value zero
                                         // at panel entry. First write must overwrite.

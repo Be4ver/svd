@@ -30,6 +30,7 @@ struct Solve {
     int products[4]; // indexed by step, hybrid substitutes FP32 on the last
     Address raw,a,parts,plan,times;
     Address qrInitial,qrBasis,qrRight,qrRefresh,qrNull;
+    Address fastQrA,fastQrQ,fastQrWs;
     Address b0,b1,w,q,l0,l1,z0,z1,projected,triangle;
     Address x,y,z,digitsX,digitsY,partial;
     Address ordered,longSide,shortSide,nullQ,rawSigma;

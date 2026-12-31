@@ -98,10 +98,10 @@ __aicore__ inline void RunJacobi(
         if (split < 0) {
 #ifdef __DAV_C220_VEC__
             if (resident) active = VectorSweep(vec, signals, nb, jobs, sweep, localSweeps, tol, sequence,
-                                               rAccumulate != 0, logicalAic, schedule,band,anti);
+                                               rAccumulate != 0, logicalAic, schedule, band, anti);
 #else
             if (resident) CubeSweep(cube, signals, nb, jobs, sweep, servedGram, servedApply,
-                                    rAccumulate != 0, logicalAic, schedule,band,anti);
+                                    rAccumulate != 0, logicalAic, schedule, band, anti);
 #endif
         } else for (int round = 0; round < nb - 1; ++round) {
 #ifdef __DAV_C220_VEC__

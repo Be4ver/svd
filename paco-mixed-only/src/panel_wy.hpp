@@ -148,16 +148,18 @@ __aicore__ inline void Run(const __gm__ RectangularArgs* r,int height,int start,
 // AIC owns the trailing update, full Q accumulation and thin Q replay.
 // Only this vector path changes. The two mode-2 flags are paired per
 // AIC, hence both sides of Run need the all-AIV mode-0 rendezvous.
-__aicore__ inline void Window(const __gm__ RectangularArgs* r) {
+__aicore__ inline void Window(const __gm__ RectangularArgs* r, bool skipQ = false, int limit = 0) {
     const int height=(r->m+63)/64*64;
-    const int width=(r->n+63)/64*64;
-    const bool thin=(r->reserved & kRectangularNativeQrThin)!=0;
+    const int fullWidth=(r->n+63)/64*64;
+    const int width=(limit>0 && limit<fullWidth)?limit:fullWidth;
+    const bool wantQ=r->computeU && !skipQ;
+    const bool thin=wantQ && (r->reserved & kRectangularNativeQrThin)!=0;
     for(int start=0;start<width;start+=64) {
         CrossCoreWaitFlag(2);
         CrossCoreSetFlag<0x0,PIPE_MTE3>(0);
         CrossCoreWaitFlag(0);
         const int slot=(start/64)&1;
-        if(!r->computeU && start+64==width) {
+        if(!wantQ && start+64==width) {
             // The preceding AIC update can still use W and the opposite
             // Y slot. With start>=64, 64*(height-start+8) fits in our
             // Y slot. At start==0 there is no previous update and all

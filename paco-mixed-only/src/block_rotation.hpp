@@ -54,6 +54,7 @@ public:
         v2s_ = pipe->FetchEventID(HardEvent::V_S);
         s2v_ = pipe->FetchEventID(HardEvent::S_V);
         v2m3_ = pipe->FetchEventID(HardEvent::V_MTE3);
+        s2m3_ = pipe->FetchEventID(HardEvent::S_MTE3);
         m3v_ = pipe->FetchEventID(HardEvent::MTE3_V);
     }
 
@@ -177,6 +178,88 @@ public:
     }
 
 private:
+    __aicore__ inline bool DisjointCrossRotations(GlobalTensor<float> rotations,
+        GlobalTensor<float> flags, int32_t job, int32_t d, float tol,
+        int32_t rotationSlot, int32_t rotationSlots, HalfBalance balance)
+    {
+        const int32_t n = d / 2;
+        int8_t rows[16], cols[16];
+        uint64_t usedCols = 0;
+        int count = 0;
+        auto mask32 = rNext_.ReinterpretCast<uint32_t>();
+        auto mask16 = rNext_.ReinterpretCast<uint16_t>();
+        for (int i = 0; i < n; ++i) {
+            const uint64_t bits = n == 32 ? static_cast<uint64_t>(mask32.GetValue(i))
+                                          : static_cast<uint64_t>(mask16.GetValue(i));
+            if (!bits) continue;
+            if ((bits & (bits - 1)) || (usedCols & bits) || count == 16) {
+                SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
+                return false;
+            }
+            usedCols |= bits;
+            rows[count] = static_cast<int8_t>(i);
+            cols[count] = static_cast<int8_t>(63 - ScalarCountLeadingZero(bits));
+            ++count;
+        }
+        if (!count) {
+            SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
+            return false;
+        }
+        SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
+        Duplicate(r_, 1.0f, d * d);
+        Select(r_, identityMask_, r_, 0.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE, d * d);
+        Duplicate(params_[1024], 1.0f, 8);
+        VectorToScalar();
+        bool anyActive = false;
+        for (int k = 0; k < count; ++k) {
+            const int i = rows[k], j = n + cols[k];
+            const float a = g_.GetValue(i * d + i);
+            const float b = g_.GetValue(j * d + j);
+            const float c = g_.GetValue(i * d + j);
+            const float aa = a < 0.0f ? -a : a;
+            const float bb = b < 0.0f ? -b : b;
+            const float da = aa < kBlockGramFloor ? kBlockGramFloor : aa;
+            const float db = bb < kBlockGramFloor ? kBlockGramFloor : bb;
+            const float ac = c < 0.0f ? -c : c;
+            if (!(ac > tol * sqrt(da * db) + 1e-30f)) continue;
+            const float delta = 0.5f * (b - a);
+            const float ad = delta < 0.0f ? -delta : delta;
+            float scale = ad > ac ? ad : ac;
+            if (scale < 1e-30f) scale = 1e-30f;
+            const float ratio = (ad < ac ? ad : ac) / scale;
+            const float u = scale * sqrt(1.0f + ratio * ratio);
+            const float denom = ad + u > 1e-30f ? ad + u : 1e-30f;
+            float t = c / denom;
+            if (delta < 0.0f) t = -t;
+            float cs = 1.0f / sqrt(1.0f + t * t);
+            float sn = cs * t;
+            const float fix = 1.5f - 0.5f * (cs * cs + sn * sn);
+            cs *= fix; sn *= fix;
+            r_.SetValue(i * d + i, cs);
+            r_.SetValue(i * d + j, -sn);
+            r_.SetValue(j * d + i, sn);
+            r_.SetValue(j * d + j, cs);
+            anyActive = true;
+        }
+        if (!anyActive) {
+            SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
+            return false;
+        }
+        const int64_t rotationOffset = (static_cast<int64_t>(job) * rotationSlots + rotationSlot) * d * d;
+        if (balance.Enabled()) {
+            SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
+            balance.Pack(g_, r_, d);
+            SetFlag<HardEvent::V_MTE3>(v2m3_); WaitFlag<HardEvent::V_MTE3>(v2m3_);
+        } else {
+            SetFlag<HardEvent::S_MTE3>(s2m3_); WaitFlag<HardEvent::S_MTE3>(s2m3_);
+            SetFlag<HardEvent::V_MTE3>(v2m3_); WaitFlag<HardEvent::V_MTE3>(v2m3_);
+        }
+        DataCopy(rotations[rotationOffset], balance.Enabled() ? g_ : r_, d * d);
+        DataCopy(flags[static_cast<int64_t>(job) * 8], params_[1024], 8);
+        SetFlag<HardEvent::MTE3_V>(m3v_); WaitFlag<HardEvent::MTE3_V>(m3v_);
+        return true;
+    }
+
     __aicore__ inline bool RunHalf(GlobalTensor<float> gram, GlobalTensor<half> rotations,
                                    GlobalTensor<float> flags, int32_t job, int32_t d,
                                    int32_t sweeps, float tol, bool crossOnly, bool requireIdentity,
@@ -532,7 +615,7 @@ private:
     LocalTensor<float> g_, r_, trans_, rNext_, tmp_, tmp2_, cos_, sin_, broadcast_, params_;
     LocalTensor<uint32_t> permuteIdx_, nextRowIdx_, crossIdx_, shiftIdx_, aIdx_, bIdx_, cIdx_, aIdxH_, bIdxH_, cIdxH_;
     LocalTensor<uint8_t> identityMask_, activeMask_, signMask_;
-    int32_t m2v_, v2m2_, v2s_, s2v_, v2m3_, m3v_;
+    int32_t m2v_, v2m2_, v2s_, s2v_, v2m3_, s2m3_, m3v_;
     bool fullReady_, crossReady_, identityMaskPrepared_;
 };
 

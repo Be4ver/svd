@@ -1,5 +1,6 @@
 #pragma once
 #include "mp_runner.hpp"
+#include "mp_fast_qr_layout.hpp"
 #include "svd_output.hpp"
 #include "mp_micro.hpp"
 #include "mp_prepare.hpp"
@@ -99,6 +100,9 @@ static int RunTriangularSvd(const Config& requested,svd_cli::Session<Runtime>& s
         (k>5120 || (m==k && k==4096)?3:2):c.projectionSteps;
     const int maxCap=qrSeed?0:((tune && !c.fixedSeed) || legacy?4:c.mpFp16MaxSweeps);
     const bool mayProjectR=input_plan::ProjectR(m,k,tune?input_plan::Adaptive:input_plan::None);
+    const bool squareCompact=!tall && !c.computeU && tune && k>=512;
+    const bool squareGradedRight=!tall && c.computeU && tune && k>=1024 && !sortRows;
+    const bool needRightRefresh=tall || squareCompact || squareGradedRight;
     const int accumulated=tall && c.computeU?maxSteps-int(!mayProjectR):0;
     const size_t mp=paco::ProductExtent(m,n),np=paco::ProductExtent(n,n),pm=mp*np,pn=np*np;
     // Keep the input intact for device repetitions. Reuse projection digit
@@ -107,11 +111,11 @@ static int RunTriangularSvd(const Config& requested,svd_cli::Session<Runtime>& s
     Buffer raw(input.size()*4),a(mn*4),parts(input_plan::workspace*4),report(64);
     Buffer times(size_t(c.repeat)*paco::stride),descriptor(sizeof(paco::Solve));
     Buffer b0(nn*4),b1(qrSeed?0:nn*4),w(nn*4),q(nn*4);
-    Buffer l0((!tall || c.computeU)?mn*4:0),l1(!tall?nn*4:0);
+    Buffer l0(((!tall && !squareCompact) || c.computeU)?mn*4:0),l1((!tall && !squareCompact)?nn*4:0);
     Buffer z0(accumulated>0?nn*4:0),z1(accumulated>1?nn*4:0);
     // For A V, all digits have been packed and synchronized before the
     // first merge. Reuse A for the result and the expired basis W for R.
-    Buffer projected(tall?mn*4:0,&a),triangle(tall && !qrSeed?nn*4:0,&w);
+    Buffer projected(needRightRefresh?mn*4:0,&a),triangle(needRightRefresh && !qrSeed?nn*4:0,&w);
     Buffer x(pm*4),y((wide && c.computeU?pm:pn)*4),z((m!=mp || k!=np)?pm*4:0);
     Buffer ordered(c.computeU || polish?nn*4:0,&w);
     Buffer u(c.computeU?mn*4:0,&slots.partial);
@@ -120,20 +124,37 @@ static int RunTriangularSvd(const Config& requested,svd_cli::Session<Runtime>& s
     Buffer mergeDone((packed?3:projection_contract::kDigits+2)*40*64),scaleDone(9*64),rightDone(polish?40*64:0);
     Buffer sortedDone(c.computeU && !c.useMicroFinish?40*32:0);
     Buffer microDone(c.useMicroFinish?32:0),rawSigma(c.useMicroFinish?64*4:0);
-    NativeHouseholderQr initial(a.ptr,tall && !mayProjectR?nullptr:l0.ptr,b0.ptr,m,n,x,slots,
-                                false,false,sortRows,c.qrForm);
+    const bool fastQrSquare=fast_qr::CanUseFastQr(n,n,false,false);
+    const bool fastQrInitial=fast_qr::CanUseFastQr(m,n,sortRows,false);
+    const bool fastQrRefresh=fast_qr::CanUseFastQr(m,n,false,c.tallQr=="guarded");
+    const bool fastQrNull=fast_qr::CanUseFastQr(k,k,false,false);
+    const bool useFastQrAny=fastQrSquare || fastQrInitial || fastQrRefresh || fastQrNull;
+    const int fastLd=(m+63)/64*64, fastWidth=(n+63)/64*64;
+    const size_t fastABytes=useFastQrAny?fast_qr::MatrixBytes(fastLd,fastWidth):0;
+    const size_t fastWsBytes=useFastQrAny?fast_qr::WorkspaceBytes(fastLd,fastWidth):0;
+    const bool fastWsInInput=useFastQrAny && fastABytes+fastWsBytes<=slots.input.bytes;
+    const Buffer* fastQReuse=!useFastQrAny?nullptr:
+                             fastABytes<=slots.left.bytes?&slots.left:
+                             fastABytes<=x.bytes?&x:nullptr;
+    Buffer fastQrA(fastABytes,useFastQrAny?&slots.input:nullptr,0);
+    Buffer fastQrWs(fastWsBytes,fastWsInInput?&slots.input:nullptr,fastWsInInput?fastABytes:0);
+    Buffer fastQrQ(fastABytes,fastQReuse,0);
+    NativeHouseholderQr initial(a.ptr,((tall && !mayProjectR) || squareCompact)?nullptr:l0.ptr,b0.ptr,m,n,x,slots,
+                                false,false,sortRows,c.qrForm,fastQrInitial);
     using QR=NativeHouseholderQr;
-    auto transposeQr=[&](void* in,void* out,int size) {
-        return std::make_unique<QR>(in,out,nullptr,size,size,x,slots,true);
+    auto transposeQr=[&](void* in,void* out,int size,bool fast) {
+        return std::make_unique<QR>(in,out,nullptr,size,size,x,slots,true,false,false,
+                                    triangular::QForm::Auto,fast);
     };
     std::unique_ptr<QR> basis,right,refresh,completion;
-    if(!qrSeed) basis=transposeQr(w.ptr,q.ptr,n);
-    if(tall) {
-        right=transposeQr(qrSeed?b0.ptr:b1.ptr,q.ptr,n);
+    if(!qrSeed) basis=transposeQr(w.ptr,q.ptr,n,fastQrSquare);
+    if(needRightRefresh) {
+        right=transposeQr(qrSeed?b0.ptr:b1.ptr,q.ptr,n,fastQrSquare);
         refresh=std::make_unique<QR>(projected.ptr,l0.ptr,qrSeed?b0.ptr:triangle.ptr,m,n,
-                                     x,slots,false,c.tallQr=="guarded");
+                                     x,slots,false,c.tallQr=="guarded",false,
+                                     triangular::QForm::Auto,fastQrRefresh);
     }
-    if(c.computeVt) completion=transposeQr(a.ptr,nullQ.ptr,k);
+    if(c.computeVt) completion=transposeQr(a.ptr,nullQ.ptr,k,fastQrNull);
     JacobiStage high(n,n,c.mpFp32Block,false,c.computeU && !c.useMicroFinish,nullptr,false,true,
                      c.sweeps,false,c.computeVt,c.pairSchedule,&w,qrSeed?nullptr:&q,&slots,true);
     std::unique_ptr<JacobiStage> seed;
@@ -155,6 +176,7 @@ static int RunTriangularSvd(const Config& requested,svd_cli::Session<Runtime>& s
     if(right) p.qrRight=right->DescriptorPtr();
     if(refresh) p.qrRefresh=refresh->DescriptorPtr();
     if(completion) p.qrNull=completion->DescriptorPtr();
+    p.fastQrA=fastQrA.ptr; p.fastQrQ=fastQrQ.ptr; p.fastQrWs=fastQrWs.ptr;
     p.b0=b0.ptr; p.b1=b1.ptr; p.w=w.ptr; p.q=q.ptr; p.l0=l0.ptr; p.l1=l1.ptr;
     p.z0=z0.ptr; p.z1=z1.ptr; p.projected=projected.ptr; p.triangle=triangle.ptr;
     p.x=x.ptr; p.y=y.ptr; p.z=z.ptr;
@@ -234,9 +256,12 @@ static int RunTriangularSvd(const Config& requested,svd_cli::Session<Runtime>& s
     initial.CheckCompletion();
     if(basis && steps) basis->CheckCompletion();
     const bool projectR=input_plan::ProjectR(m,k,p.probe,prep.fields[input_plan::ReasonId]);
-    if(right && !projectR) right->CheckCompletion();
-    const int panel=refresh && !projectR?refresh->CheckCompletion():0;
-    if(steps) CheckProjection(mergeDone,projectR?pn:pm,pn,packed);
+    const bool compactRefresh=projectR || (squareCompact && prep.fields[input_plan::ReasonId]!=input_plan::Graded);
+    const bool usedRight=steps>0 && ((tall && !projectR) ||
+        ((squareCompact || squareGradedRight) && prep.fields[input_plan::ReasonId]==input_plan::Graded));
+    if(right && usedRight) right->CheckCompletion();
+    const int panel=refresh && usedRight?refresh->CheckCompletion():0;
+    if(steps) CheckProjection(mergeDone,compactRefresh?pn:pm,pn,packed);
     const int actualSeed=cap?seed->Completion().first:0;
     int refined=0,weak=ticks[ticks.size()-paco::Slots+paco::Weak];
     if(p.micro) MicroCompletion(microDone,c.sweeps,refined);
@@ -270,7 +295,7 @@ static int RunTriangularSvd(const Config& requested,svd_cli::Session<Runtime>& s
         <<",\"basis_requested\":\""<<BasisName(c.basisProduct)<<"\""
         <<",\"basis_product\":\""<<(qrSeed || !steps?"none":BasisName(product))<<"\""
         <<",\"direct_after_qr\":"<<(!steps?"true":"false")
-        <<",\"project_r\":"<<(projectR && steps?"true":"false")
+        <<",\"project_r\":"<<(compactRefresh && steps?"true":"false")
         <<",\"qr_seed\":"<<(qrSeed?"true":"false")<<",\"direct_factor\":"<<(qrSeed?"true":"false")
         <<",\"packed_projection\":"<<(packed?"true":"false")
         <<",\"band_passes\":"<<c.band.passes<<",\"band_width\":"<<c.band.width

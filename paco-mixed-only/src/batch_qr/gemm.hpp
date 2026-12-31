@@ -24,11 +24,11 @@ class BatchQrMatmul
     AscendC::GlobalTensor<A_T> a_global_tensor;
     AscendC::GlobalTensor<B_T> b_global_tensor;
     AscendC::GlobalTensor<C_T> c_global_tensor;
-    AscendC::TQue<AscendC::QuePosition::A1, 1> a1_t_que;
-    AscendC::TQue<AscendC::QuePosition::A2, 1> a2_t_que;
-    AscendC::TQue<AscendC::QuePosition::B1, 1> b1_t_que;
-    AscendC::TQue<AscendC::QuePosition::B2, 1> b2_t_que;
-    AscendC::TQue<AscendC::QuePosition::CO1, 1> co1_t_que;
+    AscendC::TQue<AscendC::QuePosition::A1, 2> a1_t_que;
+    AscendC::TQue<AscendC::QuePosition::A2, 2> a2_t_que;
+    AscendC::TQue<AscendC::QuePosition::B1, 2> b1_t_que;
+    AscendC::TQue<AscendC::QuePosition::B2, 2> b2_t_que;
+    AscendC::TQue<AscendC::QuePosition::CO1, 2> co1_t_que;
     static constexpr int L0_M = 128;
     static constexpr int L0_N = 128;
     static constexpr int L0_K = 64;
@@ -436,48 +436,208 @@ public:
     }
 
     template<int panelCols = 64>
+    __aicore__ inline void EnqueueProjectL1(int oa, int ob, int kc, int bm, int kk, int ma)
+    {
+        auto bt = b1_t_que.AllocTensor<B_T>();
+        AscendC::Nd2NzParams cb;
+        cb.ndNum = 1; cb.nValue = panelCols; cb.dValue = kk; cb.srcDValue = K;
+        cb.dstNzC0Stride = panelCols; cb.dstNzNStride = 1;
+        AscendC::DataCopy(bt, b_global_tensor[ob + kc], cb);
+        b1_t_que.EnQue(bt);
+        auto at = a1_t_que.AllocTensor<A_T>();
+        AscendC::Nd2NzParams ca;
+        ca.ndNum = 1; ca.nValue = bm; ca.dValue = kk; ca.srcDValue = K;
+        ca.dstNzC0Stride = ma; ca.dstNzNStride = 1;
+        AscendC::DataCopy(at, a_global_tensor[oa + kc], ca);
+        a1_t_que.EnQue(at);
+    }
+
+    template<int panelCols = 64>
+    __aicore__ inline void EnqueueProjectL0(AscendC::LocalTensor<A_T> at, AscendC::LocalTensor<B_T> bt,
+                                            int bm, int kk, int ka, int o)
+    {
+        const int ko = min(L0_K, kk - o * L0_K), koa = QrCeilRound(ko, 8);
+        auto b2 = b2_t_que.AllocTensor<B_T>();
+        AscendC::LoadData2dParams lb;
+        lb.startIndex = panelCols * o * L0_K / 128;
+        lb.repeatTimes = panelCols / 16 * (koa / 8);
+        lb.srcStride = 1;
+        AscendC::LoadData(b2, bt, lb);
+        b2_t_que.EnQue(b2);
+        auto a2 = a2_t_que.AllocTensor<A_T>();
+        AscendC::LoadData3DParamsV2Pro la;
+        la.channelSize = ka;
+        short (&ext)[4] = *reinterpret_cast<short (*)[4]>(&la.extConfig);
+        ext[0] = koa; ext[1] = QrCeilRound(bm, 16); ext[2] = o * L0_K; ext[3] = 0;
+        AscendC::LoadData(a2, at, la);
+        a2_t_que.EnQue(a2);
+    }
+
+    template<int panelCols = 64>
     __aicore__ inline void ProjectLongK(int oa,int ob,int oc,int bm,int bk)
     {
         const int ma=QrCeilRound(bm,16), nn=panelCols;
+        // A1/B1 each hold 128 KiB per slot; for bm<=128, 256 K-elements fit in 128 KiB.
+        const int tileK = bm <= 128 ? 256 : L1_K;
         static constexpr uint8_t padding[4]{};
         auto acc=co1_t_que.AllocTensor<C_T>();
-        for(int kc=0;kc<bk;kc+=L1_K) {
-            const int kk=min(L1_K,bk-kc),ka=QrCeilRound(kk,8);
-            AscendC::SetFmatrix(1,ka,padding,AscendC::FmatrixMode::FMATRIX_RIGHT);
-            AscendC::SetFmatrix(1,ma,padding,AscendC::FmatrixMode::FMATRIX_LEFT);
-            auto bt=b1_t_que.AllocTensor<B_T>();
-            AscendC::Nd2NzParams cb;
-            cb.ndNum=1;cb.nValue=nn;cb.dValue=kk;cb.srcDValue=K;
-            cb.dstNzC0Stride=nn;cb.dstNzNStride=1;
-            AscendC::DataCopy(bt,b_global_tensor[ob+kc],cb);b1_t_que.EnQue(bt);
-            auto at=a1_t_que.AllocTensor<A_T>();
-            AscendC::Nd2NzParams ca;
-            ca.ndNum=1;ca.nValue=bm;ca.dValue=kk;ca.srcDValue=K;
-            ca.dstNzC0Stride=ma;ca.dstNzNStride=1;
-            AscendC::DataCopy(at,a_global_tensor[oa+kc],ca);a1_t_que.EnQue(at);
-            bt=b1_t_que.DeQue<B_T>();at=a1_t_que.DeQue<A_T>();
-            for(int o=0;o<QrCeilDiv(kk,L0_K);++o) {
-                const int ko=min(L0_K,kk-o*L0_K),koa=QrCeilRound(ko,8);
-                auto b2=b2_t_que.AllocTensor<B_T>();
-                AscendC::LoadData2dParams lb;
-                lb.startIndex=nn*o*L0_K/128;lb.repeatTimes=nn/16*(koa/8);lb.srcStride=1;
-                AscendC::LoadData(b2,bt,lb);b2_t_que.EnQue(b2);
-                auto a2=a2_t_que.AllocTensor<A_T>();
-                AscendC::LoadData3DParamsV2Pro la;la.channelSize=ka;
-                short (&ext)[4]=*reinterpret_cast<short (*)[4]>(&la.extConfig);
-                ext[0]=ko;ext[1]=bm;ext[2]=o*L0_K;ext[3]=0;
-                AscendC::LoadData(a2,at,la);a2_t_que.EnQue(a2);
-                a2=a2_t_que.DeQue<A_T>();b2=b2_t_que.DeQue<B_T>();
+        int rightFmatrixK = -1;
+        bool prefetched = false;
+        AscendC::SetFmatrix(1,ma,padding,AscendC::FmatrixMode::FMATRIX_LEFT);
+        for(int kc=0;kc<bk;kc+=tileK) {
+            const int kk=min(tileK,bk-kc), ka=QrCeilRound(kk,8);
+            AscendC::LocalTensor<A_T> at;
+            AscendC::LocalTensor<B_T> bt;
+            if(prefetched) {
+                bt=b1_t_que.DeQue<B_T>();
+                at=a1_t_que.DeQue<A_T>();
+                prefetched=false;
+            } else {
+                if(ka != rightFmatrixK) {
+                    if(rightFmatrixK >= 0) AscendC::PipeBarrier<PIPE_M>();
+                    AscendC::SetFmatrix(1,ka,padding,AscendC::FmatrixMode::FMATRIX_RIGHT);
+                    rightFmatrixK = ka;
+                }
+                EnqueueProjectL1<panelCols>(oa,ob,kc,bm,kk,ma);
+                bt=b1_t_que.DeQue<B_T>();
+                at=a1_t_que.DeQue<A_T>();
+            }
+            if(kc+tileK<bk) {
+                const int nextKk=min(tileK,bk-kc-tileK);
+                if(QrCeilRound(nextKk,8)==ka) {
+                    EnqueueProjectL1<panelCols>(oa,ob,kc+tileK,bm,nextKk,ma);
+                    prefetched=true;
+                }
+            }
+            const int l0Count=QrCeilDiv(kk,L0_K);
+            EnqueueProjectL0<panelCols>(at,bt,bm,kk,ka,0);
+            auto a2=a2_t_que.DeQue<A_T>();
+            auto b2=b2_t_que.DeQue<B_T>();
+            for(int o=0;o<l0Count;++o) {
+                const bool hasNext=o+1<l0Count;
+                if(hasNext) EnqueueProjectL0<panelCols>(at,bt,bm,kk,ka,o+1);
+                const int ko=min(L0_K,kk-o*L0_K);
                 AscendC::MmadParams mm;mm.m=max(bm,2);mm.n=nn;mm.k=ko;
                 mm.cmatrixInitVal=(kc==0 && o==0);
-                AscendC::Mmad(acc,a2,b2,mm);AscendC::PipeBarrier<PIPE_M>();
+                AscendC::Mmad(acc,a2,b2,mm);
+                if(bm*nn<2560) AscendC::PipeBarrier<PIPE_M>();
                 a2_t_que.FreeTensor(a2);b2_t_que.FreeTensor(b2);
+                if(hasNext) {
+                    a2=a2_t_que.DeQue<A_T>();
+                    b2=b2_t_que.DeQue<B_T>();
+                }
             }
             a1_t_que.FreeTensor(at);b1_t_que.FreeTensor(bt);
         }
         co1_t_que.EnQue(acc);acc=co1_t_que.DeQue<C_T>();
         AscendC::FixpipeParamsV220 cp;cp.nSize=nn;cp.mSize=bm;cp.srcStride=ma;cp.dstStride=N;
         AscendC::Fixpipe(c_global_tensor[oc],acc,cp);co1_t_que.FreeTensor(acc);
+    }
+
+    __aicore__ inline void EnqueueTrailingB2(AscendC::LocalTensor<B_T> b1,
+                                             int twa, int ka, int off, int nc)
+    {
+        auto b2 = b2_t_que.AllocTensor<B_T>();
+        AscendC::LoadData3DParamsV2Pro lb;
+        lb.channelSize = twa; lb.fMatrixCtrl = true;
+        short (&be)[4] = *reinterpret_cast<short (*)[4]>(&lb.extConfig);
+        be[0] = QrCeilRound(nc, 16); be[1] = ka; be[2] = off; be[3] = 0;
+        AscendC::LoadData(b2, b1, lb);
+        b2_t_que.EnQue(b2);
+    }
+
+    // Trailing panel update C[bm x activeM] += W[bm x panelCols] * TY[panelCols x activeM].
+    // Keeps W resident in L0A across the entire activeM sweep and overlaps L1/L0B/Fixpipe.
+    // Requires bm <= 128 and panelCols <= 64.
+    template<int panelCols = 64>
+    __aicore__ inline void UpdateTrailingPanel(int bm, int activeM, bool atomicAdd = true)
+    {
+        if (bm <= 0 || activeM <= 0) return;
+        const int ma = QrCeilRound(bm, 16);
+        const int ka = QrCeilRound(panelCols, 8);
+        static constexpr uint8_t pad[4]{};
+        AscendC::SetFmatrix(1, ka, pad, AscendC::FmatrixMode::FMATRIX_RIGHT);
+        AscendC::SetFmatrix(1, ma, pad, AscendC::FmatrixMode::FMATRIX_LEFT);
+        auto a1 = a1_t_que.AllocTensor<A_T>();
+        AscendC::Nd2NzParams ca;
+        ca.ndNum = 1; ca.nValue = bm; ca.dValue = panelCols;
+        ca.srcDValue = panelCols; ca.dstNzC0Stride = ma; ca.dstNzNStride = 1;
+        AscendC::DataCopy(a1, a_global_tensor, ca);
+        a1_t_que.EnQue(a1); a1 = a1_t_que.DeQue<A_T>();
+        auto a2 = a2_t_que.AllocTensor<A_T>();
+        AscendC::LoadData3DParamsV2Pro la;
+        la.channelSize = ka;
+        short (&ae)[4] = *reinterpret_cast<short (*)[4]>(&la.extConfig);
+        ae[0] = ka; ae[1] = ma; ae[2] = 0; ae[3] = 0;
+        AscendC::LoadData(a2, a1, la);
+        a2_t_que.EnQue(a2); a2 = a2_t_que.DeQue<A_T>();
+        a1_t_que.FreeTensor(a1);
+
+        // B1 slot is 128 KiB -> 512 cols x 64 rows x 4B = 128 KiB!
+        const int tileN = panelCols <= 64 ? 512 : 256;
+        bool prefetched = false;
+        AscendC::LocalTensor<C_T> pendingOut;
+        int pendingCol = 0, pendingNc = 0;
+        if (atomicAdd) AscendC::SetAtomicAdd<float>();
+        for (int rc = 0; rc < activeM; rc += tileN) {
+            const int tw = min(tileN, activeM - rc);
+            const int twa = QrCeilRound(tw, 16);
+            AscendC::LocalTensor<B_T> b1;
+            if (prefetched) {
+                b1 = b1_t_que.DeQue<B_T>();
+                prefetched = false;
+            } else {
+                auto cur = b1_t_que.AllocTensor<B_T>();
+                AscendC::Nd2NzParams cb;
+                cb.ndNum = 1; cb.nValue = panelCols; cb.dValue = tw;
+                cb.srcDValue = N; cb.dstNzC0Stride = ka; cb.dstNzNStride = 1;
+                AscendC::DataCopy(cur, b_global_tensor[rc], cb);
+                b1_t_que.EnQue(cur); b1 = b1_t_que.DeQue<B_T>();
+            }
+            if (rc + tileN < activeM) {
+                const int nextTw = min(tileN, activeM - rc - tileN);
+                auto nxt = b1_t_que.AllocTensor<B_T>();
+                AscendC::Nd2NzParams cb;
+                cb.ndNum = 1; cb.nValue = panelCols; cb.dValue = nextTw;
+                cb.srcDValue = N; cb.dstNzC0Stride = ka; cb.dstNzNStride = 1;
+                AscendC::DataCopy(nxt, b_global_tensor[rc + tileN], cb);
+                b1_t_que.EnQue(nxt);
+                prefetched = true;
+            }
+            EnqueueTrailingB2(b1, twa, ka, 0, min(L0_N, tw));
+            for (int off = 0; off < tw; off += L0_N) {
+                const int nc = min(L0_N, tw - off);
+                auto b2 = b2_t_que.DeQue<B_T>();
+                if (off + L0_N < tw) EnqueueTrailingB2(b1, twa, ka, off + L0_N, min(L0_N, tw - off - L0_N));
+                auto out = co1_t_que.AllocTensor<C_T>();
+                if (pendingNc) {
+                    AscendC::FixpipeParamsV220 fix;
+                    fix.nSize = pendingNc; fix.mSize = bm; fix.srcStride = ma; fix.dstStride = N;
+                    AscendC::Fixpipe(c_global_tensor[pendingCol], pendingOut, fix);
+                    co1_t_que.FreeTensor(pendingOut);
+                    pendingNc = 0;
+                }
+                AscendC::MmadParams mm;
+                mm.m = max(bm, 2); mm.n = nc; mm.k = panelCols;
+                mm.cmatrixInitVal = true;
+                AscendC::Mmad(out, a2, b2, mm);
+                if (bm * nc < 2560) AscendC::PipeBarrier<PIPE_M>();
+                b2_t_que.FreeTensor(b2);
+                co1_t_que.EnQue(out);
+                pendingOut = co1_t_que.DeQue<C_T>();
+                pendingCol = rc + off;
+                pendingNc = nc;
+            }
+            b1_t_que.FreeTensor(b1);
+        }
+        if (pendingNc) {
+            AscendC::FixpipeParamsV220 fix;
+            fix.nSize = pendingNc; fix.mSize = bm; fix.srcStride = ma; fix.dstStride = N;
+            AscendC::Fixpipe(c_global_tensor[pendingCol], pendingOut, fix);
+            co1_t_que.FreeTensor(pendingOut);
+        }
+        if (atomicAdd) AscendC::SetAtomicNone();
+        a2_t_que.FreeTensor(a2);
     }
 
     // ------------------------------------------------------------------------

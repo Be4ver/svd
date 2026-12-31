@@ -64,7 +64,7 @@ struct Config {
     bool fixedSeed=false,autoSeed=false;
     triangular::BasisProduct basisProduct=triangular::BasisProduct::Fp32;
     int projectionSteps=1,refreshAfter=1,mpFp16MaxSweeps=1,mpFp16Block=0,mpFp32Block=0,mpDiagLocalSweeps=1;
-    float tol=2.5f*std::numeric_limits<float>::epsilon(),mpFp16Tol=1e-2f;
+    float tol=2.5f*std::numeric_limits<float>::epsilon(),mpFp16Tol=1e-3f;
     bool useMicroFinish=false,computeU=false,computeVt=true,fixed=false,skipUnchangedPairs=true,traceQr=false;
     std::string input,output,precision="mixed",preset="aspect",leftBasis="auto",mpFinalQNormalize="auto";
     std::string tallSeed="auto",tallFinal="auto",tallProduct="auto",tallQr="auto";

@@ -22,6 +22,47 @@ __aicore__ inline void Mark(GM_ADDR times,int index,int64_t value) {
 __aicore__ inline void Stamp(GM_ADDR times,int index) {
     Mark(times,index,GetSystemCycle());
 }
+#ifdef __DAV_C220_VEC__
+__aicore__ inline void LoadLayoutTileT(LocalTensor<float> x0,LocalTensor<float> x1,
+        GlobalTensor<float> input,int s,int id,int blocks,int rows,int cols,int ld,
+        TEventID (&v2m2)[2],TEventID (&m2v)[2]) {
+    const int r=id/blocks*64, c=id%blocks*64;
+    if(r>=rows || c>=cols) return;
+    auto x=s?x1:x0;
+    const int h=min(64,rows-r), w=min(64,cols-c);
+    const int padded=(h+7)/8*8;
+    WaitFlag<HardEvent::V_MTE2>(v2m2[s]);
+    if(w<64 || padded<64) {
+        Duplicate(x,0.f,4096);
+        SetFlag<HardEvent::V_MTE2>(v2m2[s]); WaitFlag<HardEvent::V_MTE2>(v2m2[s]);
+    }
+    DataCopyExtParams cp{uint16_t(w),uint32_t(h*4),uint32_t((ld-h)*4),uint32_t((64-padded)/8),0};
+    DataCopyPad(x,input[static_cast<int64_t>(c)*ld+r],cp,
+                DataCopyPadExtParams<float>{true,0,uint8_t(padded-h),0.f});
+    SetFlag<HardEvent::MTE2_V>(m2v[s]);
+}
+
+__aicore__ inline void LoadLayoutTileN(LocalTensor<float> x0,LocalTensor<float> x1,
+        GlobalTensor<float> input,int s,int id,int blocks,int rows,int cols,int ld,
+        TEventID (&m3m2)[2],TEventID (&m3v)[2],TEventID (&v2m2)[2],TEventID (&m2m3)[2]) {
+    const int r=id/blocks*64, c=id%blocks*64;
+    if(r>=rows || c>=cols) return;
+    auto x=s?x1:x0;
+    const int h=min(64,rows-r), w=min(64,cols-c);
+    const int padded=(w+7)/8*8;
+    WaitFlag<HardEvent::MTE3_MTE2>(m3m2[s]);
+    WaitFlag<HardEvent::MTE3_V>(m3v[s]);
+    if(h<64 || padded<64) {
+        Duplicate(x,0.f,4096);
+        SetFlag<HardEvent::V_MTE2>(v2m2[s]); WaitFlag<HardEvent::V_MTE2>(v2m2[s]);
+    }
+    DataCopyExtParams cp{uint16_t(h),uint32_t(w*4),uint32_t((ld-w)*4),uint32_t((64-padded)/8),0};
+    DataCopyPad(x,input[static_cast<int64_t>(r)*ld+c],cp,
+                DataCopyPadExtParams<float>{true,0,uint8_t(padded-w),0.f});
+    SetFlag<HardEvent::MTE2_MTE3>(m2m3[s]);
+}
+#endif
+
 // All logical and padding tiles have exactly one AIV owner. A padded
 // product can have a wholly empty final 64-row or 64-column tile. Never
 // form a source address for such a tile. Cropping uses only live tiles.
@@ -30,41 +71,101 @@ PACO_PHASE void Layout(GM_ADDR src,GM_ADDR dst,int rows,int cols,int ld,int pitc
 #ifdef __DAV_C220_VEC__
     TPipe pipe;
     TBuf<TPosition::VECCALC> buf;
-    pipe.InitBuffer(buf,3*4096*4);
-    auto x=buf.Get<float>(),y=x[4096];
-    auto offsets=y[4096].ReinterpretCast<uint32_t>();
+    // Double-buffered 64x64 tiles + immutable zero tile + optional transpose map (96 KiB UB).
+    pipe.InitBuffer(buf,6*4096*4);
+    auto base=buf.Get<float>();
+    auto x0=base, x1=base[4096], y0=base[8192], y1=base[12288], zeroTile=base[16384];
+    auto offsets=base[20480].ReinterpretCast<uint32_t>();
     GlobalTensor<float> input,output;
     input.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(src));
     output.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(dst));
     const bool extend=paddedRows!=0;
     const int blocks=extend?pitch/64:(cols+63)/64;
     const int total=blocks*(extend?paddedRows/64:(rows+63)/64);
-    if(transpose && GetBlockIdx()<total) {
-        for(int j=0;j<64;++j) offsets.SetValue(j,256*j);
-        PipeBarrier<PIPE_ALL>();
-        auto idx=offsets.ReinterpretCast<int32_t>();
-        for(int i=1;i<64;++i) Adds(idx[64*i],idx,i*4,64);
-    }
-    for(int id=GetBlockIdx();id<total;id+=40) {
-        int r=id/blocks*64,c=id%blocks*64;
-        if(r>=rows || c>=cols) {
-            Duplicate(x,0.f,4096);
-            PipeBarrier<PIPE_ALL>();
-            input_vector::Store(output[r*pitch+c],x,64,64,pitch,64);
-            PipeBarrier<PIPE_ALL>();
-            continue;
-        }
-        int h=min(64,rows-r),w=min(64,cols-c);
-        if(transpose) input_vector::Load(x,input[c*ld+r],w,h,ld,64,64);
-        else input_vector::Load(x,input[r*ld+c],h,w,ld,64,64);
-        PipeBarrier<PIPE_ALL>();
+    const int first=GetBlockIdx();
+    if(first<total) {
+        Duplicate(zeroTile,0.f,4096);
         if(transpose) {
-            Gather(y,x,offsets,0,4096);
+            for(int j=0;j<64;++j) offsets.SetValue(j,256*j);
             PipeBarrier<PIPE_ALL>();
+            auto idx=offsets.ReinterpretCast<int32_t>();
+            for(int i=1;i<64;++i) Adds(idx[64*i],idx,i*4,64);
         }
-        input_vector::Store(output[r*pitch+c],transpose?y:x,extend?64:h,extend?64:w,pitch,64);
         PipeBarrier<PIPE_ALL>();
     }
+    if(transpose) {
+        TEventID m2v[2],v2m2[2],v2m3[2],m3v[2];
+        for(int s=0;s<2;++s) {
+            m2v[s]=pipe.AllocEventID<HardEvent::MTE2_V>();
+            v2m2[s]=pipe.AllocEventID<HardEvent::V_MTE2>();
+            v2m3[s]=pipe.AllocEventID<HardEvent::V_MTE3>();
+            m3v[s]=pipe.AllocEventID<HardEvent::MTE3_V>();
+            SetFlag<HardEvent::V_MTE2>(v2m2[s]);
+            SetFlag<HardEvent::MTE3_V>(m3v[s]);
+        }
+        if(first<total) LoadLayoutTileT(x0,x1,input,0,first,blocks,rows,cols,ld,v2m2,m2v);
+        int slot=0;
+        for(int id=first;id<total;id+=40,slot^=1) {
+            if(id+40<total) LoadLayoutTileT(x0,x1,input,slot^1,id+40,blocks,rows,cols,ld,v2m2,m2v);
+            const int r=id/blocks*64, c=id%blocks*64;
+            if(r>=rows || c>=cols) {
+                input_vector::Store(output[static_cast<int64_t>(r)*pitch+c],zeroTile,64,64,pitch,64);
+                continue;
+            }
+            const int h=min(64,rows-r), w=min(64,cols-c);
+            auto x=slot?x1:x0, y=slot?y1:y0;
+            WaitFlag<HardEvent::MTE2_V>(m2v[slot]);
+            WaitFlag<HardEvent::MTE3_V>(m3v[slot]);
+            Gather(y,x,offsets,0,4096);
+            SetFlag<HardEvent::V_MTE2>(v2m2[slot]);
+            SetFlag<HardEvent::V_MTE3>(v2m3[slot]); WaitFlag<HardEvent::V_MTE3>(v2m3[slot]);
+            input_vector::Store(output[static_cast<int64_t>(r)*pitch+c],y,extend?64:h,extend?64:w,pitch,64);
+            SetFlag<HardEvent::MTE3_V>(m3v[slot]);
+        }
+        for(int s=0;s<2;++s) {
+            WaitFlag<HardEvent::V_MTE2>(v2m2[s]);
+            WaitFlag<HardEvent::MTE3_V>(m3v[s]);
+            pipe.ReleaseEventID<HardEvent::MTE2_V>(m2v[s]);
+            pipe.ReleaseEventID<HardEvent::V_MTE2>(v2m2[s]);
+            pipe.ReleaseEventID<HardEvent::V_MTE3>(v2m3[s]);
+            pipe.ReleaseEventID<HardEvent::MTE3_V>(m3v[s]);
+        }
+    } else {
+        TEventID v2m2[2],m2m3[2],m3m2[2],m3v[2];
+        for(int s=0;s<2;++s) {
+            v2m2[s]=pipe.AllocEventID<HardEvent::V_MTE2>();
+            m2m3[s]=pipe.AllocEventID<HardEvent::MTE2_MTE3>();
+            m3m2[s]=pipe.AllocEventID<HardEvent::MTE3_MTE2>();
+            m3v[s]=pipe.AllocEventID<HardEvent::MTE3_V>();
+            SetFlag<HardEvent::MTE3_MTE2>(m3m2[s]);
+            SetFlag<HardEvent::MTE3_V>(m3v[s]);
+        }
+        if(first<total) LoadLayoutTileN(x0,x1,input,0,first,blocks,rows,cols,ld,m3m2,m3v,v2m2,m2m3);
+        int slot=0;
+        for(int id=first;id<total;id+=40,slot^=1) {
+            if(id+40<total) LoadLayoutTileN(x0,x1,input,slot^1,id+40,blocks,rows,cols,ld,m3m2,m3v,v2m2,m2m3);
+            const int r=id/blocks*64, c=id%blocks*64;
+            if(r>=rows || c>=cols) {
+                input_vector::Store(output[static_cast<int64_t>(r)*pitch+c],zeroTile,64,64,pitch,64);
+                continue;
+            }
+            const int h=min(64,rows-r), w=min(64,cols-c);
+            auto x=slot?x1:x0;
+            WaitFlag<HardEvent::MTE2_MTE3>(m2m3[slot]);
+            input_vector::Store(output[static_cast<int64_t>(r)*pitch+c],x,extend?64:h,extend?64:w,pitch,64);
+            SetFlag<HardEvent::MTE3_MTE2>(m3m2[slot]);
+            SetFlag<HardEvent::MTE3_V>(m3v[slot]);
+        }
+        for(int s=0;s<2;++s) {
+            WaitFlag<HardEvent::MTE3_MTE2>(m3m2[s]);
+            WaitFlag<HardEvent::MTE3_V>(m3v[s]);
+            pipe.ReleaseEventID<HardEvent::V_MTE2>(v2m2[s]);
+            pipe.ReleaseEventID<HardEvent::MTE2_MTE3>(m2m3[s]);
+            pipe.ReleaseEventID<HardEvent::MTE3_MTE2>(m3m2[s]);
+            pipe.ReleaseEventID<HardEvent::MTE3_V>(m3v[s]);
+        }
+    }
+    PipeBarrier<PIPE_MTE3>();
 #endif
 }
 
@@ -122,8 +223,11 @@ PACO_PHASE void Basis(Plan p,GM_ADDR left,GM_ADDR right,int mode,bool first,GM_A
     else {
 #ifdef __DAV_C220_CUBE__
         TPipe pipe;
+        // When seeding from FP16 V_hat (shape==2, !gram, first step), V_hat is already
+        // FP16 precision; HF32 gives 1.54x faster Cube GEMM for the subspace product W=B*V_hat.
+        const bool useHf32 = !group && !gram && first && width >= 1024;
         if(group) RowProduct<half>().Run(pipe,left,right,p->w,n,group,shape);
-        else RowProduct<float>().Run(pipe,left,right,result,width,0,shape);
+        else RowProduct<float>().Run(pipe,left,right,result,width,0,shape,0,0,0,1,useHf32);
 #endif
         DeviceBarrier();
     }
@@ -144,14 +248,16 @@ PACO_PHASE void Basis(Plan p,GM_ADDR left,GM_ADDR right,int mode,bool first,GM_A
     Stamp(times,at+2);
 }
 
-// L^T A or Q1^T R0 for a square update, A V for a right refresh. Each anti-diagonal
-// is one exact INT32 accumulation. For narrow packed products dispatch
-// all six planes together, then merge once on the vector cores.
-PACO_PHASE void Refresh(Plan p,GM_ADDR left,GM_ADDR right,GM_ADDR dest,int m) {
+// L^T A or Q1^T R0 for a left-orthogonal update, A V for a right refresh. Each
+// anti-diagonal is one exact INT32 accumulation. For narrow packed products
+// dispatch all six planes together, then merge once on the vector cores.
+PACO_PHASE void Refresh(Plan p,GM_ADDR left,GM_ADDR right,GM_ADDR dest,int m,
+                        bool leftIsOrthogonal,bool transposeLeft,
+                        bool localR=false,bool transposeRight=true) {
     const int n=p->n,rows=ProductExtent(m,n),cols=ProductExtent(n,n);
     const int count=rows*cols;
-    auto x=PackRows(left,p->x,m,n,rows,cols,m==n);
-    auto y=PackRows(right,p->y,n,n,cols,cols,true);
+    auto x=PackRows(left,p->x,m,n,rows,cols,transposeLeft);
+    auto y=PackRows(right,p->y,n,n,cols,cols,transposeRight);
     DeviceBarrier();
     constexpr int digits=projection_contract::kDigits;
     constexpr float initial=projection_contract::kInitialScale;
@@ -161,12 +267,11 @@ PACO_PHASE void Refresh(Plan p,GM_ADDR left,GM_ADDR right,GM_ADDR dest,int m) {
     // The orthogonal factor is bounded by one, A by two. At most a
     // single carry enters their leading digits. R may reach 2 sqrt(h),
     // so give it a scale of 1/2. The last 5 planes contribute 40 bits.
-    const bool localR=p->m!=m;
     const float finalScale=localR?0x1p-45f:0x1p-51f;
 #ifdef __DAV_C220_VEC__
-    mp_projection(x,p->digitsX,p->mergeDone,count,0,0,digits,m==n?initial:initial/2);
+    mp_projection(x,p->digitsX,p->mergeDone,count,0,0,digits,leftIsOrthogonal?initial:initial/2);
     mp_projection(y,p->digitsY,p->mergeDone+40*64,cols*cols,0,0,digits,
-                  localR?.5f:m==n?initial/2:initial);
+                  localR?.5f:leftIsOrthogonal?initial/2:initial);
 #endif
     DeviceBarrier();
     auto result=(m==rows && n==cols)?dest:p->z;

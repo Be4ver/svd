@@ -292,6 +292,7 @@ __aicore__ inline void CubeSweep(Cube& cube, CoreSignals& signals,
         }
         bool gramProgress = false;
         for (int lane = firstLane; lane < lanes; ++lane) {
+            if (gramCursor[lane].round >= rounds || gramCursor[lane].job >= jobs) continue;
             const int worker = group * 2 + lane;
             const int64_t gramRequest = signals.Read(signals.GramRequest(worker));
             const int64_t gramToken = SVD_REUSE_GRAM_DIAGONAL ? GramToken(gramRequest) :
@@ -332,14 +333,23 @@ __aicore__ inline void CubeSweep(Cube& cube, CoreSignals& signals,
 #else
         if (qTasks.Service(cube,signals)) lastProgress=GetSystemCycle();
 #endif
+        int64_t applyReq[2] = {0, 0}, applyTok[2] = {0, 0};
+        bool applyActive[2] = {false, false};
+        for (int lane = firstLane; lane < lanes; ++lane) {
+            if (applyCursor[lane].round < rounds && applyCursor[lane].job < jobs) {
+                applyActive[lane] = true;
+                const int worker = group * 2 + lane;
+                applyReq[lane] = signals.Read(signals.ApplyRequest(worker));
+                applyTok[lane] = ApplyRequestToken(applyReq[lane], linked);
+            }
+        }
         // Service Q after publishing a new Gram, while the AIV solves it.
         // Also drain when a producer needs to submit another Apply, or has
         // finished this sweep. Never block one lane on another lane's Q.
         for (int lane = firstLane; lane < lanes; ++lane) {
             if (!pendingQ[lane]) continue;
             const int worker = group * 2 + lane;
-            const int64_t request = signals.Read(signals.ApplyRequest(worker));
-            const int64_t token = ApplyRequestToken(request,linked);
+            const int64_t token = applyActive[lane] ? applyTok[lane] : 0;
             if (!gramProgress && token != servedApply[lane] + 1 &&
                 applyCursor[lane].round < rounds && GetSystemCycle() - qEnqueued[lane] < 100) continue;
             const int a=qA[lane], b=qB[lane], epoch=qEpoch[lane];
@@ -373,10 +383,11 @@ __aicore__ inline void CubeSweep(Cube& cube, CoreSignals& signals,
             lastProgress = GetSystemCycle();
         }
         for (int lane = firstLane; lane < lanes; ++lane) {
+            if (pendingQ[lane] || !applyActive[lane]) continue;
             const int worker = group * 2 + lane;
-            const int64_t applyRequest = signals.Read(signals.ApplyRequest(worker));
-            const int64_t applyToken = ApplyRequestToken(applyRequest,linked);
-            if (!pendingQ[lane] && applyToken == servedApply[lane] + 1) {
+            const int64_t applyRequest = applyReq[lane];
+            const int64_t applyToken = applyTok[lane];
+            if (applyToken == servedApply[lane] + 1) {
                 // For a cache hit there is no Gram buffer to acquire or
                 // release. Consume its sequence number here. A prefetched
                 // successor (token + 1) cannot run until this point.
@@ -394,37 +405,41 @@ __aicore__ inline void CubeSweep(Cube& cube, CoreSignals& signals,
                 const int job=task.job, round=task.round;
                 const int currentEpoch=begin+round;
                 const auto scratch = ScratchFor(balanced, worker, applyToken, job, currentEpoch);
-                if (applyRequest > 0) {
+                if (joinQ && applyRequest > 0) {
 #if SVD_PROFILE_STAGE3
                     const int64_t applyStart = profileEnabled ? GetSystemCycle() : 0;
-#endif
                     cube.ApplyBJob(task, scratch);
-#if SVD_PROFILE_STAGE3
                     if (profileEnabled) { profile[2] += GetSystemCycle() - applyStart; ++profile[7]; ++profile[12]; }
+                    const int64_t qStart = profileEnabled ? GetSystemCycle() : 0;
+                    cube.UpdateQJob(task, scratch);
+                    if (profileEnabled) { profile[3] += GetSystemCycle() - qStart; ++profile[8]; ++profile[11]; }
+#else
+                    cube.ApplyBQJob(task, scratch);
 #endif
                 } else {
-#if SVD_PROFILE_STAGE3
-                    if (profileEnabled) ++profile[13];
-#endif
-                }
-                const int base=job/np*nb, epoch=currentEpoch+1;
-                // In joint mode both rows' Q and B share one epoch. No
-                // successor can consume this pair before both FIX_S events.
-                // This also advances both versions for identity rotations.
-                if (joinQ) {
                     if (applyRequest > 0) {
 #if SVD_PROFILE_STAGE3
-                        const int64_t qStart = profileEnabled ? GetSystemCycle() : 0;
+                        const int64_t applyStart = profileEnabled ? GetSystemCycle() : 0;
 #endif
-                        cube.UpdateQJob(task,scratch);
+                        cube.ApplyBJob(task, scratch);
 #if SVD_PROFILE_STAGE3
-                        if (profileEnabled) { profile[3] += GetSystemCycle() - qStart; ++profile[8]; }
+                        if (profileEnabled) { profile[2] += GetSystemCycle() - applyStart; ++profile[7]; ++profile[12]; }
+#endif
+                    } else {
+#if SVD_PROFILE_STAGE3
+                        if (profileEnabled) ++profile[13];
 #endif
                     }
+                    // In joint mode both rows' Q and B share one epoch. No
+                    // successor can consume this pair before both FIX_S events.
+                    // This also advances both versions for identity rotations.
+                    if (joinQ) {
 #if SVD_PROFILE_STAGE3
-                    if (profileEnabled) ++profile[11];
+                        if (profileEnabled) ++profile[11];
 #endif
+                    }
                 }
+                const int base=job/np*nb, epoch=currentEpoch+1;
                 // Deferred Q retains its independent version and is
                 // ordered separately from the B release below.
                 const int firstRow=base+task.a, secondRow=base+task.b;

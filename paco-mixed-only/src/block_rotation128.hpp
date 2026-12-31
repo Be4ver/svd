@@ -42,6 +42,7 @@ public:
         v2s_ = pipe->FetchEventID(HardEvent::V_S);
         s2v_ = pipe->FetchEventID(HardEvent::S_V);
         v2m3_ = pipe->FetchEventID(HardEvent::V_MTE3);
+        s2m3_ = pipe->FetchEventID(HardEvent::S_MTE3);
         m3v_ = pipe->FetchEventID(HardEvent::MTE3_V);
     }
 
@@ -84,16 +85,20 @@ public:
                 for (int32_t round = 0; round < (crossOnly ? 64 : 127); ++round) {
                     const bool checkActive = CheckRoundActivity(crossOnly, sweep, crossCount_, 64);
                     const bool activeRound = Angles(tol, checkActive);
+                    const bool last = crossOnly && round==63 && sweep+1==sweeps;
                     if (activeRound) {
-                        const bool last = crossOnly && round==63 && sweep+1==sweeps;
-                        RotateBothRows(crossOnly, !last);
+                        RotateBothRows(crossOnly, !last, round & 63);
                         if (!last) RotateColumnsAndPermute();
-                    } else {
+                    } else if (!last) {
                         PermuteColumns();
                     }
-                    if (!activeRound || !crossOnly) {
-                        PermuteRows(g_, crossOnly);
-                        PermuteRows(r_, crossOnly);
+                    if (!crossOnly) {
+                        PermuteRows(g_, false);
+                        PermuteRows(r_, false);
+                    } else if (!activeRound && !last) {
+                        // R stays at logical row order across cross rounds;
+                        // only G shifts physically when the round is skipped.
+                        PermuteRows(g_, true);
                     }
                 }
                 WholeReduceMax(params_[1024], params_[960], 64, 1, 1, 1, 8,
@@ -374,13 +379,120 @@ private:
             }
         }
     }
-    __aicore__ inline void RotateBothRows(bool crossOnly, bool needGram)
+    // Fast path for a sparse cross-block matching: when all active entries
+    // occupy distinct rows and distinct columns, their 2x2 Givens rotations
+    // pairwise commute and directly form an exact orthogonal R without any of
+    // the 64 dense local Jacobi rounds.
+    __aicore__ inline bool DisjointCrossRotations(GlobalTensor<float> rotations,
+        GlobalTensor<float> flags, int32_t job, float tol,
+        int32_t rotationSlot, int32_t rotationSlots, HalfBalance balance)
     {
+        auto mask = r_[8192].ReinterpretCast<uint64_t>();
+        int8_t rows[32], cols[32];
+        uint64_t usedCols = 0;
+        int count = 0;
+        for (int i = 0; i < 64; ++i) {
+            const uint64_t bits = mask.GetValue(i);
+            if (!bits) continue;
+            if ((bits & (bits - 1)) || (usedCols & bits) || count == 32) {
+                SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
+                return false;
+            }
+            usedCols |= bits;
+            rows[count] = static_cast<int8_t>(i);
+            cols[count] = static_cast<int8_t>(63 - ScalarCountLeadingZero(bits));
+            ++count;
+        }
+        if (!count) {
+            SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
+            return false;
+        }
+        SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
+        Duplicate(r_, 1.0f, 16384);
+        Select(r_, identityMask_, r_, 0.0f, SELMODE::VSEL_TENSOR_SCALAR_MODE, 16384);
+        Duplicate(params_[1024], 1.0f, 8);
+        SetFlag<HardEvent::V_S>(v2s_); WaitFlag<HardEvent::V_S>(v2s_);
+        bool anyActive = false;
+        for (int k = 0; k < count; ++k) {
+            const int i = rows[k], j = 64 + cols[k];
+            const float a = g_.GetValue(i * 128 + i);
+            const float b = g_.GetValue(j * 128 + j);
+            const float c = g_.GetValue(i * 128 + j);
+            const float aa = a < 0.0f ? -a : a;
+            const float bb = b < 0.0f ? -b : b;
+            const float da = aa < kBlockGramFloor ? kBlockGramFloor : aa;
+            const float db = bb < kBlockGramFloor ? kBlockGramFloor : bb;
+            const float ac = c < 0.0f ? -c : c;
+            if (!(ac > tol * sqrt(da * db) + 1e-30f)) continue;
+            const float delta = 0.5f * (b - a);
+            const float ad = delta < 0.0f ? -delta : delta;
+            float scale = ad > ac ? ad : ac;
+            if (scale < 1e-30f) scale = 1e-30f;
+            const float ratio = (ad < ac ? ad : ac) / scale;
+            const float u = scale * sqrt(1.0f + ratio * ratio);
+            const float denom = ad + u > 1e-30f ? ad + u : 1e-30f;
+            float t = c / denom;
+            if (delta < 0.0f) t = -t;
+            float cs = 1.0f / sqrt(1.0f + t * t);
+            float sn = cs * t;
+            const float fix = 1.5f - 0.5f * (cs * cs + sn * sn);
+            cs *= fix; sn *= fix;
+            r_.SetValue(i * 128 + i, cs);
+            r_.SetValue(i * 128 + j, -sn);
+            r_.SetValue(j * 128 + i, sn);
+            r_.SetValue(j * 128 + j, cs);
+            anyActive = true;
+        }
+        if (!anyActive) {
+            SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
+            return false;
+        }
+        const int64_t rotationOffset = (static_cast<int64_t>(job) * rotationSlots + rotationSlot) * 16384;
+        if (balance.Enabled()) {
+            SetFlag<HardEvent::S_V>(s2v_); WaitFlag<HardEvent::S_V>(s2v_);
+            balance.Pack(g_, r_, 128);
+            SetFlag<HardEvent::V_MTE3>(v2m3_); WaitFlag<HardEvent::V_MTE3>(v2m3_);
+        } else {
+            SetFlag<HardEvent::S_MTE3>(s2m3_); WaitFlag<HardEvent::S_MTE3>(s2m3_);
+            SetFlag<HardEvent::V_MTE3>(v2m3_); WaitFlag<HardEvent::V_MTE3>(v2m3_);
+        }
+        DataCopy(rotations[rotationOffset], balance.Enabled() ? g_ : r_, 16384);
+        DataCopy(flags[static_cast<int64_t>(job) * 8], params_[1024], 8);
+        SetFlag<HardEvent::MTE3_V>(m3v_); WaitFlag<HardEvent::MTE3_V>(m3v_);
+        return true;
+    }
+
+    __aicore__ inline void RotateRSegment(int32_t pRow, int32_t qRow, int32_t len, int32_t coeffOff)
+    {
+        auto p = r_[pRow * 128], q = r_[qRow * 128];
+        auto c = cos_[coeffOff * 16], s = sin_[coeffOff * 16];
+        const uint8_t rep = static_cast<uint8_t>(2 * len);
+        Mul(tmp_, p, c, uint64_t(64), rep, {1, 1, 0, 8, 8, 1});
+        Mul(tmp2_, p, s, uint64_t(64), rep, {1, 1, 0, 8, 8, 1});
+        Mul(p, q, s, uint64_t(64), rep, {1, 1, 0, 8, 8, 1});
+        Sub(p, tmp_, p, uint64_t(64), rep, {1, 1, 1, 8, 8, 8});
+        Mul(q, q, c, uint64_t(64), rep, {1, 1, 0, 8, 8, 1});
+        Add(q, q, tmp2_, uint64_t(64), rep, {1, 1, 1, 8, 8, 8});
+    }
+
+    __aicore__ inline void RotateBothRows(bool crossOnly, bool needGram, int32_t shift)
+    {
+        const int32_t cut = 64 - shift;
         for (int32_t row = 0; row < 64; row += 32) {
             BroadcastRows(cos_, params_[704 + row]);
             BroadcastRows(sin_, params_[768 + row]);
             if (needGram) RotateTile(g_, row, crossOnly, wrapRow_);
-            RotateTile(r_, row, crossOnly, wrapRow_[128]);
+            if (!crossOnly) {
+                RotateTile(r_, row, false, wrapRow_[128]);
+            } else if (row + 32 <= cut) {
+                RotateRSegment(row, 64 + shift + row, 32, 0);
+            } else if (row >= cut) {
+                RotateRSegment(row, 64 + row - cut, 32, 0);
+            } else {
+                const int32_t len1 = cut - row;
+                RotateRSegment(row, 64 + shift + row, len1, 0);
+                RotateRSegment(cut, 64, 32 - len1, len1);
+            }
         }
     }
     __aicore__ inline void RotateColumnsAndPermute()
@@ -453,7 +565,7 @@ private:
     LocalTensor<float> g_, r_, tmp_, tmp2_, cos_, sin_, params_, wrapRow_;
     LocalTensor<uint32_t> columnIdx_, aIdx_, bIdx_, cIdx_, aIdxH_, bIdxH_, cIdxH_;
     LocalTensor<uint8_t> identityMask_, activeMask_, signMask_;
-    int32_t m2v_, v2m2_, v2s_, s2v_, v2m3_, m3v_;
+    int32_t m2v_, v2m2_, v2s_, s2v_, v2m3_, s2m3_, m3v_;
     bool prepared_, preparedCrossOnly_, pivotIndicesPrepared_, identityMaskPrepared_;
 };
 }

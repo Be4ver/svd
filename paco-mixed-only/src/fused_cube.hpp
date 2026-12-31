@@ -84,6 +84,24 @@ public:
         ReleaseOutputs();
     }
 
+    __aicore__ inline void ApplyBQJob(PairTask task, PairScratch scratch)
+    {
+        if (balanceHalf_) {
+            ApplyBJob(task, scratch);
+            UpdateQJob(task, scratch);
+            return;
+        }
+        AcquireInputs();
+        const int m = task.job / np_;
+        const int row0 = task.a * block_, row1 = task.b * block_;
+        auto b = b_[static_cast<int64_t>(m) * rp_ * cp_];
+        auto q = q_[static_cast<int64_t>(m) * rp_ * rp_];
+        const int slot = scratch.phase & 1;
+        auto r = r_[(static_cast<int64_t>(scratch.index) * 2 + slot) * d_ * d_];
+        mm_.ProcessResidentPairedRotationBQ(r, b, q, block_, row0, row1, d_, cp_, rp_);
+        ReleaseOutputs();
+    }
+
     __aicore__ inline void UpdateQJob(PairTask task, PairScratch scratch)
     {
         AcquireInputs();

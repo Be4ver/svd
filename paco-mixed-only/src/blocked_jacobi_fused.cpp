@@ -1,6 +1,7 @@
 #include "blocked_jacobi_fused_device.hpp"
 #include "mp_prepare_device.hpp"
 #include "mp_panel_qr_device.hpp"
+#include "mp_fast_qr_device.hpp"
 #include "mp_micro_device.hpp"
 #include "mp_vlow_device.hpp"
 #include "mp_reorder_device.hpp"
@@ -10,11 +11,18 @@
 namespace paco {
 // The four QR forms share scratch, but have disjoint publication lines.
 // Only a phase ending in a full MIX barrier may release a live allocation.
-PACO_PHASE void Factor(GM_ADDR descriptor,bool transposed,bool panel=false) {
+PACO_PHASE void Factor(Plan p,GM_ADDR descriptor,bool transposed,bool panel=false,bool skipQ=false,int limit=0,bool outputT=false) {
     auto r=reinterpret_cast<const __gm__ RectangularArgs*>(descriptor);
+    const bool useFast=!panel && p->fastQrA!=nullptr &&
+        fast_qr::CanUseFastQr(r->m,r->n,(r->reserved & kRectangularNativeQrSort)!=0,
+                              (r->reserved & kRectangularGuardedQr)!=0);
     if(panel) mp_panel_qr(descriptor);
-    else if(transposed) PrepareNativeQr<true>(r);
-    else PrepareNativeQr<false>(r);
+    else if(useFast) {
+        if(transposed) fast_qr::RunFastMixedQr<true>(r,p->fastQrA,p->fastQrQ,p->fastQrWs,skipQ,limit,outputT);
+        else fast_qr::RunFastMixedQr<false>(r,p->fastQrA,p->fastQrQ,p->fastQrWs,skipQ,limit,outputT);
+    }
+    else if(transposed) PrepareNativeQr<true>(r,skipQ,limit);
+    else PrepareNativeQr<false>(r,skipQ,limit);
     DeviceBarrier();
 }
 
@@ -160,8 +168,9 @@ PACO_PHASE void FinishVectors(Plan p,GM_ADDR b,GM_ADDR left,float scale,GM_ADDR 
         PublishMpVlowLane(p->scaleDone,lane,0x564c5436,kept);
     }
     if(lane==8) {
-        int weak=RestoreSpectrum(p->micro?p->rawSigma:p->high.sigma,p->high.sigma,n,k,scale);
-        PublishMpVlowLane(p->scaleDone,8,0x564c5436,n,weak);
+        int zeroStart=k;
+        int weak=RestoreSpectrum(p->micro?p->rawSigma:p->high.sigma,p->high.sigma,n,k,scale,zeroStart);
+        PublishMpVlowLane(p->scaleDone,8,0x564c5436,n,weak,zeroStart);
     }
 #endif
     DeviceBarrier();
@@ -181,6 +190,7 @@ PACO_PHASE void FinishVectors(Plan p,GM_ADDR b,GM_ADDR left,float scale,GM_ADDR 
     }
     Stamp(times,Restored);
     const int weak=ReadField(p->scaleDone,8*16+3);
+    const int zeroStart=ReadField(p->scaleDone,8*16+4);
     Mark(times,Weak,weak);
 #ifdef __DAV_C220_VEC__
     if(p->micro && p->wantShort && lane==0) {
@@ -190,15 +200,43 @@ PACO_PHASE void FinishVectors(Plan p,GM_ADDR b,GM_ADDR left,float scale,GM_ADDR 
     }
 #endif
     if(p->wantShort && weak>0 && weak<=k) {
+        if(!p->wide && weak<=8 && k>=256) {
 #ifdef __DAV_C220_VEC__
-        NullRows<false>(p->shortSide,p->a,p->high.sigma,k,k,p->wide,k-weak);
+            CompleteWeakShort(p->shortSide,p->a,p->parts,p->high.sigma,k,k-weak);
 #endif
-        DeviceBarrier();
-        Factor(p->qrNull,true);
+            PublishNativeQr(reinterpret_cast<const __gm__ RectangularArgs*>(p->qrNull));
+        } else {
+            if(p->wide) {
+                Layout(p->shortSide,p->a,k,k,k,k,true,0);
+                DeviceBarrier();
 #ifdef __DAV_C220_VEC__
-        NullRows<true>(p->shortSide,p->nullQ,p->high.sigma,k,k,p->wide,k-weak);
+                ZeroRowsFrom(p->a,k,zeroStart);
 #endif
-        DeviceBarrier();
+                DeviceBarrier();
+            } else {
+#ifdef __DAV_C220_VEC__
+                NullRows<false>(p->shortSide,p->a,p->high.sigma,k,k,false,k-weak);
+#endif
+                DeviceBarrier();
+            }
+            const int nullLimit=(zeroStart<k && k>=128)?max(64,(zeroStart+63)/64*64):0;
+            const bool nullIsT=p->fastQrA!=nullptr && fast_qr::CanUseFastQr(k,k,false,false);
+            Factor(p,p->qrNull,true,false,false,nullLimit,nullIsT);
+            if(!nullIsT) Layout(p->nullQ,p->x,k,k,k,k,true,0);
+            if(p->wide) {
+                if(!nullIsT) DeviceBarrier();
+                Layout(p->shortSide,p->a,k,k,k,k,true,0);
+            }
+            DeviceBarrier();
+#ifdef __DAV_C220_VEC__
+            AlignNullRowsContiguous(p->wide?p->a:p->shortSide,nullIsT?p->nullQ:p->x,k,k-weak);
+#endif
+            DeviceBarrier();
+            if(p->wide) {
+                Layout(p->a,p->shortSide,k,k,k,k,true,0);
+                DeviceBarrier();
+            }
+        }
     }
     if(p->qrSeed && !p->micro && p->wantLong && weak>0 && weak<k)
         CorrectWeakLong(p,k-weak);
@@ -259,7 +297,15 @@ PACO_PHASE void CheckPivots(Plan p) {
 
 PACO_PHASE void SolveOne(Plan p,GM_ADDR times,int steps,int cap,float scale) {
     const int m=p->m,n=p->n;
-    const bool projectR=input_plan::ProjectR(m,p->k,p->probe,ReadField(p->plan,input_plan::ReasonId));
+    const int reason=ReadField(p->plan,input_plan::ReasonId);
+    const bool sortInitial=(reinterpret_cast<const __gm__ RectangularArgs*>(p->qrInitial)->reserved & kRectangularNativeQrSort)!=0;
+    const bool squareCompact=(m==p->k && !p->wantLong && p->probe==input_plan::Adaptive && p->k>=512);
+    const bool squareGradedRight=(m==p->k && p->wantLong && p->probe==input_plan::Adaptive && p->k>=1024 && !sortInitial);
+    const bool compactRefresh=input_plan::ProjectR(m,p->k,p->probe,reason) ||
+                              (squareCompact && reason!=input_plan::Graded);
+    const bool useRightRefresh=(m>n && !compactRefresh) ||
+                               ((squareCompact || squareGradedRight) && reason==input_plan::Graded);
+    const bool qIsT=p->fastQrA!=nullptr && fast_qr::CanUseFastQr(n,n,false,false);
     Address b=p->b0,left=p->l0,acc=nullptr;
     if(cap) Diagonalize<half>(&p->low,b,nullptr,n,cap,times);
     Stamp(times,Seed);
@@ -269,23 +315,23 @@ PACO_PHASE void SolveOne(Plan p,GM_ADDR times,int steps,int cap,float scale) {
             if(mode==3) mode=(i+1==steps)?2:1;
             int at=Step0+i*5;
             Basis(p,(!i && cap)?p->low.vt:b,b,mode,!i,times,at);
-            Factor(p->qrBasis,true);
+            Factor(p,p->qrBasis,true,false,false,0,qIsT);
             Stamp(times,at+3);
             // W^T and then Z are dead before the next projection. B alternates
             // between two compact buffers. For tall A keep its thin QR
             // factor fixed and accumulate only n-by-n transformations.
             auto next=b==p->b0?p->b1:p->b0;
-            if(i || (m!=n && !projectR)) Product(p,p->q,b,next,n,n,n,true,true);
+            if(i || useRightRefresh) Product(p,p->q,b,next,n,n,n,!qIsT,true);
             b=next;
-            if(m==n && (!i || p->wantLong)) {
+            if(m==n && !squareCompact && ((!useRightRefresh && !i) || (i && p->wantLong))) {
                 auto dst=left==p->l0?p->l1:p->l0;
-                Product(p,left,p->q,dst,n,n,n,false,true);
+                Product(p,left,p->q,dst,n,n,n,false,!qIsT);
                 left=dst;
-            } else if(m>n && (i || projectR) && p->wantLong) {
+            } else if(m>n && (i || compactRefresh) && p->wantLong) {
                 auto dst=acc==p->z0?p->z1:p->z0;
-                if(acc) Product(p,p->q,acc,dst,n,n,n,true,true);
+                if(acc) Product(p,p->q,acc,dst,n,n,n,!qIsT,true);
                 else {
-                    Layout(p->q,dst,n,n,n,n,true,0);
+                    Layout(p->q,dst,n,n,n,n,!qIsT,0);
                     DeviceBarrier();
                 }
                 acc=dst;
@@ -293,17 +339,28 @@ PACO_PHASE void SolveOne(Plan p,GM_ADDR times,int steps,int cap,float scale) {
             Stamp(times,at+4);
         }
         if(i==0) {
-            if(m==n || projectR) {
-                // A=Q0 R0, B=Q1^T R0. The row accumulator starts at Q1^T.
-                // A final Q0 times the ordered columns yields thin U. No
-                // right QR, A V refresh or second tall QR is needed.
-                Refresh(p,projectR?p->q:left,projectR?p->b0:p->a,b,n);
+            if(!useRightRefresh) {
+                // A=Q0 R0, B=Q1^T R0 (compactRefresh) or L^T A (full square).
+                // On compactRefresh, Q1^T R0 stays in R0 coordinates (localR=true).
+                Refresh(p,compactRefresh?p->q:left,compactRefresh?p->b0:p->a,b,n,
+                        true,compactRefresh?!qIsT:true,compactRefresh);
             }
             else {
-                Factor(p->qrRight,true);
-                Refresh(p,p->a,p->q,p->projected,m);
-                Factor(p->qrRefresh,false,p->panel);
-                if(!p->qrSeed) Product(p,p->triangle,p->q,b,n,n,n);
+                Factor(p,p->qrRight,true,false,false,0,qIsT);
+                Refresh(p,p->a,p->q,p->projected,m,false,false,false,!qIsT);
+                Factor(p,p->qrRefresh,false,p->panel);
+                if(!p->qrSeed) {
+                    if(p->wantLong || p->wantShort) {
+                        Product(p,p->triangle,p->q,b,n,n,n,false,qIsT);
+                    } else if(steps>1) {
+                        // Values-only: R1 = Q1^T A V has the exact same singular values
+                        // and Gram R1 R1^T as Q1^T A; copy out of w before next Basis.
+                        Layout(p->triangle,b,n,n,n,n,false,0);
+                        DeviceBarrier();
+                    } else {
+                        b=p->triangle;
+                    }
+                }
             }
             Stamp(times,Refreshed);
         }
@@ -350,10 +407,18 @@ extern "C" __global__ __aicore__ void blocked_jacobi_fused(GM_ADDR descriptor) {
                 }
             }
         }
-        Factor(p->qrInitial,false,p->panel);
+        // Graded inputs using right-refresh overwrite l0 via qrRefresh;
+        // skip computing the dead Q0 during qrInitial.
+        const bool sortInitial=(reinterpret_cast<const __gm__ RectangularArgs*>(p->qrInitial)->reserved & kRectangularNativeQrSort)!=0;
+        const bool skipInitialQ = p->probe == input_plan::Adaptive &&
+            ReadField(p->plan,input_plan::ReasonId) == input_plan::Graded &&
+            (p->m > p->k || (p->m == p->k && p->wantLong && p->k >= 1024 && !sortInitial));
+        Factor(p,p->qrInitial,false,p->panel,skipInitialQ);
         // The gate must depend only on immutable launch fields: the head
         // will update the plan before every AIC has reached the barrier.
-        if(input_plan::ProjectR(p->m,p->k,p->probe)) CheckPivots(p);
+        if(input_plan::ProjectR(p->m,p->k,p->probe) ||
+           (p->m==p->k && !p->wantLong && p->probe==input_plan::Adaptive && p->k>=512))
+            CheckPivots(p);
         Stamp(times,Initial);
         const int cap=p->cap<0?ReadField(p->plan,input_plan::Cap):p->cap;
         int steps=p->steps<0?ReadField(p->plan,input_plan::Steps):p->steps;

@@ -34,16 +34,17 @@ __aicore__ inline bool AlignedNativeQr(const __gm__ RectangularArgs* r) {
 
 __aicore__ inline void RectangularVector(const __gm__ RectangularArgs* r, int stage,
     GM_ADDR input, GM_ADDR b=nullptr, GM_ADDR s=nullptr, GM_ADDR v=nullptr,
-    GM_ADDR q=nullptr, GM_ADDR order=nullptr)
+    GM_ADDR q=nullptr, GM_ADDR order=nullptr, bool skipQ=false)
 {
+    const int wantU = skipQ ? 0 : r->computeU;
     RectangularVectorStage((GM_ADDR)r->raw,(GM_ADDR)r->packed,(GM_ADDR)r->qrA,
         (GM_ADDR)r->qrQ,(GM_ADDR)r->scale,(GM_ADDR)r->rowNorms,(GM_ADDR)r->rowOrder,
         (GM_ADDR)r->inverseRowOrder,input,b,s,v,q,order,(GM_ADDR)r->work,
         (GM_ADDR)r->finalQ,(GM_ADDR)r->bout,(GM_ADDR)r->sout,(GM_ADDR)r->vtout,
-        (GM_ADDR)r->qout,r->m,r->n,r->batch,stage,r->computeU,
+        (GM_ADDR)r->qout,r->m,r->n,r->batch,stage,wantU,
         blocked_jacobi::RectangularPreserveSmallVt(r->reserved),(GM_ADDR)r->eye,
         r->reserved & kRectangularNativeQrPadded32 ? (r->n+31)/32*32 : r->n,
-        (r->reserved & kRectangularNativeQrThin)!=0,
+        wantU && (r->reserved & kRectangularNativeQrThin)!=0,
         AlignedNativeQr(r) || (stage==8 && (r->reserved & kRectangularProjectedColumns)));
 }
 
@@ -61,11 +62,11 @@ __aicore__ inline void RectangularCube(const __gm__ RectangularArgs* r, int stag
 
 template<bool squareBasis=false>
 __aicore__ inline void RectangularQrWindow(const __gm__ RectangularArgs* r,
-    int start, int count)
+    int start, int count, bool skipQ=false, int limit=0)
 {
     const int mp=(r->m+63)/64*64,np=squareBasis?mp:(r->n+63)/64*64;
-    const bool thin=!squareBasis && (r->reserved & kRectangularNativeQrThin)!=0;
-    const bool wantQ=squareBasis || (r->m>=r->n && r->computeU);
+    const bool wantQ=(squareBasis || (r->m>=r->n && r->computeU)) && !skipQ;
+    const bool thin=wantQ && !squareBasis && (r->reserved & kRectangularNativeQrThin)!=0;
     GM_ADDR a=(GM_ADDR)(r->qrA+static_cast<uint64_t>(start)*mp*np*4);
     GM_ADDR q=r->qrQ ? (GM_ADDR)(r->qrQ+static_cast<uint64_t>(start)*mp*mp*4) : nullptr;
 #ifdef __DAV_C220_VEC__
@@ -77,14 +78,15 @@ __aicore__ inline void RectangularQrWindow(const __gm__ RectangularArgs* r,
     op.SetMatrix(a,(GM_ADDR)r->tau,(GM_ADDR)r->t,(GM_ADDR)r->w,(GM_ADDR)r->y,nullptr,count);
     op.SetComputeQ(wantQ,thin);
     int m[kSdcGroupMax],n[kSdcGroupMax];
-    for(int b=0;b<count;++b) {m[b]=max(mp,np);n[b]=min(mp,np);}
+    const int activeN=(limit>0 && limit<min(mp,np))?limit:min(mp,np);
+    for(int b=0;b<count;++b) {m[b]=max(mp,np);n[b]=activeN;}
     op.SetDimsBatch(m,n,count);
     op.ComputeAll<false>(40,GetBlockIdx());
 #else
     CrossCoreSetFlag<0x2,PIPE_MTE3>(2);
     BatchQrCube op;
     op.Init(a,(GM_ADDR)r->t,(GM_ADDR)r->w,(GM_ADDR)r->y,q,
-        max(mp,np),min(mp,np),count,wantQ,thin);
+        max(mp,np),min(mp,np),count,wantQ,thin,limit);
     op.qr_update<false>();
 #endif
 }
@@ -179,7 +181,9 @@ __aicore__ inline void PublishNativeQr(const __gm__ RectangularArgs* r) {
 // affect instruction selection inside the general Jacobi kernel. Every
 // barrier includes the 20 AIC and 40 AIV endpoints, including idle lanes.
 template<bool inputT=false>
-__aicore__ inline void PrepareNativeQr(const __gm__ RectangularArgs* r) {
+__aicore__ inline void PrepareNativeQr(const __gm__ RectangularArgs* r, bool skipQ=false, int limit=0) {
+    const bool wantQ = r->computeU && !skipQ;
+    const bool thin = wantQ && (r->reserved & kRectangularNativeQrThin)!=0;
     if(!inputT && (r->reserved & kRectangularNativeQrSort)) {
         RectangularVector(r,10,nullptr);
         blocked_jacobi::DeviceBarrier(); // scaled row norms from 40 AIVs -> sort owner
@@ -191,7 +195,7 @@ __aicore__ inline void PrepareNativeQr(const __gm__ RectangularArgs* r) {
         // Each AIV prepares its own identity rows and any unaligned input.
         RectangularVector(r,6,nullptr);
     } else {
-        RectangularVector(r,8,nullptr);
+        RectangularVector(r,8,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,skipQ);
         // A disposable AV may already have the exact column-major layout.
         // Stage 8 then writes only the identities. Both paths publish them
         // at the common barrier below before any panel may begin.
@@ -202,20 +206,20 @@ __aicore__ inline void PrepareNativeQr(const __gm__ RectangularArgs* r) {
     }
     blocked_jacobi::DeviceBarrier(); // column-major A and Q -> panel owners
 #if SVD_STREAM_WY && defined(__DAV_C220_VEC__)
-    panel_wy::Window(r);
+    panel_wy::Window(r,skipQ,limit);
 #else
-    RectangularQrWindow<inputT>(r,0,1);
+    RectangularQrWindow<inputT>(r,0,1,skipQ,limit);
 #endif
     blocked_jacobi::DeviceBarrier(); // all panel and Q writes -> output readers
     if constexpr (!inputT) {
         if(r->bout) RectangularCube(r,1);
-        if(r->reserved & kRectangularNativeQrThin) RectangularCube(r,3);
+        if(thin) RectangularCube(r,3);
         blocked_jacobi::DeviceBarrier(); // row-major R and Q -> compact outputs
     }
-    const bool qReady=AlignedNativeQr(r) &&
-        (r->qrQ==r->qout || (r->reserved & kRectangularNativeQrThin));
+    const bool qReady=!wantQ || (AlignedNativeQr(r) &&
+        (r->qrQ==r->qout || thin));
     if((!inputT || r->qrQ!=r->qout) && (!qReady || r->bout)) {
-        RectangularVector(r,9,nullptr);
+        RectangularVector(r,9,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,skipQ);
         blocked_jacobi::DeviceBarrier(); // outputs -> private completion publication
     }
     PublishNativeQr(r);

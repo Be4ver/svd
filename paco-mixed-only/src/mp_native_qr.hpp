@@ -22,21 +22,22 @@ public:
     NativeHouseholderQr(void* input,void* qOut,void* rOut,int rows,int cols,
                         const toms25::Buffer& matrix,const triangular::StageStorage& slots,
                         bool inputT=false,bool guardedPanel=false,bool sortRows=false,
-                        triangular::QForm form=triangular::QForm::Auto):
+                        triangular::QForm form=triangular::QForm::Auto,bool useFastQr=false):
         m(rows),n(cols),mp((m+63)/64*64),np((n+63)/64*64),
         thin(qOut && triangular::UseThinQ(m,n,form)),
         singlePanel(rOut && !inputT && triangular::UseSinglePanel(m,n,form,sortRows)),
         aligned(triangular::AlignedQrIo(m,n,n,sortRows,inputT,singlePanel) &&
                 input && input!=qOut && input!=rOut && (!qOut || qOut!=rOut)),
         guarded(guardedPanel),
-        packed(inputT || singlePanel || aligned?0:size_t(mp)*np*4,&slots.input),
-        qrA(inputT && n==np?0:size_t(mp)*np*4,&matrix),
-        qrQ(qOut && !singlePanel && !(inputT && n==np) && !(aligned && !thin && m==n)
-            ?size_t(mp)*(thin?np:mp)*4:0,&slots.left),tau(np*4),t(2*32768*4),
-        w((kQdwhWVecTotal+kQdwhWGap+size_t(128)*mp)*4),
-        y((singlePanel?size_t(64)*mp+(qOut?64*64:0):size_t(thin?2*np:3*64)*mp)*4),
-        eye(inputT?0:128*128*4),
-        transposedR(rOut && !aligned?size_t(np)*np*4:0,&slots.partial),
+        packed(useFastQr || inputT || singlePanel || aligned?0:size_t(mp)*np*4,&slots.input),
+        qrA(useFastQr || (inputT && n==np)?0:size_t(mp)*np*4,&matrix),
+        qrQ(useFastQr || !(qOut && !singlePanel && !(inputT && n==np) && !(aligned && !thin && m==n))
+            ?0:size_t(mp)*(thin?np:mp)*4,&slots.left),
+        tau(useFastQr?0:np*4),t(useFastQr?0:2*32768*4),
+        w(useFastQr?0:(kQdwhWVecTotal+kQdwhWGap+size_t(128)*mp)*4),
+        y(useFastQr?0:(singlePanel?size_t(64)*mp+(qOut?64*64:0):size_t(thin?2*np:3*64)*mp)*4),
+        eye(useFastQr || inputT?0:128*128*4),
+        transposedR(useFastQr || !(rOut && !aligned)?0:size_t(np)*np*4,&slots.partial),
         completion((40+int(guarded))*64),descriptor(sizeof(Descriptor)),
         norms(sortRows?mp*4:0),order(norms.bytes) {
         if(m<n || m>8192 || n<1 || !input || (!rOut && !qOut))
