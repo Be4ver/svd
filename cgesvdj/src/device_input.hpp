@@ -136,8 +136,10 @@ __aicore__ inline void PrepareInput(Plan p,int repeat,GM_ADDR metadata) {
     // The last 64-byte line is AIV0-owned until INPUT_READY. Do not
     // publish an updated descriptor while a lane still uses the old line.
     auto plans=const_cast<__gm__ Args*>(p);
+    const float floorRatio=(p->block==32 && p->refresh && p->kp>=512)
+        ? max(1.e-14f,p->weakRelative*p->weakRelative) : 1.e-14f;
     for(int i=0;i<repeat*(rect?2:1);++i) {
-        plans[i].floorSquared=high*1.e-14f;
+        plans[i].floorSquared=high*floorRatio;
         if(refine) plans[i].reserved2|=kRefineShort;
         Clean(Global<int32_t>(reinterpret_cast<uint64_t>(plans+i)),48);
     }

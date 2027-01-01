@@ -228,7 +228,12 @@ public:
         norms=Global<float>(p->norms); sigma=Global<float>(p->sigma); order=Global<int32_t>(p->order);
         lanes=Global<int64_t>(p->lanes); status=Global<int64_t>(p->status); trace=Global<int64_t>(p->trace);
     }
-    __aicore__ inline void PublishFloor(float localPeak) {
+__aicore__ inline float FloorRatio(Plan p) {
+    const float weakSq=(p->block==32 && p->refresh && p->kp>=512)
+        ? (p->weakRelative*p->weakRelative) : 0.f;
+    return max(1.e-14f,weakSq);
+}
+__aicore__ inline void PublishFloor(float localPeak) {
         norms.SetValue(lane*16,localPeak);
         Clean(norms,lane*16);
         WaitRound();
@@ -238,7 +243,7 @@ public:
                 Clean(norms,i*16);
                 peak=max(peak,norms.GetValue(i*16));
             }
-            const float updated=max(p->floorSquared,peak*1.e-14f);
+            const float updated=max(p->floorSquared,peak*FloorRatio(p));
             if(updated>p->floorSquared) {
                 const_cast<__gm__ Args*>(p)->floorSquared=updated;
                 Clean(Global<int32_t>(reinterpret_cast<uint64_t>(p)),48);
